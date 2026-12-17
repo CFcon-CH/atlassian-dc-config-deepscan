@@ -20,12 +20,16 @@ jobs:
     # One leg per shipped endpoint. A single hard-coded path meant a new endpoint
     # passed through zero gates while the run still reported green: a rule enforced
     # for one product only is not enforced (Golden Rule 16).
+    #
+    # The configuration endpoints, spaceInfo and the probe are checked as the
+    # generated files under dist/ - what gets deployed. Their templates are not
+    # complete on their own; the hygiene job asserts dist/ matches them.
     strategy:
       fail-fast: false
       matrix:
         include:
           - product: jira
-            endpoint: jira/jiraDCprojectConfig.groovy
+            endpoint: dist/jira/jiraDCprojectConfig.groovy
             tests: jira/tests/jiraDCprojectConfig.tests.groovy
             banner: END OF THE JIRA-FREE BLOCK
             helperClass: Pc
@@ -35,7 +39,7 @@ jobs:
             banner: ""
             helperClass: ""
           - product: confluence
-            endpoint: confluence/confluenceDCspaceConfig.groovy
+            endpoint: dist/confluence/confluenceDCspaceConfig.groovy
             tests: confluence/tests/confluenceDCspaceConfig.tests.groovy
             banner: END OF THE CONFLUENCE-FREE BLOCK
             helperClass: Pc
@@ -43,7 +47,7 @@ jobs:
           # not part of the drift comparison, so the matrix leg is the ONLY gate it
           # has. It carries its own parse check and its own offline suite.
           - product: confluence-spaceinfo
-            endpoint: confluence/confluenceDCspaceInfo.groovy
+            endpoint: dist/confluence/confluenceDCspaceInfo.groovy
             tests: confluence/tests/confluenceDCspaceInfo.tests.groovy
             # This endpoint carries no banner comment. Its Confluence-free classes
             # simply end where Sql begins, and Sql is the first thing in the file
@@ -53,7 +57,7 @@ jobs:
             banner: class Sql {
             helperClass: P
           - product: confluence-probe
-            endpoint: confluence/tools/spaceConfigReachabilityProbe.groovy
+            endpoint: dist/confluence/tools/spaceConfigReachabilityProbe.groovy
             tests: ""
             banner: ""
             helperClass: ""
@@ -360,6 +364,17 @@ jobs:
       # better code.
       - name: Assert the shared table renderer has not drifted
         run: python3 tools/shared-renderer-drift.py
+
+      # The endpoints are deployed as the files under dist/, generated from
+      # their templates and shared/configscan by tools/build-config-endpoints.mjs.
+      # A hand edit of dist/, or a source change nobody regenerated, would ship
+      # code no review saw and no suite above tested against its source.
+      - name: Assert the generated endpoints are current
+        run: |
+          set -euo pipefail
+          node tools/build-config-endpoints.mjs --check
+          node --test tools/tests/config-endpoints-build.tests.mjs tools/tests/config-coverage.tests.mjs
+          python3 -m unittest discover -s tools/tests -p '*_test.py'
 
       # Slice 1 of OP-1005 shipped a literal 0x00 inside a string. Git, grep, diff
       # and every review tool then treated the file as BINARY: the diff was

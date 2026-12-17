@@ -84,7 +84,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ~/groovy
-          curl -fsSL -o /tmp/groovy.zip \
+          curl --proto =https --proto-redir =https --tlsv1.2 -fsSL -o /tmp/groovy.zip \
             "https://archive.apache.org/dist/groovy/${GROOVY_VERSION}/distribution/apache-groovy-binary-${GROOVY_VERSION}.zip"
           unzip -q /tmp/groovy.zip -d ~/groovy
 

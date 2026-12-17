@@ -37,8 +37,7 @@ function parseArgs(argv) {
 // Locale-independent UTF-16 code unit order, the same order as Array#sort()
 // without a comparator, stated explicitly so the bundle is reproducible.
 function byCodeUnit(left, right) {
-  if (left < right) return -1
-  return left > right ? 1 : 0
+  return Number(left > right) - Number(left < right)
 }
 
 function discoverSources() {

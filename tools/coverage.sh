@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Runs the offline Groovy suites under JaCoCo and writes SonarQube generic test
+# coverage for the maintained sources to build/coverage/groovy.xml.
+#
+# Needs: java, node, GROOVY_CP (the Groovy classpath, ':' or ';' separated, as
+# the CI workflows build it) and JACOCO_DIR (holding the JaCoCo agent and CLI
+# jars, org.jacoco.agent-*-runtime.jar and org.jacoco.cli-*-nodeps.jar).
+# Run it from the repository root. A suite that fails fails the script.
+set -euo pipefail
+
+: "${GROOVY_CP:?set GROOVY_CP to the Groovy classpath}"
+: "${JACOCO_DIR:?set JACOCO_DIR to the directory with the JaCoCo jars}"
+AGENT=$(ls "$JACOCO_DIR"/org.jacoco.agent-*-runtime.jar | head -1)
+CLI=$(ls "$JACOCO_DIR"/org.jacoco.cli-*-nodeps.jar | head -1)
+SEP=':'
+case "$GROOVY_CP" in *';'*) SEP=';' ;; esac
+OUT=build/coverage
+# Groovy, the JDK and their dependencies are never ours to cover.
+LIBRARIES='groovy.*:groovyjarjar*:org.*:java*:jdk.*:sun.*:com.*:net.*:io.*'
+mkdir -p "$OUT"
+REPORTS=()
+
+# One suite under the agent, then a report over the classes it loaded. The
+# suites evaluate test stubs more than once under the same class name; JaCoCo
+# cannot analyse two different classes of one name together, and a test stub
+# is never a line to cover, so every class name that occurs twice is skipped.
+covered() { # name includes classpath-extra main args...
+  local name=$1 includes=$2 extra=$3
+  shift 3
+  local dir="$OUT/$name"
+  mkdir -p "$dir/dump"
+  java -Xmx2g -Dfile.encoding=UTF-8 -DrepoRoot=. \
+    "-javaagent:$AGENT=destfile=$dir/jacoco.exec,classdumpdir=$dir/dump,includes=$includes,excludes=$LIBRARIES" \
+    -cp "$GROOVY_CP$extra" groovy.ui.GroovyMain "$@"
+  (cd "$dir/dump" && find . -name '*.class' | sed 's/\.[0-9a-f]\{16\}\.class$//' | sort | uniq -d) > "$dir/twice.txt"
+  while read -r class; do
+    rm -f "$dir/dump/$class".*.class
+  done < "$dir/twice.txt"
+  java -jar "$CLI" report "$dir/jacoco.exec" --classfiles "$dir/dump" --xml "$dir/report.xml" --quiet
+  REPORTS+=("$dir/report.xml")
+}
+
+node tools/build-config-endpoints.mjs --check
+
+# The configuration endpoints: the product-free block at its own line numbers.
+for endpoint in dist/jira/jiraDCprojectConfig.groovy dist/confluence/confluenceDCspaceConfig.groovy \
+                dist/confluence/confluenceDCspaceInfo.groovy; do
+  name=$(basename "$endpoint" .groovy)
+  mkdir -p "$OUT/$name/src"
+  node tools/config-coverage.mjs cut "$endpoint" "$OUT/$name/src/$(basename "$endpoint")"
+  covered "$name" "*" "" "$OUT/$name/src/$(basename "$endpoint")"
+done
+
+# The statement lines of every generated endpoint, so the product half the
+# suites cannot compile is reported as not covered rather than left out.
+LINES=()
+for endpoint in dist/jira/jiraDCprojectConfig.groovy dist/confluence/confluenceDCspaceConfig.groovy \
+                dist/confluence/confluenceDCspaceInfo.groovy dist/confluence/tools/spaceConfigReachabilityProbe.groovy; do
+  name=$(basename "$endpoint" .groovy)
+  mkdir -p "$OUT/$name"
+  java -Dfile.encoding=UTF-8 -cp "$GROOVY_CP" groovy.ui.GroovyMain tools/executable-lines.groovy "$endpoint" \
+    > "$OUT/$name/statements.txt"
+  LINES+=("$endpoint=$OUT/$name/statements.txt")
+done
+
+# The tool that finds those lines has its own suite.
+covered executable-lines "*" "" tools/tests/executable-lines.tests.groovy
+
+# The Structure Doctor modules, compiled the way CI compiles them.
+mkdir -p "$OUT/doctor-classes"
+mapfile -t SOURCES < <(find jira/structuredoctor -maxdepth 1 -name '*.groovy' -print | sort)
+java -Dfile.encoding=UTF-8 -cp "$GROOVY_CP" org.codehaus.groovy.tools.FileSystemCompiler \
+  -d "$OUT/doctor-classes" "${SOURCES[@]}"
+for suite in core automation causality proposal application repair http; do
+  covered "doctor-$suite" "structuredoctor.*" "$SEP$OUT/doctor-classes" "jira/tests/structureIssueDoctor.$suite.tests.groovy"
+done
+
+node tools/config-coverage.mjs report "$OUT/groovy.xml" "${REPORTS[@]}" "${LINES[@]}"

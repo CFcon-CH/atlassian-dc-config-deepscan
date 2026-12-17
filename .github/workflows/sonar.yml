@@ -82,7 +82,7 @@ jobs:
       - name: Python coverage
         run: |
           set -euo pipefail
-          python3 -m pip install --quiet coverage
+          python3 -m pip install --quiet --only-binary :all: coverage==7.18.0
           python3 -m coverage run --branch --source=tools -m unittest discover -s tools/tests -p '*_test.py'
           python3 -m coverage run --branch --append --source=tools tools/shared-renderer-drift.py
           python3 -m coverage xml -o build/coverage/python.xml

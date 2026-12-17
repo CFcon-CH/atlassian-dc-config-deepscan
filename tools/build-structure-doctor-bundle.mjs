@@ -34,17 +34,20 @@ function parseArgs(argv) {
   return { check, output }
 }
 
+// Locale-independent UTF-16 code unit order, the same order as Array#sort()
+// without a comparator, stated explicitly so the bundle is reproducible.
+function byCodeUnit(left, right) {
+  if (left < right) return -1
+  return left > right ? 1 : 0
+}
+
 function discoverSources() {
   const controllerPath = join(repoRoot, 'jira', 'structureIssueDoctor.groovy')
   const moduleDir = join(repoRoot, 'jira', 'structuredoctor')
   const modulePaths = readdirSync(moduleDir, { withFileTypes: true })
     .filter(entry => entry.isFile() && entry.name.endsWith('.groovy'))
     .map(entry => join(moduleDir, entry.name))
-    .sort((left, right) => {
-      const leftName = basename(left)
-      const rightName = basename(right)
-      return leftName < rightName ? -1 : leftName > rightName ? 1 : 0
-    })
+    .sort((left, right) => byCodeUnit(basename(left), basename(right)))
 
   if (!statSync(controllerPath).isFile()) throw new Error('Controller is not a regular file')
   if (modulePaths.length !== 38) {
@@ -78,7 +81,7 @@ function parseGroovySource(file, isController) {
   while (bodyLines.length && !bodyLines.at(-1).trim()) bodyLines.pop()
   const body = bodyLines.join('\n')
   if (!body) throw new Error(`Empty body: ${relativePath}`)
-  if (/^\s*(?:package|import)\s+/m.test(body)) {
+  if (/^[ \t]*(?:package|import)\s/m.test(body)) {
     throw new Error(`Residual package or import declaration: ${relativePath}`)
   }
   return { relativePath, normalized, imports: [...new Set(imports)], body }
@@ -103,7 +106,7 @@ function renderBundle(controller, modules) {
       ? line.replace('import static structuredoctor.', 'import static ')
       : line)
     .filter(line => !line.startsWith('import structuredoctor.'))
-    .sort()
+    .sort(byCodeUnit)
   const header = [
     '/*',
     ' * GENERATED FILE - DO NOT EDIT.',

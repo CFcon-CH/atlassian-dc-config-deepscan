@@ -17,7 +17,7 @@ function browserScript() {
   // Decode the shipped Groovy triple-single-quoted string in one pass. CI also
   // runs these tests against the HTML emitted by the complete compiled script.
   const escapes={'\\':'\\',"'":"'",n:'\n',r:'\r',t:'\t',b:'\b',f:'\f'};
-  return script.replace(/\\(u[0-9a-fA-F]{4}|\\|'|n|r|t|b|f)/g,(_,code)=>code.startsWith('u')?String.fromCharCode(parseInt(code.slice(1),16)):escapes[code])
+  return script.replace(/\\(u[0-9a-fA-F]{4}|\\|'|n|r|t|b|f)/g,(_,code)=>code.startsWith('u')?String.fromCharCode(Number.parseInt(code.slice(1),16)):escapes[code])
     .replace('__MONACO_BASE__',JSON.stringify('/jira/download/resources/fixture:monaco/vs'))
     .replace('__MONACO_FAILURE__','""');
 }

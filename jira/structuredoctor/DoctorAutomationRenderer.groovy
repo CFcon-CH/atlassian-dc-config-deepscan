@@ -21,7 +21,7 @@ final class DoctorAutomationRenderer {
                 '</td><td>' + (rule.complete ? 'Nach unterst\u00FCtztem Schema auswertbar' :
                     'Nicht vollst\u00E4ndig auswertbar: Aktion oder Script ben\u00F6tigt eine gesonderte Codepr\u00FCfung') + '</td></tr>'
         }.join('')
-        String auditRows = audit.sort(false) { a, b -> b.occurredAt <=> a.occurredAt }.take(20).collect { item ->
+        String auditRows = audit.toSorted { a, b -> b.occurredAt <=> a.occurredAt }.take(20).collect { item ->
             '<tr><td>' + CoreSupport.html(item.occurredAt) + '</td><td>' + item.ruleId + '</td><td>' +
                 report.issue(item.issueId) + '</td><td>' + (item.successful ? 'Erfolg protokolliert' :
                     'Kein erfolgreicher Abschluss belegt') + '</td></tr>'

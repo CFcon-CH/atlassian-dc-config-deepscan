@@ -40,7 +40,7 @@
  * INPUT jira/structuredoctor/LiveJiraGateway.groovy
  * INPUT jira/structuredoctor/LiveRepairInfrastructure.groovy
  * INPUT jira/structuredoctor/LiveStructureGateway.groovy
- * INPUT_SHA256 141200063d388798fe7ad45d05e0b8ed29c080e0669045ed300bdca0b047615c
+ * INPUT_SHA256 c8c174043023c0544b11a808e6901a6151e20cf2dc9a0e9c1c4c5ee3403a7326
  */
 
 import com.almworks.jira.structure.api.StructureComponents
@@ -3109,7 +3109,7 @@ final class DoctorAutomationRenderer {
                 '</td><td>' + (rule.complete ? 'Nach unterst\u00FCtztem Schema auswertbar' :
                     'Nicht vollst\u00E4ndig auswertbar: Aktion oder Script ben\u00F6tigt eine gesonderte Codepr\u00FCfung') + '</td></tr>'
         }.join('')
-        String auditRows = audit.sort(false) { a, b -> b.occurredAt <=> a.occurredAt }.take(20).collect { item ->
+        String auditRows = audit.toSorted { a, b -> b.occurredAt <=> a.occurredAt }.take(20).collect { item ->
             '<tr><td>' + CoreSupport.html(item.occurredAt) + '</td><td>' + item.ruleId + '</td><td>' +
                 report.issue(item.issueId) + '</td><td>' + (item.successful ? 'Erfolg protokolliert' :
                     'Kein erfolgreicher Abschluss belegt') + '</td></tr>'

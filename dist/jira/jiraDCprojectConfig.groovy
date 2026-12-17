@@ -263,25 +263,13 @@ class Pc {
      * practice, but the key of an archived or imported project is not guaranteed
      * to be, and a raw key in a path is how a link silently breaks. */
     static String urlPath(String value) {
-        if (value == null) {
-            return ""
-        }
-        try {
-            return URLEncoder.encode(value, "UTF-8").replace("+", "%20")
-        } catch (Exception ignored) {
-            return value
-        }
+        return urlQuery(value).replace("+", "%20")
     }
 
+    /* The Charset overload cannot fail, unlike the one that names the charset
+     * by a string, so there is no unreachable fallback to keep. */
     static String urlQuery(String value) {
-        if (value == null) {
-            return ""
-        }
-        try {
-            return URLEncoder.encode(value, "UTF-8")
-        } catch (Exception ignored) {
-            return value
-        }
+        return value == null ? "" : URLEncoder.encode(value, java.nio.charset.StandardCharsets.UTF_8)
     }
 
     /* The base URL without its trailing slash, so every caller can concatenate a
@@ -374,12 +362,11 @@ class Pc {
             shared++
         }
         /* A kind that is entirely contained in the level above keeps its own name.
-         * An empty header would say less than a repetitive one. */
+         * An empty header would say less than a repetitive one. So words is never
+         * empty: rest is non-blank text, mine holds at least one word, and a prefix
+         * that would consume all of them is not stripped. */
         List<String> words = (shared == 0 || shared >= mine.size())
             ? mine : mine.subList(shared, mine.size())
-        if (words.isEmpty()) {
-            return "Item"
-        }
         StringBuilder out = new StringBuilder()
         for (String word : words) {
             if (out.length() > 0) {
@@ -3957,10 +3944,9 @@ class Cx {
         }
         int left = total
         int remaining = sizes.size()
+        /* remaining counts the sizes still to serve, one per pass, so it is at
+         * least 1 in every pass and the division below is always defined. */
         for (Integer index : order) {
-            if (remaining <= 0) {
-                break
-            }
             /* Math.floorDiv, not "/". Groovy divides two ints into a BigDecimal, which
              * the static type checker rejects here and which would otherwise hand out
              * fractional rows. */
@@ -4188,11 +4174,10 @@ class Cx {
         List<List<Map<String, Object>>> grouped = new ArrayList<List<Map<String, Object>>>()
         List<Map<String, Object>> sections = rowsOf(request, "sections")
         List<Map<String, Object>> kept = new ArrayList<Map<String, Object>>()
+        /* A section never flattens to nothing: a node without children is a row
+         * itself, and a node with children yields the rows of each of them. */
         for (Map<String, Object> section : sections) {
             List<Map<String, Object>> sectionRows = flattenSection(section)
-            if (sectionRows.isEmpty()) {
-                continue
-            }
             grouped.add(sectionRows)
             kept.add(section)
             /* The same row objects, not copies: making the paths unique below has to

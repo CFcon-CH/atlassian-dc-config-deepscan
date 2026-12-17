@@ -819,6 +819,21 @@ String edited = fresh.storage.substring(0, lastSeed) + "<td>keep this one</td>" 
     fresh.storage.substring(lastSeed + seedCell.length())
 RemarkRead afterEdit = Cx.parseRemarks(edited)
 check("the edited remark is read back", afterEdit.remarks.size(), 1)
+
+/* A row that lost its remark cell means the table was edited out of shape. */
+String shortened = fresh.storage.substring(0, lastSeed) + fresh.storage.substring(lastSeed + seedCell.length())
+RemarkRead shortRead = Cx.parseRemarks(shortened)
+check("a row without its remark cell fails the read", shortRead.outcome, RemarkRead.FAILED)
+ok("the failure names the row and the missing cells", shortRead.reason.contains("cell(s) where") &&
+    shortRead.reason.contains("The table structure was changed; nothing is written."))
+
+/* The page's parent is the innermost ancestor that carries an id. */
+check("no content has no measured parent", Cx.innermostAncestor(null), [measured: false, parentId: null])
+check("content without ancestors is not measured", Cx.innermostAncestor([title: "x"]), [measured: false, parentId: null])
+check("the innermost ancestor with an id wins, a row that is not a map is skipped",
+    Cx.innermostAncestor([ancestors: [[id: "1"], [id: " 2 "], [id: " "], "not a row"]]), [measured: true, parentId: "2"])
+check("ancestors without any id are measured and have no parent",
+    Cx.innermostAncestor([ancestors: [[id: null]]]), [measured: true, parentId: null])
 ok("the remark keeps its text", afterEdit.remarks.values().iterator().next().contains("keep this one"))
 
 ExportOutcome second = Cx.render(exportModel, afterEdit)
@@ -1660,6 +1675,7 @@ ok("OP-1458 the JSON carries no dropped link either",
 new GroovyShell(getClass().classLoader, new Binding([product: 'jira', renderDetail: { Map request -> Cx.render(request, null) }])).evaluate(new File(System.getProperty('repoRoot', '.'), 'tools/tests/export-overview.tests.groovy'))
 new GroovyShell(getClass().classLoader, new Binding([product: 'jira'])).evaluate(new File(System.getProperty('repoRoot', '.'), 'tools/tests/export-log.tests.groovy'))
 new GroovyShell(getClass().classLoader, new Binding([product: 'jira'])).evaluate(new File(System.getProperty('repoRoot', '.'), 'tools/tests/minimal-report.tests.groovy'))
+new GroovyShell(getClass().classLoader, new Binding([product: 'jira'])).evaluate(new File(System.getProperty('repoRoot', '.'), 'tools/tests/shared-configscan.tests.groovy'))
 
 /* ---- result --------------------------------------------------------------- */
 

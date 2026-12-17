@@ -3455,6 +3455,8 @@ class Cx {
 
 // @include shared/configscan/ExportLog.groovy
 
+// @include shared/configscan/SalReadOnly.groovy
+
 /* =============================================================================
  * END OF THE CONFLUENCE-FREE BLOCK
  *
@@ -3463,8 +3465,6 @@ class Cx {
  * exercises the shipped source instead of a copy that can drift. Everything below
  * touches Confluence and can only be verified on an instance.
  * ========================================================================== */
-
-// @include shared/configscan/SalReadOnly.groovy
 
 /* =============================================================================
  * The database read path

@@ -1,0 +1,253 @@
+/* The code under shared/configscan that the endpoint suites do not reach on
+ * their own: the request and answer helpers of the POST branch, the minimal
+ * report's CSV and HTML, the SAL read-only helpers and the edge cases of the
+ * renderers. Evaluated by both endpoint suites against the classes cut from the
+ * generated endpoint, with `product` bound to 'jira' or 'confluence'. */
+import java.lang.reflect.Proxy
+
+String product = binding.getVariable('product')
+int checks = 0
+def verify = { boolean condition, String description ->
+    assert condition : description
+    checks++
+}
+def refused = { Class type, Closure action ->
+    try {
+        action.call()
+    } catch (Throwable error) {
+        return type.isInstance(error) ? error : null
+    }
+    return null
+}
+
+/* ---- Http ---------------------------------------------------------------- */
+
+/* Offline neither JAX-RS namespace exists, so both lookups are made and the
+ * second one's failure is what comes back. */
+Throwable noJaxRs = refused(ClassNotFoundException) { Http.resolveResponseClass() }
+verify(noJaxRs != null && noJaxRs.getMessage().contains('javax.ws.rs.core.Response'),
+    'without jakarta the javax Response is tried, and its absence reported')
+
+class SharedFakeResponse {
+    static List<String> calls = []
+    static SharedFakeResponse ok(Object entity) { calls = ['ok', String.valueOf(entity)]; new SharedFakeResponse() }
+    static SharedFakeResponse status(Object code) { calls = ['status=' + code]; new SharedFakeResponse() }
+    SharedFakeResponse entity(Object entity) { calls << String.valueOf(entity); this }
+    SharedFakeResponse type(Object type) { calls << 'type=' + type; this }
+    Object build() { new ArrayList<String>(calls) }
+}
+
+/* The platform has exactly one of the two namespaces. Defined here one after
+ * the other, the lookup takes javax while jakarta is missing and jakarta as
+ * soon as it is there. */
+GroovyClassLoader httpLoader = (GroovyClassLoader) Http.getClassLoader()
+httpLoader.parseClass('package javax.ws.rs.core\nclass Response {}')
+verify(Http.resolveResponseClass().getName() == 'javax.ws.rs.core.Response', 'without jakarta the javax Response is used')
+httpLoader.parseClass('package jakarta.ws.rs.core\nclass Response {}')
+verify(Http.resolveResponseClass().getName() == 'jakarta.ws.rs.core.Response', 'with jakarta present it wins')
+
+long started = System.currentTimeMillis()
+List<String> refusal = (List<String>) Http.failure(SharedFakeResponse, 409, 'read', 'why not', started)
+Map refusalJson = (Map) new groovy.json.JsonSlurper().parseText(refusal[1])
+verify(refusal[0] == 'status=409' && refusal[2] == 'type=' + Http.JSON, 'a failure answers with its status as JSON')
+verify(refusalJson.ok == false && refusalJson.written == false && refusalJson.stage == 'read' &&
+    refusalJson.error == 'why not' && refusalJson.executionMs instanceof Number, 'a failure says nothing was written, where and why')
+
+List<String> answered = (List<String>) Http.answer(SharedFakeResponse, [done: true] as Map<String, Object>, started)
+Map answeredJson = (Map) new groovy.json.JsonSlurper().parseText(answered[1])
+verify(answered[0] == 'ok' && answeredJson.done == true && answeredJson.executionMs instanceof Number,
+    'an answer is a 200 with its data and the time it took')
+
+/* ---- Cx: the POST body ----------------------------------------------------- */
+
+Map<String, Object> read = Cx.readRequest(null)
+verify(read.status == 400 && read.error.contains('empty') && !read.containsKey('request'), 'no body is refused')
+verify(Cx.readRequest('   ').status == 400, 'a blank body is refused')
+read = Cx.readRequest('x' * (Cx.MAX_PAYLOAD_CHARS + 1))
+verify(read.status == 413 && read.error.contains(String.valueOf(Cx.MAX_PAYLOAD_CHARS)), 'an oversized body is refused before parsing')
+read = Cx.readRequest('{not json')
+verify(read.status == 400 && read.error.startsWith('The request body is not valid JSON: '), 'malformed JSON is refused by type only')
+read = Cx.readRequest('[1, 2]')
+verify(read.status == 400 && read.error == 'The request body must be a JSON object.', 'a JSON array is refused')
+read = Cx.readRequest(new StringBuilder('{"spaceKey": "DOC", "nested": {"a": 1}}'))
+verify(read.request == [spaceKey: 'DOC', nested: [a: 1]] && !read.containsKey('status'), 'a JSON object is the request')
+
+/* ---- Cx: the answer of a write -------------------------------------------- */
+
+RemarkRead failedRead = new RemarkRead().fail('The table changed shape.')
+Map<String, Object> stopped = Cx.readRefusal(failedRead, 'DOC', 'Config', started)
+verify(stopped.ok == false && stopped.written == false && stopped.stage == 'read' &&
+    stopped.error == 'The table changed shape.' && stopped.remarkRead == RemarkRead.FAILED &&
+    stopped.remarkReadDetail == failedRead.asMap() && stopped.spaceKey == 'DOC' && stopped.title == 'Config' &&
+    stopped.executionMs instanceof Number, 'a refused read answers with the read and nothing written')
+
+RemarkRead parsedRead = new RemarkRead(outcome: RemarkRead.PARSED)
+ExportOutcome outcome = new ExportOutcome(remarksRead: 3, remarksCarried: 2, orphanKeys: ['gone'])
+Map<String, Object> response = [ok: true] as Map<String, Object>
+Cx.putWriteOutcome(response, 'kept', [applied: true, reason: 'same parent'], parsedRead, outcome)
+verify(response.keySet().toList() == ['ok', 'parentMove', 'parentApplied', 'parentAppliedReason', 'remarkRead',
+    'remarkReadDetail', 'remarksRead', 'remarksCarried', 'orphanedRemarks', 'orphanedKeys'],
+    'the write outcome is added in the order the export form reads it')
+verify(response.parentMove == 'kept' && response.parentApplied == true && response.parentAppliedReason == 'same parent' &&
+    response.remarkRead == RemarkRead.PARSED && response.remarksRead == 3 && response.remarksCarried == 2 &&
+    response.orphanedRemarks == 1 && response.orphanedKeys == ['gone'], 'and carries the parent and remark counts')
+
+/* ---- Cx: small edges ------------------------------------------------------- */
+
+verify(Cx.parentProblem('42', 'Parent', 'Report') == Cx.PARENT_BOTH, 'an id and a title together are refused')
+verify(Cx.parentProblem(null, 'P' * (Cx.MAX_TITLE_CHARS + 1), 'Report').contains('parent page title exceeds'),
+    'an overlong parent title is refused')
+verify(Cx.plainText(null) == '' && Cx.isEmptyCell(null) && !Cx.isRemarkSeed(null) && Cx.cellsOf(null).isEmpty(),
+    'the cell helpers take a missing cell as empty')
+verify(Cx.copyMap(null).isEmpty(), 'copying no map gives an empty one')
+verify(Cx.linkCell(null, 'not <linked>') == 'not &lt;linked&gt;', 'without a link the note stands in, escaped')
+verify(Cx.shareBudget([5, 1, 3], 6) == [3, 1, 2], 'the budget serves the small sizes in full and splits the rest')
+
+/* ---- MinimalReport --------------------------------------------------------- */
+
+verify(MinimalReport.requestedKeys('DOC').isEmpty(), 'keys that are not a list name nothing')
+verify(MinimalReport.requestedKeys([' DOC ', 'DOC', null, '', 'OPS']) == ['DOC', 'OPS'],
+    'keys are trimmed, blanks dropped and each kept once, in order')
+verify(MinimalReport.keysProblem([]).startsWith('No ' + Pc.SUBJECT + ' was selected'), 'no key is refused')
+verify(MinimalReport.keysProblem((1..MinimalReport.MAX_KEYS + 1).collect { 'K' + it }).startsWith('More than ' + MinimalReport.MAX_KEYS),
+    'too many keys are refused')
+verify(MinimalReport.keysProblem(['DOC']) == null, 'a key within the limit is fine')
+
+String pre = MinimalReport.prefix(product)
+String twice = ConfigOverview.anchor(pre + 'start') + ConfigOverview.anchor(pre + 'start') + ConfigOverview.anchor(pre + 'end')
+verify(refused(IllegalArgumentException) { MinimalReport.read(twice, product) } != null,
+    'a minimal table with its start marker twice is refused')
+
+List<List<String>> columns = MinimalReport.columns(product)
+Map<String, Object> values = [:]
+columns.each { List<String> column -> values.put(column.get(0), column.get(0) == 'key' ? 'K1' : 'v;' + column.get(0)) }
+List<Map<String, Object>> minimalRows = [[minimal: values] as Map<String, Object>]
+List<String> csv = MinimalReport.csv(product, minimalRows).readLines()
+verify(csv.size() == 2 && csv[0] == columns.collect { Pc.csv(it.get(1)) }.join(';'), 'the CSV header names every column once')
+verify(csv[1].startsWith('K1;') || csv[1].startsWith('"K1";'), 'the CSV row starts with the key')
+String page = MinimalReport.htmlPage(product, 'https://example.invalid', 'Minimal <report>', '2026-12-17', minimalRows)
+verify(page.startsWith('<!DOCTYPE html>') && page.contains('<title>Minimal &lt;report&gt;</title>') &&
+    page.contains('Generated 2026-12-17') && page.contains('<th>' + Pc.html(columns.get(0).get(1)) + '</th>') &&
+    page.contains('</tbody></table>'), 'the minimal page is a complete document with one header cell per column')
+
+/* ---- OverviewExport and ConfigOverview ------------------------------------- */
+
+Map failedRead2 = OverviewExport.maintain(product, '7', '8', 'T', 'DOC', 'L', [], { throw new IllegalStateException('down') }, { p, m -> null })
+verify(failedRead2.state == 'failed' && failedRead2.reason == 'Overview read: IllegalStateException: down',
+    'an overview that cannot be read fails at the read')
+
+List<Map<String, Object>> parsedPages = [[id: '1'] as Map<String, Object>, [id: '2'] as Map<String, Object>]
+Map<String, Object> rebuilt = OverviewExport.rebuildAnswer([spaceKey: 'DOC', truncated: Boolean.FALSE] as Map<String, Object>,
+    [state: 'updated', reason: null, pageVersion: 4, results: [[result: 'added'], [result: 'unread']]],
+    parsedPages, parsedPages)
+verify(parsedPages*.result == ['added', 'unread'], 'each child page carries what the rebuild did to it')
+verify(rebuilt.ok == true && rebuilt.action == 'rebuild-overview' && rebuilt.spaceKey == 'DOC' &&
+    rebuilt.complete == false && rebuilt.overview == [state: 'updated', reason: null, pageVersion: 4] &&
+    rebuilt.counts.added == 1 && rebuilt.counts.unread == 1, 'an unread child page makes the rebuild incomplete')
+Map<String, Object> cut = OverviewExport.rebuildAnswer([truncated: Boolean.TRUE] as Map<String, Object>,
+    [state: 'updated', results: []], [], [])
+verify(cut.complete == false, 'a cut child list makes the rebuild incomplete')
+verify(OverviewExport.rebuildAnswer([truncated: Boolean.FALSE] as Map<String, Object>, [state: 'unchanged', results: []], [], []).complete == true,
+    'a full list with every page read is complete')
+
+String own = ConfigOverview.upsert('', product, '9', 'Config', 'DOC', 'Label', [])
+String foreignHeader = own.replace('>' + (product == 'jira' ? 'Project' : 'Space') + '<', '>Other<')
+verify(foreignHeader != own && refused(IllegalArgumentException) { ConfigOverview.read(foreignHeader, product, 'DOC') }?.getMessage() ==
+    'Overview header is not this exporter\'s header.', 'an overview whose first column is not ours is refused')
+
+/* ---- ExportLog ------------------------------------------------------------- */
+
+verify(ExportLog.stamp() ==~ /\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/, 'the log stamp is minutes in UTC')
+class SharedBrokenFactory {
+    Object createGlobalSettings() { throw new IllegalStateException('locked') }
+}
+/* A loader that knows the factory type by name, as the platform does. */
+GroovyClassLoader platform = new GroovyClassLoader(ExportLog.classLoader)
+int split = ExportLog.FACTORY.lastIndexOf('.')
+platform.parseClass('package ' + ExportLog.FACTORY.substring(0, split) + '\ninterface ' + ExportLog.FACTORY.substring(split + 1) + ' {}')
+Map<String, Object> opened = ExportLog.open([platform], { Class type -> new SharedBrokenFactory() })
+verify(opened.ok == false && opened.error.startsWith('The global settings could not be opened: IllegalStateException') && opened.error.contains('locked'),
+    'a settings store that cannot open its global settings is reported, not thrown: ' + opened.error)
+class SharedUnreadableSettings {
+    Map<String, Object> values = [:]
+    Object put(String key, Object value) { values[key] = value }
+    Object get(String key) { throw new IllegalStateException('read refused') }
+}
+Map<String, Object> written = ExportLog.write(new SharedUnreadableSettings(), product, 'K',
+    ExportLog.entry(product, 'K', 'now', 'me', [:]))
+verify(written.state == 'unknown' && written.reason.startsWith('The export log entry was written but could not be read back: '),
+    'an entry that cannot be read back is unknown, not recorded')
+
+/* ---- SalReadOnly ----------------------------------------------------------- */
+
+interface SharedCallback {
+    Object execute(Object connection)
+    Object somethingElse()
+}
+
+/* Only the Confluence endpoints read the database. */
+if (product == 'confluence') {
+verify(SalReadOnly.why(null) == null, 'no error has no line')
+verify(SalReadOnly.why(new IllegalStateException()) == 'IllegalStateException', 'an error without a message is its type')
+verify(SalReadOnly.why(new IllegalStateException('  gone  ')) == 'IllegalStateException - gone', 'the message is trimmed')
+String clamped = SalReadOnly.why(new IllegalStateException('m' * 400))
+verify(clamped.length() == 300 + ' [clamped]'.length() && clamped.endsWith(' [clamped]'), 'a long error is clamped at 300')
+
+Object callback = SalReadOnly.callback(SharedCallback, 'shared-callback', { Object connection -> 'ran on ' + connection })
+verify(callback instanceof SharedCallback && Proxy.isProxyClass(callback.getClass()), 'the callback implements the interface by proxy')
+verify(((SharedCallback) callback).execute('c1') == 'ran on c1', 'execute runs the body on the connection')
+verify(callback.toString() == 'shared-callback', 'toString is the label')
+verify(callback.hashCode() == System.identityHashCode(callback), 'hashCode is identity')
+verify(callback.equals(callback) && !callback.equals('other'), 'equals is identity')
+verify(((SharedCallback) callback).somethingElse() == null, 'any other method does nothing')
+
+/* A catalogue that knows the table only in upper case, as Oracle folds it. */
+List<String> asked = []
+def resultSet = { List<String> names ->
+    Iterator<String> rows = names.iterator()
+    String current = null
+    return [next: { -> rows.hasNext() ? { current = rows.next(); true }() : false },
+            getString: { String column -> current },
+            close: { -> null }] as java.sql.ResultSet
+}
+java.sql.DatabaseMetaData meta = [getColumns: { String catalog, String schema, String table, String column ->
+    asked << table
+    return resultSet(table == 'SPACES' ? ['SPACEID', null, 'SpaceKey'] : [])
+}] as java.sql.DatabaseMetaData
+java.sql.Connection connection = [getMetaData: { -> meta }] as java.sql.Connection
+Set<String> present = SalReadOnly.columns(connection, 'Spaces')
+verify(asked == ['spaces', 'SPACES'] && present == ['spaceid', 'spacekey'] as Set, 'both spellings are tried, lower case first')
+verify(SalReadOnly.missing(present, ['SPACEID', 'spacename', 'SpaceKey']) == ['spacename'], 'missing columns are named as asked')
+asked.clear()
+java.sql.DatabaseMetaData lower = [getColumns: { String catalog, String schema, String table, String column ->
+    asked << table
+    return resultSet(['id'])
+}] as java.sql.DatabaseMetaData
+verify(SalReadOnly.columns([getMetaData: { -> lower }] as java.sql.Connection, 'T') == ['id'] as Set && asked == ['t'],
+    'the first spelling that answers wins')
+}
+
+/* ---- Render, Nd and Pc edges ----------------------------------------------- */
+
+Map<String, List<String>> many = new LinkedHashMap<String, List<String>>()
+(1..201).each { many.put('kind ' + it, ['Section > item ' + it]) }
+String card = Render.summaryCard('note', many, 'Lead.', 'note', 'notes')
+verify(card.contains('<strong>201 notes.</strong>') && card.contains('1 further kinds are not listed here.'),
+    'a card lists at most 200 kinds and says how many more there are')
+verify(Render.subTable([], 'kind') == '', 'no rows give no table')
+StringBuilder none = new StringBuilder()
+Render.emitTables([], 0, 'kind', false, none)
+verify(none.length() == 0, 'no members emit nothing')
+verify(Render.sectionTable(Nd.of('section', 'Empty'), false).contains('Nothing to tabulate.'), 'an empty section says so')
+List<List<Nd>> chains = [[Nd.of('lone', 'a')], [Nd.of('parentOne', 'p'), Nd.of('leafKind', 'x')],
+                         [Nd.of('parentTwo', 'q'), Nd.of('leafKind', 'y')]]
+verify(Render.levelHeader(chains, 1, 'owner') == Pc.humanKind('leafKind', null),
+    'a level under parents of different kinds is named from its own kind alone')
+Nd holder = Nd.of('holder', 'h').addAll([Nd.of('a', '1'), Nd.of('b', '2')])
+verify(holder.children*.label == ['1', '2'] && Nd.of('holder', 'h').addAll(null).children.isEmpty(), 'addAll adds in order and takes null')
+verify(Pc.humanKind(' ', null) == 'Item' && Pc.humanKind('fieldEntry', 'fieldEntry') == 'Field entry',
+    'no kind is an item, and a kind the level above fully repeats keeps its name')
+verify(Pc.urlPath(null) == '' && Pc.urlPath('A B+C') == 'A%20B%2BC' && Pc.urlQuery('a b') == 'a+b',
+    'paths encode a space as %20, queries as +')
+
+println "SHARED CONFIGSCAN ${product}: ${checks} checks passed"

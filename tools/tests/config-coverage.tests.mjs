@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import test from 'node:test'
 
-import { buildAll, repoRoot } from '../build-config-endpoints.mjs'
+import { ENDPOINTS, buildAll, repoRoot } from '../build-config-endpoints.mjs'
 import {
   CUTS, CUT_IMPORTS, CoverageError, blockRange, cutText, genericXml, main, merge, parseJacoco, run, summary,
 } from '../config-coverage.mjs'
@@ -85,26 +85,36 @@ test('maps JaCoCo lines of the block to the file and line they came from', () =>
     '|jiraDCprojectConfig.groovy', '|Script1.groovy', '|export-log.tests.groovy', '|executable-lines.groovy',
     'structuredoctor|CoreSupport.groovy', 'org/codehaus/groovy/runtime|InvokerHelper.java',
   ])
-  // A statement line inside the block is JaCoCo's to judge; one outside is not covered.
-  const statements = join(scratchDir(), 'lines.txt')
-  writeFileSync(statements, `${lineIn}\n${end + 1}\n\n2\n`)
-  const sources = merge(repoRoot, built, reports, { [JIRA.output]: statements }, path => readFileSync(path, 'utf8'))
-  rmSync(dirname(statements), { recursive: true, force: true })
-
+  // Where statement lines are given, they are the lines to cover and JaCoCo
+  // only says which of them ran; a statement past the block never runs here.
+  const statements = {
+    [JIRA.output]: `${lineIn}\n${lineOut}\n${end + 1}\n\n2\n999999\n`,
+    'tools/executable-lines.groovy': '40\n41\n',
+    'jira/dashboardFilterEditor.groovy': '3\n',
+  }
+  const extra = [
+    { pkg: 'structuredoctor', name: 'CoreSupport.groovy', lines: [{ nr: 5, covered: true }, { nr: 6, covered: false }] },
+  ]
+  const sources = merge(repoRoot, built, [...reports, ...extra], statements, text => text)
   const origin = nr => jira.origins[nr - 1]
-  assert.equal(sources.get(origin(lineIn).path).get(origin(lineIn).line), true)
-  assert.equal(sources.get(origin(lineMiss).path).get(origin(lineMiss).line), false)
-  const after = origin(end + 1)
-  assert.equal(sources.get(after.path).get(after.line), false, 'the product half is reported, as not covered')
-  assert.equal(sources.get('jira/structuredoctor/CoreSupport.groovy').get(5), false)
+  const at = nr => sources.get(origin(nr).path).get(origin(nr).line)
+  assert.equal(at(lineIn), true)
+  assert.equal(sources.get(origin(lineMiss).path)?.get(origin(lineMiss).line), undefined,
+    'a line JaCoCo reports but no statement starts on is not a line to cover')
+  assert.equal(at(lineOut), false, 'the product half is reported, as not covered, even where a suite ran past it')
+  assert.equal(at(end + 1), false)
   assert.equal(sources.get('tools/executable-lines.groovy').get(40), true)
+  assert.equal(sources.get('tools/executable-lines.groovy').get(41), false)
+  assert.equal(sources.get('jira/dashboardFilterEditor.groovy').get(3), false, 'a file no suite ran is reported')
+  // Without statement lines every line JaCoCo reports counts; two runs of one file merge.
+  assert.deepEqual([...sources.get('jira/structuredoctor/CoreSupport.groovy')], [[5, true], [6, false]])
   for (const path of sources.keys()) {
     assert.ok(!path.includes('/tests/') && !path.startsWith('dist/'), path)
     assert.ok(!['Script1.groovy', 'InvokerHelper.java', 'export-log.tests.groovy'].includes(path), path)
   }
-  // Line 1 of the generated file is its header and line LINE_OUT lies past the block.
+  // The header line 2 and line 999999 have no source; nothing else was added.
   const reported = [...sources.values()].reduce((sum, file) => sum + file.size, 0)
-  assert.equal(reported, 5)
+  assert.equal(reported, 3 + 2 + 1 + 2)
 })
 
 test('a shared line is covered when either endpoint covered it', () => {
@@ -128,13 +138,9 @@ test('a shared line is covered when either endpoint covered it', () => {
     const sources = merge(repoRoot, built, [
       file('jiraDCprojectConfig.groovy', inJira.nr, order[0]),
       file('confluenceDCspaceConfig.groovy', inConfluence.nr, order[1]),
-    ])
+    ], {}, () => '')
     assert.equal(sources.get(inJira.origin.path).get(inJira.origin.line), order[0] || order[1])
   }
-})
-
-test('refuses statement lines for a file that is not generated', () => {
-  expectFailure(() => merge(repoRoot, buildAll(repoRoot), [], { 'jira/x.groovy': 'x' }, () => ''), /jira\/x\.groovy is not a generated endpoint/)
 })
 
 test('writes generic coverage sorted by path and line, escaped', () => {
@@ -159,6 +165,30 @@ test('writes generic coverage sorted by path and line, escaped', () => {
     total: 3,
     covered: 2,
   })
+})
+
+test('refuses to report against generated files the sources no longer produce', () => {
+  const root = scratchDir()
+  try {
+    cpSync(join(repoRoot, 'shared'), join(root, 'shared'), { recursive: true })
+    for (const endpoint of ENDPOINTS) {
+      cpSync(join(repoRoot, endpoint.template), join(root, endpoint.template))
+      cpSync(join(repoRoot, endpoint.output), join(root, endpoint.output))
+    }
+    const stale = ENDPOINTS[1].output
+    writeFileSync(join(root, stale), `${readFileSync(join(root, stale), 'utf8')}// hand edit\n`)
+    expectFailure(() => run(['report', join(root, 'out.xml'), `${stale}=none`], root, () => {}),
+      /^stale, regenerate and measure again: dist\/confluence\/confluenceDCspaceConfig\.groovy$/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('lists the generated endpoints with their templates', () => {
+  const log = []
+  run(['endpoints'], repoRoot, message => log.push(message))
+  assert.deepEqual(log, ENDPOINTS.map(endpoint => `${endpoint.template} ${endpoint.output}`))
+  expectFailure(() => run(['endpoints', 'extra'], repoRoot), /^usage/)
 })
 
 test('cut and report from the command line', () => {

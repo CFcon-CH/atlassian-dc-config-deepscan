@@ -96,8 +96,6 @@ import java.sql.ResultSet
 
 @BaseScript CustomEndpointDelegate delegate
 
-// @include shared/configscan/SalReadOnly.groovy
-
 class P {
 
     static final String VERSION = "0.1"
@@ -332,6 +330,8 @@ class Rows {
         return rows.isEmpty() ? null : rows.get(0)
     }
 }
+
+// @include shared/configscan/SalReadOnly.groovy
 
 class Sql {
 

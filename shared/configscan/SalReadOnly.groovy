@@ -16,6 +16,25 @@ class SalReadOnly {
     static final String EXECUTOR_FACTORY = "com.atlassian.sal.api.rdbms.TransactionalExecutorFactory"
     static final String CONNECTION_CALLBACK = "com.atlassian.sal.api.rdbms.ConnectionCallback"
 
+    /* The executor factory, or null with the reason in the returned map.
+     * Acquisition and resolution are different questions: a type that resolves
+     * and yields no component is a failed acquisition, not an empty database,
+     * and noComponent is the endpoint's wording for it. locate is the
+     * platform's component lookup, passed in so this compiles offline. */
+    static Map<String, Object> factory(Closure locate, String noComponent) {
+        Map<String, Object> out = new LinkedHashMap<String, Object>()
+        out.put("factory", null)
+        out.put("failure", null)
+        try {
+            Object component = locate.call(Class.forName(EXECUTOR_FACTORY))
+            out.put(component == null ? "failure" : "factory", component == null ? noComponent : component)
+        } catch (Throwable error) {
+            out.put("failure", "The SAL read-only executor factory could not be obtained: " + why(error) +
+                ". No statement was attempted.")
+        }
+        return out
+    }
+
     /* An error as one line a report can carry: its type and its message, cut
      * at 300 characters. */
     static String why(Throwable error) {

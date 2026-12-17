@@ -4038,6 +4038,18 @@ class Cx {
 
     /* ---- the answer of a write ---------------------------------------------- */
 
+    /* The answer of a page search in spaceKey: the pages found and whether the
+     * search limit cut the list. */
+    static Map<String, Object> pagesAnswer(String spaceKey, Map<String, Object> found) {
+        Map<String, Object> answer = new LinkedHashMap<String, Object>()
+        answer.put("ok", Boolean.TRUE)
+        answer.put("action", "pages")
+        answer.put("spaceKey", spaceKey)
+        answer.put("pages", found.get("pages"))
+        answer.put("truncated", found.get("truncated"))
+        return answer
+    }
+
     /* The 409 of a write that a failed remark read stopped. This is the only path
      * to a write and a FAILED read never passes it: no create, no update, and the
      * reason in the answer. */
@@ -5247,6 +5259,30 @@ class MinimalReport {
             return 'More than ' + MAX_KEYS + ' ' + Pc.SUBJECT + 's in one request. Nothing is written.'
         }
         return null
+    }
+    /* The JSON answer of the minimal report. A report for one project or space
+     * carries that subject and its row under subjectField and "minimal", a
+     * report for all of them carries the rows. extra holds what one product
+     * adds after the instance. */
+    static Map<String, Object> payload(String product, String generatedAt, Map instance, Map<String, Object> extra,
+                                       String subjectField, boolean single, List<Map<String, Object>> rows,
+                                       long started) {
+        Map<String, Object> payload = new LinkedHashMap<String, Object>()
+        payload.put('ok', Boolean.TRUE)
+        payload.put('report', 'minimal')
+        payload.put('product', product)
+        payload.put('reportVersion', Pc.VERSION)
+        payload.put('generatedAt', generatedAt)
+        payload.put('instance', instance)
+        payload.putAll(extra)
+        if (single) {
+            payload.put(subjectField, rows.get(0).get(subjectField))
+            payload.put('minimal', rows.get(0).get('minimal'))
+        } else {
+            payload.put('rows', rows)
+        }
+        payload.put('executionMs', Long.valueOf(System.currentTimeMillis() - started))
+        return payload
     }
     /* The keys the table holds, so a list of projects or spaces can mark them. */
     static List<String> keys(String body, String product) {
@@ -9553,20 +9589,9 @@ Object minimalResponse(Class responseClass, Report report, ProjectManager projec
         return Http.ok(responseClass, MinimalReport.csv("jira", rows), Http.CSV)
     }
     if (format == "json") {
-        Map<String, Object> payload = new LinkedHashMap<String, Object>()
-        payload.put("ok", Boolean.TRUE)
-        payload.put("report", "minimal")
-        payload.put("product", "jira")
-        payload.put("reportVersion", Pc.VERSION)
-        payload.put("generatedAt", generatedAt)
-        payload.put("instance", [title: report.instanceTitle, baseUrl: report.instanceBaseUrl, jiraVersion: report.jiraVersion])
-        if (projectKey != null) {
-            payload.put("project", rows.get(0).get("project"))
-            payload.put("minimal", rows.get(0).get("minimal"))
-        } else {
-            payload.put("rows", rows)
-        }
-        payload.put("executionMs", Long.valueOf(System.currentTimeMillis() - started))
+        Map<String, Object> payload = MinimalReport.payload("jira", generatedAt,
+            [title: report.instanceTitle, baseUrl: report.instanceBaseUrl, jiraVersion: report.jiraVersion],
+            [:] as Map<String, Object>, "project", projectKey != null, rows, started)
         return Http.ok(responseClass, JsonOutput.prettyPrint(JsonOutput.toJson(payload)), Http.JSON)
     }
     return Http.ok(responseClass, MinimalReport.htmlPage("jira", report.instanceBaseUrl, "Jira projects, minimal report", generatedAt, rows), Http.HTML)
@@ -10457,13 +10482,7 @@ projectConfig(
         if (found.get("ok") != Boolean.TRUE) {
             return refuse(500, "pages", String.valueOf(found.get("error")))
         }
-        Map<String, Object> pagePayload = new LinkedHashMap<String, Object>()
-        pagePayload.put("ok", Boolean.TRUE)
-        pagePayload.put("action", "pages")
-        pagePayload.put("spaceKey", searchSpace)
-        pagePayload.put("pages", found.get("pages"))
-        pagePayload.put("truncated", found.get("truncated"))
-        return answer(pagePayload)
+        return answer(Cx.pagesAnswer(searchSpace, found))
     }
 
     /* ---- Page export: validate --------------------------------------------- */

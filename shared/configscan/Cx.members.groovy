@@ -476,6 +476,18 @@ class Cx {
 
     /* ---- the answer of a write ---------------------------------------------- */
 
+    /* The answer of a page search in spaceKey: the pages found and whether the
+     * search limit cut the list. */
+    static Map<String, Object> pagesAnswer(String spaceKey, Map<String, Object> found) {
+        Map<String, Object> answer = new LinkedHashMap<String, Object>()
+        answer.put("ok", Boolean.TRUE)
+        answer.put("action", "pages")
+        answer.put("spaceKey", spaceKey)
+        answer.put("pages", found.get("pages"))
+        answer.put("truncated", found.get("truncated"))
+        return answer
+    }
+
     /* The 409 of a write that a failed remark read stopped. This is the only path
      * to a write and a FAILED read never passes it: no create, no update, and the
      * reason in the answer. */

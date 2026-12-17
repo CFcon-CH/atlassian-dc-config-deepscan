@@ -4592,6 +4592,18 @@ class Cx {
 
     /* ---- the answer of a write ---------------------------------------------- */
 
+    /* The answer of a page search in spaceKey: the pages found and whether the
+     * search limit cut the list. */
+    static Map<String, Object> pagesAnswer(String spaceKey, Map<String, Object> found) {
+        Map<String, Object> answer = new LinkedHashMap<String, Object>()
+        answer.put("ok", Boolean.TRUE)
+        answer.put("action", "pages")
+        answer.put("spaceKey", spaceKey)
+        answer.put("pages", found.get("pages"))
+        answer.put("truncated", found.get("truncated"))
+        return answer
+    }
+
     /* The 409 of a write that a failed remark read stopped. This is the only path
      * to a write and a FAILED read never passes it: no create, no update, and the
      * reason in the answer. */
@@ -6303,6 +6315,30 @@ class MinimalReport {
         }
         return null
     }
+    /* The JSON answer of the minimal report. A report for one project or space
+     * carries that subject and its row under subjectField and "minimal", a
+     * report for all of them carries the rows. extra holds what one product
+     * adds after the instance. */
+    static Map<String, Object> payload(String product, String generatedAt, Map instance, Map<String, Object> extra,
+                                       String subjectField, boolean single, List<Map<String, Object>> rows,
+                                       long started) {
+        Map<String, Object> payload = new LinkedHashMap<String, Object>()
+        payload.put('ok', Boolean.TRUE)
+        payload.put('report', 'minimal')
+        payload.put('product', product)
+        payload.put('reportVersion', Pc.VERSION)
+        payload.put('generatedAt', generatedAt)
+        payload.put('instance', instance)
+        payload.putAll(extra)
+        if (single) {
+            payload.put(subjectField, rows.get(0).get(subjectField))
+            payload.put('minimal', rows.get(0).get('minimal'))
+        } else {
+            payload.put('rows', rows)
+        }
+        payload.put('executionMs', Long.valueOf(System.currentTimeMillis() - started))
+        return payload
+    }
     /* The keys the table holds, so a list of projects or spaces can mark them. */
     static List<String> keys(String body, String product) {
         Map<String, Object> model = read(body, product)
@@ -6714,6 +6750,25 @@ class SalReadOnly {
     static final String EXECUTOR_FACTORY = "com.atlassian.sal.api.rdbms.TransactionalExecutorFactory"
     static final String CONNECTION_CALLBACK = "com.atlassian.sal.api.rdbms.ConnectionCallback"
 
+    /* The executor factory, or null with the reason in the returned map.
+     * Acquisition and resolution are different questions: a type that resolves
+     * and yields no component is a failed acquisition, not an empty database,
+     * and noComponent is the endpoint's wording for it. locate is the
+     * platform's component lookup, passed in so this compiles offline. */
+    static Map<String, Object> factory(Closure locate, String noComponent) {
+        Map<String, Object> out = new LinkedHashMap<String, Object>()
+        out.put("factory", null)
+        out.put("failure", null)
+        try {
+            Object component = locate.call(Class.forName(EXECUTOR_FACTORY))
+            out.put(component == null ? "failure" : "factory", component == null ? noComponent : component)
+        } catch (Throwable error) {
+            out.put("failure", "The SAL read-only executor factory could not be obtained: " + why(error) +
+                ". No statement was attempted.")
+        }
+        return out
+    }
+
     /* An error as one line a report can carry: its type and its message, cut
      * at 300 characters. */
     static String why(Throwable error) {
@@ -6841,23 +6896,10 @@ class Db {
      * resolution are different questions and this instance has already shown a
      * type that resolves and yields no component, so the two are kept apart. */
     static Map<String, Object> factory() {
-        Map<String, Object> out = new LinkedHashMap<String, Object>()
-        out.put("factory", null)
-        out.put("failure", null)
-        try {
-            Object component = ComponentLocator.getComponent(Class.forName(EXECUTOR_FACTORY))
-            if (component == null) {
-                out.put("failure", "The SAL read-only executor factory resolved but no component was " +
-                    "returned, so no statement was attempted. This is a failed acquisition, not an " +
-                    "empty database.")
-            } else {
-                out.put("factory", component)
-            }
-        } catch (Throwable error) {
-            out.put("failure", "The SAL read-only executor factory could not be obtained: " + why(error) +
-                ". No statement was attempted.")
-        }
-        return out
+        return SalReadOnly.factory({ Class type -> ComponentLocator.getComponent(type) },
+            "The SAL read-only executor factory resolved but no component was " +
+            "returned, so no statement was attempted. This is a failed acquisition, not an " +
+            "empty database.")
     }
 
     /* createReadOnly is not decoration. It is the only thing in this file that
@@ -8670,22 +8712,10 @@ class MinimalScan {
             return Http.ok(responseClass, MinimalReport.csv("confluence", rows), Http.CSV)
         }
         if (format == "json") {
-            Map<String, Object> payload = new LinkedHashMap<String, Object>()
-            payload.put("ok", Boolean.TRUE)
-            payload.put("report", "minimal")
-            payload.put("product", "confluence")
-            payload.put("reportVersion", Pc.VERSION)
-            payload.put("generatedAt", generatedAt)
-            payload.put("instance", [title: report.instanceTitle, baseUrl: report.instanceBaseUrl,
-                confluenceVersion: report.confluenceVersion])
-            payload.put("macroScan", [state: scan.get("state"), note: scan.get("note")])
-            if (spaceKey != null) {
-                payload.put("space", rows.get(0).get("space"))
-                payload.put("minimal", rows.get(0).get("minimal"))
-            } else {
-                payload.put("rows", rows)
-            }
-            payload.put("executionMs", Long.valueOf(System.currentTimeMillis() - started))
+            Map<String, Object> payload = MinimalReport.payload("confluence", generatedAt,
+                [title: report.instanceTitle, baseUrl: report.instanceBaseUrl, confluenceVersion: report.confluenceVersion],
+                [macroScan: [state: scan.get("state"), note: scan.get("note")]] as Map<String, Object>,
+                "space", spaceKey != null, rows, started)
             return Http.ok(responseClass, JsonOutput.prettyPrint(JsonOutput.toJson(payload)), Http.JSON)
         }
         return Http.ok(responseClass, MinimalReport.htmlPage("confluence", report.instanceBaseUrl,
@@ -9563,13 +9593,7 @@ spaceConfig(
             return refuse(500, "pages", String.valueOf(found.get("error")))
         }
 
-        Map<String, Object> pagePayload = new LinkedHashMap<String, Object>()
-        pagePayload.put("ok", Boolean.TRUE)
-        pagePayload.put("action", "pages")
-        pagePayload.put("spaceKey", searchSpace)
-        pagePayload.put("pages", found.get("pages"))
-        pagePayload.put("truncated", found.get("truncated"))
-        return answer(pagePayload)
+        return answer(Cx.pagesAnswer(searchSpace, found))
     }
 
     /* Which exports the picked overview already lists, so the space list can mark

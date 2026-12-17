@@ -92,6 +92,10 @@ verify(response.parentMove == 'kept' && response.parentApplied == true && respon
     response.remarkRead == RemarkRead.PARSED && response.remarksRead == 3 && response.remarksCarried == 2 &&
     response.orphanedRemarks == 1 && response.orphanedKeys == ['gone'], 'and carries the parent and remark counts')
 
+Map<String, Object> pages = Cx.pagesAnswer('DOC', [ok: true, pages: [[id: '1']], truncated: false, error: null])
+verify(pages == [ok: true, action: 'pages', spaceKey: 'DOC', pages: [[id: '1']], truncated: false] &&
+    pages.keySet().toList() == ['ok', 'action', 'spaceKey', 'pages', 'truncated'], 'a page search answers with the pages, in order')
+
 /* ---- Cx: small edges ------------------------------------------------------- */
 
 verify(Cx.parentProblem('42', 'Parent', 'Report') == Cx.PARENT_BOTH, 'an id and a title together are refused')
@@ -125,6 +129,17 @@ List<Map<String, Object>> minimalRows = [[minimal: values] as Map<String, Object
 List<String> csv = MinimalReport.csv(product, minimalRows).readLines()
 verify(csv.size() == 2 && csv[0] == columns.collect { Pc.csv(it.get(1)) }.join(';'), 'the CSV header names every column once')
 verify(csv[1].startsWith('K1;') || csv[1].startsWith('"K1";'), 'the CSV row starts with the key')
+List<Map<String, Object>> subjectRows = [[project: [key: 'K1'], minimal: values] as Map<String, Object>]
+Map<String, Object> one = MinimalReport.payload(product, '2026-12-17', [title: 'T'], [scan: 'x'] as Map<String, Object>,
+    'project', true, subjectRows, started)
+verify(one.keySet().toList() == ['ok', 'report', 'product', 'reportVersion', 'generatedAt', 'instance', 'scan',
+    'project', 'minimal', 'executionMs'] && one.product == product && one.reportVersion == Pc.VERSION &&
+    one.project == [key: 'K1'] && one.minimal == values && one.executionMs instanceof Long,
+    'a report for one subject carries it and its row, after what the product adds')
+Map<String, Object> all = MinimalReport.payload(product, '2026-12-17', [title: 'T'], [:] as Map<String, Object>,
+    'project', false, subjectRows, started)
+verify(all.keySet().toList() == ['ok', 'report', 'product', 'reportVersion', 'generatedAt', 'instance', 'rows',
+    'executionMs'] && all.rows.is(subjectRows), 'a report for all subjects carries the rows')
 String page = MinimalReport.htmlPage(product, 'https://example.invalid', 'Minimal <report>', '2026-12-17', minimalRows)
 verify(page.startsWith('<!DOCTYPE html>') && page.contains('<title>Minimal &lt;report&gt;</title>') &&
     page.contains('Generated 2026-12-17') && page.contains('<th>' + Pc.html(columns.get(0).get(1)) + '</th>') &&
@@ -187,6 +202,20 @@ interface SharedCallback {
 
 /* Only the Confluence endpoints read the database. */
 if (product == 'confluence') {
+/* The executor factory type exists offline only once it is defined here. */
+Map<String, Object> missingType = SalReadOnly.factory({ Class type -> 'never' }, 'none')
+verify(missingType.factory == null && missingType.failure.startsWith('The SAL read-only executor factory could not be obtained: ClassNotFoundException') &&
+    missingType.failure.endsWith('. No statement was attempted.'), 'a factory type that does not resolve is a failure with its reason')
+int dot = SalReadOnly.EXECUTOR_FACTORY.lastIndexOf('.')
+((GroovyClassLoader) SalReadOnly.getClassLoader()).parseClass('package ' + SalReadOnly.EXECUTOR_FACTORY.substring(0, dot) +
+    '\ninterface ' + SalReadOnly.EXECUTOR_FACTORY.substring(dot + 1) + ' {}')
+List<Class> located = []
+Map<String, Object> found = SalReadOnly.factory({ Class type -> located << type; 'the factory' }, 'none')
+verify(found == [factory: 'the factory', failure: null] && located*.name == [SalReadOnly.EXECUTOR_FACTORY],
+    'the located component is the factory, looked up by its type')
+verify(SalReadOnly.factory({ Class type -> null }, 'nothing came back') == [factory: null, failure: 'nothing came back'],
+    'a type that resolves to no component fails with the endpoint\'s wording')
+
 verify(SalReadOnly.why(null) == null, 'no error has no line')
 verify(SalReadOnly.why(new IllegalStateException()) == 'IllegalStateException', 'an error without a message is its type')
 verify(SalReadOnly.why(new IllegalStateException('  gone  ')) == 'IllegalStateException - gone', 'the message is trimmed')

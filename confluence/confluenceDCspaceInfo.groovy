@@ -345,22 +345,9 @@ class Sql {
     /* The factory, or null with the reason. An acquisition that failed and an
      * instance that holds nothing are different answers and are never merged. */
     static Map<String, Object> factory() {
-        Map<String, Object> out = new LinkedHashMap<String, Object>()
-        out.put("factory", null)
-        out.put("failure", null)
-        try {
-            Object component = ComponentLocator.getComponent(Class.forName(EXECUTOR_FACTORY))
-            if (component == null) {
-                out.put("failure", "The SAL read-only executor factory resolved but returned no " +
-                    "component. No statement was attempted.")
-            } else {
-                out.put("factory", component)
-            }
-        } catch (Throwable error) {
-            out.put("failure", "The SAL read-only executor factory could not be obtained: " +
-                why(error) + ". No statement was attempted.")
-        }
-        return out
+        return SalReadOnly.factory({ Class type -> ComponentLocator.getComponent(type) },
+            "The SAL read-only executor factory resolved but returned no " +
+            "component. No statement was attempted.")
     }
 
     /* createReadOnly is what makes the read-only claim enforceable rather than a

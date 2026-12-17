@@ -111,11 +111,19 @@ endpoints.each { Map<String, String> endpoint ->
     String body = section(endpoint)
     ok(endpoint + ' accepts the request object for media-type enforcement',
         body.substring(0, Math.min(body.length(), 300)).contains('Object httpRequest'))
-    ok(endpoint + ' enforces the JSON request boundary',
-        body.contains('requireJsonRequest.call'))
-    ok(endpoint + ' rejects query-string configuration',
-        body.contains('requireQueryKeys.call(queryParams, [])'))
+    ok(endpoint + ' enforces the query and JSON request boundary',
+        body.contains('rejectJsonPost.call(') && body.contains('if (rejection != null) return rejection'))
 }
+
+/* The shared boundary itself: query keys first, then the JSON request. */
+String postBoundary = controller.substring(controller.indexOf('Closure<Object> rejectJsonPost = {'))
+postBoundary = postBoundary.substring(0, postBoundary.indexOf('\n}\n'))
+ok('the POST boundary rejects query-string configuration',
+    postBoundary.contains('requireQueryKeys.call(queryParams, [])'))
+ok('the POST boundary enforces the JSON request boundary',
+    postBoundary.contains('requireJsonRequest.call(httpRequest, body, maxBytes)'))
+ok('the POST boundary checks the query before the body',
+    postBoundary.indexOf('requireQueryKeys') < postBoundary.indexOf('requireJsonRequest'))
 
 ['structureIssueDoctor', 'structureIssueDoctorStatus'].each { String endpoint ->
     String body = section(endpoint)

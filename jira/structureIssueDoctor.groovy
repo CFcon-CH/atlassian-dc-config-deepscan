@@ -572,6 +572,17 @@ Closure<Object> requireQueryKeys = { Object queryParams, Collection<String> allo
         decision.getStatus(), [ok: false, error: decision.getError()])
 }
 
+/* The boundary every POST route checks before it reads a byte of its body:
+ * no query-string configuration, then a JSON request within the size limit.
+ * The first rejection wins and is the answer; null means the request may be
+ * read. */
+Closure<Object> rejectJsonPost = {
+        Object queryParams, Object httpRequest, String body, Integer maxBytes = null ->
+    Object queryRejection = requireQueryKeys.call(queryParams, [])
+    if (queryRejection != null) return queryRejection
+    requireJsonRequest.call(httpRequest, body, maxBytes)
+}
+
 Closure<String> html = { Object value ->
     CoreSupport.html(value)
 }
@@ -1406,11 +1417,9 @@ structureIssueDoctor(httpMethod: 'GET', groups: ["jira-administrators"]) { Objec
 structureIssueDoctorAnalyze(httpMethod: 'POST', groups: ["jira-administrators"]) { Object queryParams, String body, Object httpRequest ->
     ApplicationUser user = authenticationContext.getLoggedInUser()
     if (user == null) return respondJson.call(401, [ok: false, error: 'AUTHENTICATION_REQUIRED'])
-    Object queryRejection = requireQueryKeys.call(queryParams, [])
-    if (queryRejection != null) return queryRejection
-    Object requestRejection = requireJsonRequest.call(
-        httpRequest, body, DoctorHttpGuard.MAX_ANALYZE_JSON_BYTES)
-    if (requestRejection != null) return requestRejection
+    Object rejection = rejectJsonPost.call(
+        queryParams, httpRequest, body, DoctorHttpGuard.MAX_ANALYZE_JSON_BYTES)
+    if (rejection != null) return rejection
     try {
         AnalyzeRequest request = DoctorApplication.parseAnalyzeRequest(
             DoctorHttpGuard.parseJsonObject(body))
@@ -1428,10 +1437,8 @@ structureIssueDoctorAnalyze(httpMethod: 'POST', groups: ["jira-administrators"])
 structureIssueDoctorPlan(httpMethod: 'POST', groups: ["jira-administrators"]) { Object queryParams, String body, Object httpRequest ->
     ApplicationUser user = authenticationContext.getLoggedInUser()
     if (user == null) return respondJson.call(401, [ok: false, error: 'AUTHENTICATION_REQUIRED'])
-    Object queryRejection = requireQueryKeys.call(queryParams, [])
-    if (queryRejection != null) return queryRejection
-    Object requestRejection = requireJsonRequest.call(httpRequest, body)
-    if (requestRejection != null) return requestRejection
+    Object rejection = rejectJsonPost.call(queryParams, httpRequest, body)
+    if (rejection != null) return rejection
     try {
         PlanRequest request = DoctorApplication.parsePlanRequest(
             DoctorHttpGuard.parseJsonObject(body))
@@ -1466,10 +1473,8 @@ Closure<Map<String, Object>> repairResultPayload = { RepairCoordinatorResult res
 structureIssueDoctorApply(httpMethod: 'POST', groups: ["jira-administrators"]) { Object queryParams, String body, Object httpRequest ->
     ApplicationUser user = authenticationContext.getLoggedInUser()
     if (user == null) return respondJson.call(401, [ok: false, error: 'AUTHENTICATION_REQUIRED'])
-    Object queryRejection = requireQueryKeys.call(queryParams, [])
-    if (queryRejection != null) return queryRejection
-    Object requestRejection = requireJsonRequest.call(httpRequest, body)
-    if (requestRejection != null) return requestRejection
+    Object rejection = rejectJsonPost.call(queryParams, httpRequest, body)
+    if (rejection != null) return rejection
     try {
         RepairCoordinatorResult result = doctorRepairApplication.apply(
             DoctorHttpGuard.parseJsonObject(body), user.getKey())
@@ -1499,10 +1504,8 @@ structureIssueDoctorStatus(httpMethod: 'GET', groups: ["jira-administrators"]) {
 structureIssueDoctorFix(httpMethod: 'POST', groups: ["jira-administrators"]) { Object queryParams, String body, Object httpRequest ->
     ApplicationUser user = authenticationContext.getLoggedInUser()
     if (user == null) return respondJson.call(401, [ok: false, error: 'AUTHENTICATION_REQUIRED'])
-    Object queryRejection = requireQueryKeys.call(queryParams, [])
-    if (queryRejection != null) return queryRejection
-    Object requestRejection = requireJsonRequest.call(httpRequest, body)
-    if (requestRejection != null) return requestRejection
+    Object rejection = rejectJsonPost.call(queryParams, httpRequest, body)
+    if (rejection != null) return rejection
 
     Map<String, Object> request
     try {

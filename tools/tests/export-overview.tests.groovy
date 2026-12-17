@@ -237,7 +237,7 @@ File repo = new File(System.getProperty('repoRoot', '.'))
  * Every request is captured in memory.
  */
 if (product == 'jira') {
-    String source = new File(repo, 'jira/jiraDCprojectConfig.groovy').getText('UTF-8')
+    String source = new File(repo, 'dist/jira/jiraDCprojectConfig.groovy').getText('UTF-8')
     String transport = source.substring(source.indexOf('Map<String, Object> confluenceOverviewRead('),
         source.indexOf('Map<String, Object> confluenceParentPage('))
     List calls = []
@@ -315,5 +315,5 @@ def helpers = { String endpoint ->
     String source = new File(repo, endpoint).getText('UTF-8')
     source.substring(source.indexOf('class ConfigOverview {'), source.indexOf('/* What a remark read', source.indexOf('class ConfigOverview {')))
 }
-verify(helpers('jira/jiraDCprojectConfig.groovy') == helpers('confluence/confluenceDCspaceConfig.groovy'), 'both endpoints ship identical overview helpers')
+verify(helpers('dist/jira/jiraDCprojectConfig.groovy') == helpers('dist/confluence/confluenceDCspaceConfig.groovy'), 'both endpoints ship identical overview helpers')
 println 'OVERVIEW ' + product + ': ' + checks + ' checks passed'

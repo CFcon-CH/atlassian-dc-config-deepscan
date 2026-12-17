@@ -149,7 +149,7 @@ rather than hard-coded, because the file keeps growing.
 ```bash
 cd jira/tests
 
-F=../jiraDCprojectConfig.groovy
+F=../../dist/jira/jiraDCprojectConfig.groovy
 START=$(grep -n '^class Pc {' "$F" | cut -d: -f1)
 END=$(( $(grep -n '^ \* END OF THE JIRA-FREE BLOCK$' "$F" | cut -d: -f1) - 2 ))
 
@@ -174,7 +174,7 @@ syntax without resolving any Jira symbol, so it runs anywhere:
 
 ```bash
 java -Dfile.encoding=UTF-8 -cp "$GROOVY" groovy.ui.GroovyMain \
-     ../../tools/parsecheck.groovy ../jiraDCprojectConfig.groovy
+     ../../tools/parsecheck.groovy ../../dist/jira/jiraDCprojectConfig.groovy
 ```
 
 A green run prints `PARSE OK` followed by the parsed class names.

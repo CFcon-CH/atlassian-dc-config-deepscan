@@ -4,11 +4,11 @@ Six administrator tools built with ScriptRunner REST endpoints for Jira and Conf
 
 | Endpoint | Platform | Administrator guide | Source |
 | --- | --- | --- | --- |
-| Project configuration (projectConfig) | Jira | [Run and interpret a project scan](docs/jira-project-configuration.md) | [Groovy](jira/jiraDCprojectConfig.groovy) |
+| Project configuration (projectConfig) | Jira | [Run and interpret a project scan](docs/jira-project-configuration.md) | [Installable file](dist/jira/jiraDCprojectConfig.groovy) |
 | Structure Doctor (structureIssueDoctor) | Jira | [Analyse a Structure and review findings](docs/jira-structure-doctor.md) | [Installable bundle](dist/structuredoctor/structureIssueDoctor.groovy) |
 | Dashboard filter editor (dashboardFilterEditor) | Jira 11 | [Find dashboards and edit filter JQL](docs/jira-dashboard-filter-editor.md) | [Groovy](jira/dashboardFilterEditor.groovy) |
-| Space configuration (spaceConfig) | Confluence | [Survey spaces and inspect one configuration](docs/confluence-space-configuration.md) | [Groovy](confluence/confluenceDCspaceConfig.groovy) |
-| Space information (spaceInfo) | Confluence | [Find a space and inspect its pages](docs/confluence-space-information.md) | [Groovy](confluence/confluenceDCspaceInfo.groovy) |
+| Space configuration (spaceConfig) | Confluence | [Survey spaces and inspect one configuration](docs/confluence-space-configuration.md) | [Installable file](dist/confluence/confluenceDCspaceConfig.groovy) |
+| Space information (spaceInfo) | Confluence | [Find a space and inspect its pages](docs/confluence-space-information.md) | [Installable file](dist/confluence/confluenceDCspaceInfo.groovy) |
 | User macros (userMacros) | Confluence | [Inventory and assess user macros](docs/confluence-user-macros.md) | [Groovy](confluence/userMacroDeepScan.groovy) |
 
 Start with the linked guide for installation, the exact URL, controls, output interpretation, and troubleshooting. The technical sections below retain implementation background. The following project configuration sections apply to the Jira projectConfig endpoint through **Status**; the later **Dashboard filter editor**, **Confluence user macros** and **Structure Doctor Core** sections describe those tools. The Confluence space guides provide the missing end-user workflows.
@@ -87,7 +87,9 @@ These are the reason the output is worth trusting.
 
 Install the script as a **file in your script root**, not as an inline script.
 
-1. Put `jira/jiraDCprojectConfig.groovy` into your ScriptRunner script root.
+1. Put `dist/jira/jiraDCprojectConfig.groovy` into your ScriptRunner script root. That is
+   the complete, generated file; `jira/jiraDCprojectConfig.groovy` is only its template
+   and does not run on its own (see [Shared sources](CONTRIBUTING.md#shared-sources)).
 2. Go to **Administration > ScriptRunner > REST Endpoints**.
 3. Choose **Custom endpoint**, switch it from inline to **File**, and point it at the file
    you just placed.

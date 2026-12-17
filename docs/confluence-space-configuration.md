@@ -1,6 +1,6 @@
 # Confluence space configuration: administrator guide
 
-This guide covers [confluenceDCspaceConfig.groovy](../confluence/confluenceDCspaceConfig.groovy). It shows a Confluence Data Center space inventory, then a detailed configuration tree for one space. GET scans are read-only; an explicit page export is the only write.
+This guide covers [confluenceDCspaceConfig.groovy](../dist/confluence/confluenceDCspaceConfig.groovy), the generated file you install. It shows a Confluence Data Center space inventory, then a detailed configuration tree for one space. GET scans are read-only; an explicit page export is the only write.
 
 ## Install and open
 

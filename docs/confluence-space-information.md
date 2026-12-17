@@ -1,6 +1,6 @@
 # Confluence space information: administrator guide
 
-This guide covers [confluenceDCspaceInfo.groovy](../confluence/confluenceDCspaceInfo.groovy). It answers which pages are currently stored in a selected Confluence Data Center space and reports space details and page counts. It does not change Confluence.
+This guide covers [confluenceDCspaceInfo.groovy](../dist/confluence/confluenceDCspaceInfo.groovy), the generated file you install. It answers which pages are currently stored in a selected Confluence Data Center space and reports space details and page counts. It does not change Confluence.
 
 ## Install and open
 

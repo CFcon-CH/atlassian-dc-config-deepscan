@@ -42,8 +42,8 @@ import sys
 import difflib
 
 ENDPOINTS = [
-    ("jira", "jira/jiraDCprojectConfig.groovy"),
-    ("confluence", "confluence/confluenceDCspaceConfig.groovy"),
+    ("jira", "dist/jira/jiraDCprojectConfig.groovy"),
+    ("confluence", "dist/confluence/confluenceDCspaceConfig.groovy"),
 ]
 
 # The functions that together render the TABLE VIEW of the HTML report. A function
@@ -83,6 +83,8 @@ EXPORT_SHARED = [
     "isRemarkSeed",
     "hasNestedTableBody",
     "errorDetail",
+    "render",
+    "makePathsUnique",
 ]
 
 # The pass over the finished report that drops a link repeating an enclosing one
@@ -110,10 +112,6 @@ ALLOWED = [
 #
 # (function, ticket, date, reason)
 DECLARED = [
-    ("render", "OP-1009", "2026-08-28",
-     "a heading and a table per member here, one flat Path table there; the "
-     "member's label, count and link go on its heading; plus the property value "
-     "gate, which the Jira report has no counterpart for"),
     ("flatten", "OP-1009", "2026-08-28",
      "carries the level trail and emits no row for a readable container, where the "
      "Jira export emits a row per node and a breadcrumb string"),
@@ -121,9 +119,6 @@ DECLARED = [
      "skips the leading levels the heading accounts for, so the member is no column "
      "at all, against Path plus Item there; and the value cell goes through the "
      "property value gate"),
-    ("makePathsUnique", "OP-1009", "2026-08-28",
-     "carries the ordinal onto the last level label too, because the reader joins "
-     "the level cells back into the key"),
     ("parseRemarks", "OP-1009", "2026-08-28",
      "reads all THREE layouts - Path breadcrumb, member as leading column, member "
      "on the heading - where the Jira reader knows only the first"),

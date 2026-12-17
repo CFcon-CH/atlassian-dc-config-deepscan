@@ -68,14 +68,13 @@ import groovy.transform.BaseScript
 
 import org.codehaus.groovy.runtime.InvokerHelper
 
-import java.lang.reflect.InvocationHandler
-import java.lang.reflect.Method
-import java.lang.reflect.Proxy
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
 
 @BaseScript CustomEndpointDelegate delegate
+
+// @include shared/configscan/SalReadOnly.groovy
 
 class Probe {
 
@@ -136,26 +135,7 @@ class Probe {
     static Object withConnection(Object executorFactory, Closure body) {
         Class callbackType = Class.forName(CONNECTION_CALLBACK)
         Object executor = duck(executorFactory, "createReadOnly", new Object[0])
-        Object callback = Proxy.newProxyInstance(
-            callbackType.getClassLoader(), [callbackType] as Class[],
-            new InvocationHandler() {
-                Object invoke(Object proxy, Method method, Object[] arguments) {
-                    String name = method.getName()
-                    if (name == "execute") {
-                        return body.call(arguments[0])
-                    }
-                    if (name == "toString") {
-                        return "spaceConfigProbe-callback"
-                    }
-                    if (name == "hashCode") {
-                        return Integer.valueOf(System.identityHashCode(proxy))
-                    }
-                    if (name == "equals") {
-                        return Boolean.valueOf(proxy.is(arguments[0]))
-                    }
-                    return null
-                }
-            })
+        Object callback = SalReadOnly.callback(callbackType, "spaceConfigProbe-callback", body)
         return duck(executor, "execute", [callback] as Object[])
     }
 

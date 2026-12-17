@@ -3,7 +3,7 @@ import org.codehaus.groovy.control.customizers.ASTTransformationCustomizer
 import groovy.transform.TypeChecked
 
 File repo = new File(System.getProperty('repoRoot', '.'))
-String source = new File(repo, 'confluence/confluenceDCspaceConfig.groovy').getText('UTF-8')
+String source = new File(repo, 'dist/confluence/confluenceDCspaceConfig.groovy').getText('UTF-8')
 String imports = '''
 import groovy.json.JsonOutput
 import org.codehaus.groovy.runtime.InvokerHelper

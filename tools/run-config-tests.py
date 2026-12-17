@@ -16,9 +16,12 @@ imports = "\n".join([
 ]) + "\n"
 
 with tempfile.TemporaryDirectory(prefix="deepscan-config-tests-") as temp:
+    # The suites test the deployable files under dist/, so those have to be what
+    # the sources produce right now; --check fails when they are not.
+    subprocess.run(["node", "tools/build-config-endpoints.mjs", "--check"], cwd=repo, check=True)
     subprocess.run(["groovy", "-DrepoRoot=" + str(repo), "tools/tests/config-overview-typecheck.tests.groovy"], cwd=repo, check=True)
     for product, scope in [("jira", "project"), ("confluence", "space")]:
-        endpoint = f"{product}/{product}DC{scope}Config.groovy"
+        endpoint = f"dist/{product}/{product}DC{scope}Config.groovy"
         source = (repo / endpoint).read_text(encoding="utf-8")
         start = source.index("class Pc {")
         banner = source.index(f" * END OF THE {product.upper()}-FREE BLOCK")

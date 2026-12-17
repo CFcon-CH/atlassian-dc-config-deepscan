@@ -31,8 +31,8 @@ jobs:
           for artifact in groovy groovy-json groovy-xml; do
             name="${artifact}-3.0.21.jar"
             url="https://repo.maven.apache.org/maven2/org/codehaus/groovy/${artifact}/3.0.21/${name}"
-            curl -fsSL "$url" -o "$RUNNER_TEMP/dashboard-groovy/$name"
-            checksum=$(curl -fsSL "${url}.sha256")
+            curl --proto =https --proto-redir =https --tlsv1.2 -fsSL "$url" -o "$RUNNER_TEMP/dashboard-groovy/$name"
+            checksum=$(curl --proto =https --proto-redir =https --tlsv1.2 -fsSL "${url}.sha256")
             echo "$checksum  $RUNNER_TEMP/dashboard-groovy/$name" | sha256sum --check
           done
       - name: Parse and test complete endpoint and platform-free logic

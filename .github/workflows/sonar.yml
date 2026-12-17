@@ -4,13 +4,15 @@ name: SonarQube Cloud
 #   1. Repository secret SONAR_TOKEN (SonarQube Cloud > My Account > Security).
 #   2. Automatic Analysis switched off for CFcon-CH_atlassian-dc-config-deepscan
 #      (Administration > Analysis Method). Both methods at once fail the scan.
-# Scope comes from sonar-project.properties.
+# Scope and the coverage report paths come from sonar-project.properties.
 #
-# Coverage is NOT imported yet. The offline suites run a block cut out of each
-# endpoint with a prepended import header, so a JaCoCo report would name
-# cut_*.groovy with shifted line numbers and map to no analysed file. Importing it
-# needs a cut that keeps the endpoint's file name and line numbers; that is a
-# separate change.
+# Coverage is measured before the scan:
+# - tools/coverage.sh runs the offline Groovy suites under JaCoCo and maps the
+#   generated endpoints back onto their templates and shared/configscan. The
+#   product half of each endpoint, which no offline suite can run, is reported
+#   as not covered.
+# - node --test writes lcov for the node tools, coverage.py covers the Python
+#   tools.
 
 on:
   push:
@@ -23,6 +25,10 @@ permissions:
   contents: read
   pull-requests: read
 
+env:
+  GROOVY_VERSION: "3.0.21"
+  JACOCO_VERSION: "0.8.13"
+
 jobs:
   sonar:
     runs-on: ubuntu-latest
@@ -31,6 +37,55 @@ jobs:
         with:
           # Full history so blame and new-code detection work.
           fetch-depth: 0
+
+      - name: Set up JDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      # Same download and classpath rules as ci.yml: groovy-jaxb stays off the
+      # classpath because it needs javax.xml.bind, which JDK 11 removed.
+      - name: Groovy and JaCoCo
+        run: |
+          set -euo pipefail
+          mkdir -p ~/groovy ~/jacoco
+          curl -fsSL --proto =https --proto-redir =https --tlsv1.2 -o /tmp/groovy.zip \
+            "https://archive.apache.org/dist/groovy/${GROOVY_VERSION}/distribution/apache-groovy-binary-${GROOVY_VERSION}.zip"
+          unzip -q /tmp/groovy.zip -d ~/groovy
+          GROOVY_HOME=$(find ~/groovy -maxdepth 1 -type d -name "groovy-*" | head -1)
+          echo "GROOVY_CP=$(find "$GROOVY_HOME/lib" -name '*.jar' ! -name '*jaxb*' -print0 | sort -z | tr '\0' ':')" >> "$GITHUB_ENV"
+          for artifact in org.jacoco.agent:runtime org.jacoco.cli:nodeps; do
+            name=${artifact%%:*}
+            classifier=${artifact##*:}
+            curl -fsSL --proto =https --proto-redir =https --tlsv1.2 -o ~/jacoco/"$name-$JACOCO_VERSION-$classifier.jar" \
+              "https://repo1.maven.org/maven2/org/jacoco/$name/$JACOCO_VERSION/$name-$JACOCO_VERSION-$classifier.jar"
+          done
+          echo "JACOCO_DIR=$HOME/jacoco" >> "$GITHUB_ENV"
+
+      - name: Groovy coverage
+        run: bash tools/coverage.sh
+
+      - name: Node coverage
+        run: |
+          set -euo pipefail
+          mkdir -p build/coverage
+          node --test --experimental-test-coverage --test-coverage-include='tools/*.mjs' \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=lcov --test-reporter-destination=build/coverage/node.lcov \
+            tools/tests/*.mjs
+
+      - name: Python coverage
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet coverage
+          python3 -m coverage run --branch --source=tools -m unittest discover -s tools/tests -p '*_test.py'
+          python3 -m coverage run --branch --append --source=tools tools/shared-renderer-drift.py
+          python3 -m coverage xml -o build/coverage/python.xml
 
       - name: SonarQube Cloud scan
         uses: SonarSource/sonarqube-scan-action@v5

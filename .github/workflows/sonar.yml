@@ -1,0 +1,38 @@
+name: SonarQube Cloud
+
+# CI-based analysis. Prerequisites, all admin actions outside this repository:
+#   1. Repository secret SONAR_TOKEN (SonarQube Cloud > My Account > Security).
+#   2. Automatic Analysis switched off for CFcon-CH_atlassian-dc-config-deepscan
+#      (Administration > Analysis Method). Both methods at once fail the scan.
+# Scope comes from sonar-project.properties.
+#
+# Coverage is NOT imported yet. The offline suites run a block cut out of each
+# endpoint with a prepended import header, so a JaCoCo report would name
+# cut_*.groovy with shifted line numbers and map to no analysed file. Importing it
+# needs a cut that keeps the endpoint's file name and line numbers; that is a
+# separate change.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  sonar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Full history so blame and new-code detection work.
+          fetch-depth: 0
+
+      - name: SonarQube Cloud scan
+        uses: SonarSource/sonarqube-scan-action@v5
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

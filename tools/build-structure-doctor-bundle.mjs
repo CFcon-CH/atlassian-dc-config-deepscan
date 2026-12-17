@@ -78,11 +78,10 @@ function parseGroovySource(file, isController) {
   const bodyLines = lines.filter(line => !/^\s*(?:package|import)\s+/.test(line))
   while (bodyLines.length && !bodyLines[0].trim()) bodyLines.shift()
   while (bodyLines.length && !bodyLines.at(-1).trim()) bodyLines.pop()
+  // No package or import line can remain: bodyLines drops every line that
+  // starts with one, so the bundle never carries a declaration twice.
   const body = bodyLines.join('\n')
   if (!body) throw new Error(`Empty body: ${relativePath}`)
-  if (/^[ \t]*(?:package|import)\s/m.test(body)) {
-    throw new Error(`Residual package or import declaration: ${relativePath}`)
-  }
   return { relativePath, normalized, imports: [...new Set(imports)], body }
 }
 

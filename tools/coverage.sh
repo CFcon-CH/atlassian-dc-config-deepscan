@@ -42,25 +42,31 @@ covered() { # name includes classpath-extra main args...
 
 node tools/build-config-endpoints.mjs --check
 
-# The configuration endpoints: the product-free block at its own line numbers.
+# The endpoints with an offline suite: the product-free block at its own line
+# numbers and under its own file name.
 for endpoint in dist/jira/jiraDCprojectConfig.groovy dist/confluence/confluenceDCspaceConfig.groovy \
-                dist/confluence/confluenceDCspaceInfo.groovy; do
+                dist/confluence/confluenceDCspaceInfo.groovy confluence/userMacroDeepScan.groovy; do
   name=$(basename "$endpoint" .groovy)
   mkdir -p "$OUT/$name/src"
   node tools/config-coverage.mjs cut "$endpoint" "$OUT/$name/src/$(basename "$endpoint")"
   covered "$name" "*" "" "$OUT/$name/src/$(basename "$endpoint")"
 done
 
-# The statement lines of every generated endpoint, so the product half the
-# suites cannot compile is reported as not covered rather than left out.
+# The statement lines of every Groovy file SonarQube analyses as main code,
+# so what no suite runs - above all the product half of each endpoint - is
+# reported as not covered rather than left out. A template and a shared file
+# are counted through the endpoints generated from them.
 LINES=()
-for endpoint in dist/jira/jiraDCprojectConfig.groovy dist/confluence/confluenceDCspaceConfig.groovy \
-                dist/confluence/confluenceDCspaceInfo.groovy dist/confluence/tools/spaceConfigReachabilityProbe.groovy; do
-  name=$(basename "$endpoint" .groovy)
-  mkdir -p "$OUT/$name"
-  java -Dfile.encoding=UTF-8 -cp "$GROOVY_CP" groovy.ui.GroovyMain tools/executable-lines.groovy "$endpoint" \
-    > "$OUT/$name/statements.txt"
-  LINES+=("$endpoint=$OUT/$name/statements.txt")
+node tools/config-coverage.mjs endpoints > "$OUT/endpoints.txt"
+mapfile -t MAIN < <({ git ls-files '*.groovy' | grep -v '/tests/' | grep -v '^dist/' | grep -v '^shared/' \
+                        | grep -vxF -f <(cut -d' ' -f1 "$OUT/endpoints.txt")
+                      cut -d' ' -f2 "$OUT/endpoints.txt"
+                    } | sort)
+for source in "${MAIN[@]}"; do
+  lines="$OUT/statements/${source//\//_}.txt"
+  mkdir -p "$OUT/statements"
+  java -Dfile.encoding=UTF-8 -cp "$GROOVY_CP" groovy.ui.GroovyMain tools/executable-lines.groovy "$source" > "$lines"
+  LINES+=("$source=$lines")
 done
 
 # The tool that finds those lines has its own suite.

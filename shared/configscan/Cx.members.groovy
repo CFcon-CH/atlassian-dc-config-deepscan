@@ -382,10 +382,9 @@ class Cx {
         }
         int left = total
         int remaining = sizes.size()
+        /* remaining counts the sizes still to serve, one per pass, so it is at
+         * least 1 in every pass and the division below is always defined. */
         for (Integer index : order) {
-            if (remaining <= 0) {
-                break
-            }
             /* Math.floorDiv, not "/". Groovy divides two ints into a BigDecimal, which
              * the static type checker rejects here and which would otherwise hand out
              * fractional rows. */
@@ -613,11 +612,10 @@ class Cx {
         List<List<Map<String, Object>>> grouped = new ArrayList<List<Map<String, Object>>>()
         List<Map<String, Object>> sections = rowsOf(request, "sections")
         List<Map<String, Object>> kept = new ArrayList<Map<String, Object>>()
+        /* A section never flattens to nothing: a node without children is a row
+         * itself, and a node with children yields the rows of each of them. */
         for (Map<String, Object> section : sections) {
             List<Map<String, Object>> sectionRows = flattenSection(section)
-            if (sectionRows.isEmpty()) {
-                continue
-            }
             grouped.add(sectionRows)
             kept.add(section)
             /* The same row objects, not copies: making the paths unique below has to

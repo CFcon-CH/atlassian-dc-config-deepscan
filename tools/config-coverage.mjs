@@ -13,15 +13,23 @@
 //       the lines up to the block are blank, the suite follows the block. Name
 //       <out> like the endpoint, so its classes carry the endpoint's file name.
 //
+//   endpoints
+//       Prints "<template> <generated file>" for every generated endpoint.
+//
 //   report <out.xml> <input>...
 //       Writes SonarQube generic test coverage. An input is a JaCoCo XML report,
-//       or <endpoint>=<file> with the statement lines
-//       tools/executable-lines.groovy printed for a generated endpoint.
+//       or <file>=<lines> with the statement lines tools/executable-lines.groovy
+//       printed for a generated endpoint or a Groovy source.
 //
 // What counts as a line to cover, so the number cannot flatter:
-// - In the product-free block of an endpoint, every line JaCoCo reports.
-// - Everywhere else in an endpoint - the product half the offline suites
-//   cannot compile - every statement line, reported as not covered.
+// - A line that starts a statement, as SonarQube's own Java analysis counts
+//   executable lines. Where the statement lines of a file are given, those are
+//   the lines to cover, covered when JaCoCo saw an instruction on them run.
+//   Without them every line JaCoCo reports is a line to cover. JaCoCo alone
+//   would also count a closing brace that holds nothing but the jump Groovy
+//   emits after a return, which no test can ever reach.
+// - The product half of an endpoint, which no offline suite can compile, is
+//   in that count and reported as not covered.
 // - A line that two endpoints share (shared/configscan) is covered when the run
 //   of either endpoint covered it.
 // - Only line coverage is reported. JaCoCo counts the branches of the bytecode
@@ -60,12 +68,19 @@ export const CUTS = [
     output: 'dist/confluence/confluenceDCspaceInfo.groovy', helperClass: 'P',
     banner: 'class Sql {', suite: 'confluence/tests/confluenceDCspaceInfo.tests.groovy',
   },
+  {
+    output: 'confluence/userMacroDeepScan.groovy', helperClass: 'Uma',
+    banner: 'END OF THE OFFLINE-TESTABLE BLOCK', suite: 'confluence/tests/userMacroDeepScan.tests.groovy',
+  },
 ]
 
 /* Where a package's classes live, for sources that are not generated. A
  * script without a package is found by its file name. */
 export const PACKAGE_DIRS = { structuredoctor: 'jira/structuredoctor' }
-export const SCRIPT_PATHS = { 'executable-lines.groovy': 'tools/executable-lines.groovy' }
+export const SCRIPT_PATHS = {
+  'executable-lines.groovy': 'tools/executable-lines.groovy',
+  'userMacroDeepScan.groovy': 'confluence/userMacroDeepScan.groovy',
+}
 
 export class CoverageError extends Error {}
 
@@ -110,40 +125,50 @@ function record(sources, origin, covered) {
   lines.set(origin.line, lines.get(origin.line) === true || covered)
 }
 
-/* Coverage per maintained source file: path -> (line -> covered). */
-export function merge(root, built, reports, statementLines = {}, read = path => readFileSync(join(root, path), 'utf8')) {
-  const sources = new Map()
-  const blocks = new Map()
-  for (const result of built) {
-    const cut = CUTS.find(candidate => candidate.output === result.output)
-    blocks.set(result.output, cut ? blockRange(linesOf(result.text), cut) : null)
+/* What JaCoCo saw, per file as it ran: a generated endpoint under its output
+ * path and only inside its product-free block, anything else under the source
+ * path its package names. Test code and runtime-only classes are dropped. */
+function measured(root, built, reports) {
+  const blocks = new Map(built.map(result => [result.output, { start: 0, end: -1 }]))
+  for (const cut of CUTS) {
+    blocks.set(cut.output, blockRange(linesOf(readFileSync(join(root, cut.output), 'utf8')), cut))
   }
-  const inBlock = (output, nr) => {
-    const block = blocks.get(output)
-    return block !== null && nr >= block.start && nr <= block.end
-  }
+  const runs = new Map()
   for (const file of reports) {
     const generated = built.find(result => basename(result.output) === file.name)
+    const dir = PACKAGE_DIRS[file.pkg] ?? file.pkg
+    const path = generated?.output ?? (dir ? `${dir}/${file.name}` : SCRIPT_PATHS[file.name] ?? file.name)
+    if (!generated && (path.includes('/tests/') || !existsSync(join(root, path)))) continue
+    const block = blocks.get(path) ?? { start: 1, end: Infinity }
+    const lines = runs.get(path) ?? new Map()
+    runs.set(path, lines)
     for (const line of file.lines) {
-      let origin
-      if (generated) {
-        origin = inBlock(generated.output, line.nr) ? generated.origins[line.nr - 1] : null
-      } else {
-        const dir = PACKAGE_DIRS[file.pkg] ?? file.pkg
-        const path = dir ? `${dir}/${file.name}` : SCRIPT_PATHS[file.name] ?? file.name
-        origin = path.includes('/tests/') || !existsSync(join(root, path)) ? null : { path, line: line.nr }
-      }
-      if (origin) record(sources, origin, line.covered)
+      if (line.nr >= block.start && line.nr <= block.end) lines.set(line.nr, lines.get(line.nr) === true || line.covered)
     }
   }
-  for (const [output, file] of Object.entries(statementLines)) {
-    const generated = built.find(result => result.output === output)
-    if (!generated) fail(`${output} is not a generated endpoint`)
+  return runs
+}
+
+/* Coverage per maintained source file: path -> (line -> covered). */
+export function merge(root, built, reports, statementLines, read) {
+  const runs = measured(root, built, reports)
+  const sources = new Map()
+  const place = (path, nr) => {
+    const generated = built.find(result => result.output === path)
+    return generated ? generated.origins[nr - 1] : { path, line: nr }
+  }
+  for (const [path, file] of Object.entries(statementLines)) {
+    const ran = runs.get(path) ?? new Map()
+    runs.delete(path)
     for (const text of linesOf(read(file))) {
-      const nr = Number(text)
-      if (!text.trim() || inBlock(output, nr)) continue
-      const origin = generated.origins[nr - 1]
-      if (origin) record(sources, origin, false)
+      const origin = text.trim() ? place(path, Number(text)) : null
+      if (origin) record(sources, origin, ran.get(Number(text)) === true)
+    }
+  }
+  for (const [path, lines] of runs) {
+    for (const [nr, covered] of lines) {
+      const origin = place(path, nr)
+      if (origin) record(sources, origin, covered)
     }
   }
   return sources
@@ -185,6 +210,10 @@ function write(path, text) {
 
 export function run(argv, root, log = message => process.stdout.write(`${message}\n`)) {
   const [command, ...rest] = argv
+  if (command === 'endpoints' && rest.length === 0) {
+    for (const endpoint of ENDPOINTS) log(`${endpoint.template} ${endpoint.output}`)
+    return
+  }
   if (command === 'cut' && rest.length === 2) {
     const [endpoint, out] = rest
     const cut = CUTS.find(candidate => candidate.output === endpoint)
@@ -203,14 +232,19 @@ export function run(argv, root, log = message => process.stdout.write(`${message
       if (pair) statementLines[pair[1]] = pair[2]
       else reports.push(...parseJacoco(readFileSync(input, 'utf8')))
     }
-    const sources = merge(root, buildAll(root, ENDPOINTS), reports, statementLines, path => readFileSync(path, 'utf8'))
+    const built = buildAll(root, ENDPOINTS)
+    /* The runs measured the files on disk; their lines only map back through
+     * the build if the build still produces exactly those files. */
+    const stale = built.filter(result => readFileSync(join(root, result.output), 'utf8') !== result.text)
+    if (stale.length) fail(`stale, regenerate and measure again: ${stale.map(result => result.output).join(', ')}`)
+    const sources = merge(root, built, reports, statementLines, path => readFileSync(path, 'utf8'))
     write(out, genericXml(sources))
     const result = summary(sources)
     for (const file of result.files) log(`${file.covered}/${file.total} ${file.path}`)
     log(`COVERAGE ${result.covered}/${result.total} lines in ${result.files.length} files -> ${out}`)
     return
   }
-  fail('usage: config-coverage.mjs cut <endpoint> <out> | report <out.xml> <jacoco.xml | endpoint=lines.txt>...')
+  fail('usage: config-coverage.mjs endpoints | cut <endpoint> <out> | report <out.xml> <jacoco.xml | file=lines.txt>...')
 }
 
 export function main(argv, root, log, error = message => process.stderr.write(`${message}\n`)) {

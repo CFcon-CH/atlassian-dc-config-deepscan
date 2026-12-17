@@ -170,6 +170,30 @@ class MinimalReport {
         }
         return null
     }
+    /* The JSON answer of the minimal report. A report for one project or space
+     * carries that subject and its row under subjectField and "minimal", a
+     * report for all of them carries the rows. extra holds what one product
+     * adds after the instance. */
+    static Map<String, Object> payload(String product, String generatedAt, Map instance, Map<String, Object> extra,
+                                       String subjectField, boolean single, List<Map<String, Object>> rows,
+                                       long started) {
+        Map<String, Object> payload = new LinkedHashMap<String, Object>()
+        payload.put('ok', Boolean.TRUE)
+        payload.put('report', 'minimal')
+        payload.put('product', product)
+        payload.put('reportVersion', Pc.VERSION)
+        payload.put('generatedAt', generatedAt)
+        payload.put('instance', instance)
+        payload.putAll(extra)
+        if (single) {
+            payload.put(subjectField, rows.get(0).get(subjectField))
+            payload.put('minimal', rows.get(0).get('minimal'))
+        } else {
+            payload.put('rows', rows)
+        }
+        payload.put('executionMs', Long.valueOf(System.currentTimeMillis() - started))
+        return payload
+    }
     /* The keys the table holds, so a list of projects or spaces can mark them. */
     static List<String> keys(String body, String product) {
         Map<String, Object> model = read(body, product)

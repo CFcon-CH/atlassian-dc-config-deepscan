@@ -6303,20 +6303,9 @@ Object minimalResponse(Class responseClass, Report report, ProjectManager projec
         return Http.ok(responseClass, MinimalReport.csv("jira", rows), Http.CSV)
     }
     if (format == "json") {
-        Map<String, Object> payload = new LinkedHashMap<String, Object>()
-        payload.put("ok", Boolean.TRUE)
-        payload.put("report", "minimal")
-        payload.put("product", "jira")
-        payload.put("reportVersion", Pc.VERSION)
-        payload.put("generatedAt", generatedAt)
-        payload.put("instance", [title: report.instanceTitle, baseUrl: report.instanceBaseUrl, jiraVersion: report.jiraVersion])
-        if (projectKey != null) {
-            payload.put("project", rows.get(0).get("project"))
-            payload.put("minimal", rows.get(0).get("minimal"))
-        } else {
-            payload.put("rows", rows)
-        }
-        payload.put("executionMs", Long.valueOf(System.currentTimeMillis() - started))
+        Map<String, Object> payload = MinimalReport.payload("jira", generatedAt,
+            [title: report.instanceTitle, baseUrl: report.instanceBaseUrl, jiraVersion: report.jiraVersion],
+            [:] as Map<String, Object>, "project", projectKey != null, rows, started)
         return Http.ok(responseClass, JsonOutput.prettyPrint(JsonOutput.toJson(payload)), Http.JSON)
     }
     return Http.ok(responseClass, MinimalReport.htmlPage("jira", report.instanceBaseUrl, "Jira projects, minimal report", generatedAt, rows), Http.HTML)
@@ -7207,13 +7196,7 @@ projectConfig(
         if (found.get("ok") != Boolean.TRUE) {
             return refuse(500, "pages", String.valueOf(found.get("error")))
         }
-        Map<String, Object> pagePayload = new LinkedHashMap<String, Object>()
-        pagePayload.put("ok", Boolean.TRUE)
-        pagePayload.put("action", "pages")
-        pagePayload.put("spaceKey", searchSpace)
-        pagePayload.put("pages", found.get("pages"))
-        pagePayload.put("truncated", found.get("truncated"))
-        return answer(pagePayload)
+        return answer(Cx.pagesAnswer(searchSpace, found))
     }
 
     /* ---- Page export: validate --------------------------------------------- */

@@ -3503,23 +3503,10 @@ class Db {
      * resolution are different questions and this instance has already shown a
      * type that resolves and yields no component, so the two are kept apart. */
     static Map<String, Object> factory() {
-        Map<String, Object> out = new LinkedHashMap<String, Object>()
-        out.put("factory", null)
-        out.put("failure", null)
-        try {
-            Object component = ComponentLocator.getComponent(Class.forName(EXECUTOR_FACTORY))
-            if (component == null) {
-                out.put("failure", "The SAL read-only executor factory resolved but no component was " +
-                    "returned, so no statement was attempted. This is a failed acquisition, not an " +
-                    "empty database.")
-            } else {
-                out.put("factory", component)
-            }
-        } catch (Throwable error) {
-            out.put("failure", "The SAL read-only executor factory could not be obtained: " + why(error) +
-                ". No statement was attempted.")
-        }
-        return out
+        return SalReadOnly.factory({ Class type -> ComponentLocator.getComponent(type) },
+            "The SAL read-only executor factory resolved but no component was " +
+            "returned, so no statement was attempted. This is a failed acquisition, not an " +
+            "empty database.")
     }
 
     /* createReadOnly is not decoration. It is the only thing in this file that
@@ -5332,22 +5319,10 @@ class MinimalScan {
             return Http.ok(responseClass, MinimalReport.csv("confluence", rows), Http.CSV)
         }
         if (format == "json") {
-            Map<String, Object> payload = new LinkedHashMap<String, Object>()
-            payload.put("ok", Boolean.TRUE)
-            payload.put("report", "minimal")
-            payload.put("product", "confluence")
-            payload.put("reportVersion", Pc.VERSION)
-            payload.put("generatedAt", generatedAt)
-            payload.put("instance", [title: report.instanceTitle, baseUrl: report.instanceBaseUrl,
-                confluenceVersion: report.confluenceVersion])
-            payload.put("macroScan", [state: scan.get("state"), note: scan.get("note")])
-            if (spaceKey != null) {
-                payload.put("space", rows.get(0).get("space"))
-                payload.put("minimal", rows.get(0).get("minimal"))
-            } else {
-                payload.put("rows", rows)
-            }
-            payload.put("executionMs", Long.valueOf(System.currentTimeMillis() - started))
+            Map<String, Object> payload = MinimalReport.payload("confluence", generatedAt,
+                [title: report.instanceTitle, baseUrl: report.instanceBaseUrl, confluenceVersion: report.confluenceVersion],
+                [macroScan: [state: scan.get("state"), note: scan.get("note")]] as Map<String, Object>,
+                "space", spaceKey != null, rows, started)
             return Http.ok(responseClass, JsonOutput.prettyPrint(JsonOutput.toJson(payload)), Http.JSON)
         }
         return Http.ok(responseClass, MinimalReport.htmlPage("confluence", report.instanceBaseUrl,
@@ -6225,13 +6200,7 @@ spaceConfig(
             return refuse(500, "pages", String.valueOf(found.get("error")))
         }
 
-        Map<String, Object> pagePayload = new LinkedHashMap<String, Object>()
-        pagePayload.put("ok", Boolean.TRUE)
-        pagePayload.put("action", "pages")
-        pagePayload.put("spaceKey", searchSpace)
-        pagePayload.put("pages", found.get("pages"))
-        pagePayload.put("truncated", found.get("truncated"))
-        return answer(pagePayload)
+        return answer(Cx.pagesAnswer(searchSpace, found))
     }
 
     /* Which exports the picked overview already lists, so the space list can mark

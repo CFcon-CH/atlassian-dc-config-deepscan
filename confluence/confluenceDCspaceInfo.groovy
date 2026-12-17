@@ -90,15 +90,13 @@ import groovy.transform.BaseScript
 
 import org.codehaus.groovy.runtime.InvokerHelper
 
-import java.lang.reflect.InvocationHandler
-import java.lang.reflect.Method
-import java.lang.reflect.Proxy
 import java.sql.Connection
-import java.sql.DatabaseMetaData
 import java.sql.PreparedStatement
 import java.sql.ResultSet
 
 @BaseScript CustomEndpointDelegate delegate
+
+// @include shared/configscan/SalReadOnly.groovy
 
 class P {
 
@@ -337,16 +335,11 @@ class Rows {
 
 class Sql {
 
-    static final String EXECUTOR_FACTORY = "com.atlassian.sal.api.rdbms.TransactionalExecutorFactory"
-    static final String CONNECTION_CALLBACK = "com.atlassian.sal.api.rdbms.ConnectionCallback"
+    static final String EXECUTOR_FACTORY = SalReadOnly.EXECUTOR_FACTORY
+    static final String CONNECTION_CALLBACK = SalReadOnly.CONNECTION_CALLBACK
 
     static String why(Throwable error) {
-        if (error == null) {
-            return null
-        }
-        String message = P.text(error.getMessage())
-        String detail = error.getClass().getSimpleName() + (message == null ? "" : " - " + message)
-        return detail.length() > 300 ? detail.substring(0, 300) + " [clamped]" : detail
+        return SalReadOnly.why(error)
     }
 
     /* The factory, or null with the reason. An acquisition that failed and an
@@ -378,26 +371,7 @@ class Sql {
         if (executor == null) {
             throw new IllegalStateException("createReadOnly() returned no executor")
         }
-        Object callback = Proxy.newProxyInstance(
-            callbackType.getClassLoader(), [callbackType] as Class[],
-            new InvocationHandler() {
-                Object invoke(Object proxy, Method method, Object[] arguments) {
-                    String name = method.getName()
-                    if (name == "execute") {
-                        return body.call(arguments[0])
-                    }
-                    if (name == "toString") {
-                        return "spaceInfo-callback"
-                    }
-                    if (name == "hashCode") {
-                        return Integer.valueOf(System.identityHashCode(proxy))
-                    }
-                    if (name == "equals") {
-                        return Boolean.valueOf(proxy.is(arguments[0]))
-                    }
-                    return null
-                }
-            })
+        Object callback = SalReadOnly.callback(callbackType, "spaceInfo-callback", body)
         return P.duck(executor, "execute", [callback] as Object[])
     }
 
@@ -407,36 +381,7 @@ class Sql {
      * it, never a report that says nothing is there. */
     static String shape(Connection connection, String table, List<String> required) {
         try {
-            Set<String> present = new LinkedHashSet<String>()
-            DatabaseMetaData meta = connection.getMetaData()
-            /* Identifier case is a property of the database, not of this file.
-             * Postgres folds unquoted names down, other engines fold up, so both
-             * spellings are asked for and the first that answers wins. */
-            List<String> candidates = new ArrayList<String>()
-            candidates.add(table.toLowerCase(Locale.ROOT))
-            candidates.add(table.toUpperCase(Locale.ROOT))
-            for (String candidate : candidates) {
-                ResultSet columns = meta.getColumns(null, null, candidate, null)
-                try {
-                    while (columns.next()) {
-                        String name = columns.getString("COLUMN_NAME")
-                        if (name != null) {
-                            present.add(name.toLowerCase(Locale.ROOT))
-                        }
-                    }
-                } finally {
-                    columns.close()
-                }
-                if (!present.isEmpty()) {
-                    break
-                }
-            }
-            List<String> missing = new ArrayList<String>()
-            for (String column : required) {
-                if (!present.contains(column.toLowerCase(Locale.ROOT))) {
-                    missing.add(column)
-                }
-            }
+            List<String> missing = SalReadOnly.missing(SalReadOnly.columns(connection, table), required)
             if (missing.isEmpty()) {
                 return null
             }

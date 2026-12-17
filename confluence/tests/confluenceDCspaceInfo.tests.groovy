@@ -41,13 +41,14 @@ def ok = { String name, boolean condition ->
     }
 }
 
-/* The shipped source, read from the working directory or one level up so the
- * suite runs from the repository root and from the confluence directory alike.
- * It fails loudly rather than skipping: a suite that silently tests nothing is
- * worse than one that does not run. */
+/* The shipped source - the generated file under dist/, which is what gets
+ * deployed - read so the suite runs from the repository root, the confluence
+ * directory and its tests directory alike. It fails loudly rather than
+ * skipping: a suite that silently tests nothing is worse than one that does
+ * not run. */
 String source = null
-for (String candidate : ["confluence/confluenceDCspaceInfo.groovy", "confluenceDCspaceInfo.groovy",
-                         "../confluenceDCspaceInfo.groovy"]) {
+for (String candidate : ["dist/confluence/confluenceDCspaceInfo.groovy", "../dist/confluence/confluenceDCspaceInfo.groovy",
+                         "../../dist/confluence/confluenceDCspaceInfo.groovy"]) {
     File file = new File(candidate)
     if (file.exists()) {
         source = file.getText("UTF-8")

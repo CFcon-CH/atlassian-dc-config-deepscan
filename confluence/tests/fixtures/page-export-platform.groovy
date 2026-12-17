@@ -146,4 +146,7 @@ class Http {
     static Object build(Class ignored, int status, String body, String contentType, Object headers) {
         new TestResponse(new groovy.json.JsonSlurper().parseText(body) + [status: status])
     }
+    static Object json(Class responseClass, int status, Map<String, Object> payload) {
+        build(responseClass, status, groovy.json.JsonOutput.toJson(payload), JSON, null)
+    }
 }

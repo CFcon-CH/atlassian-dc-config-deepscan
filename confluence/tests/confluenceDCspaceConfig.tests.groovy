@@ -1119,9 +1119,9 @@ ok("no Jira label survived into the export card", !cardOn.contains("in Jira"))
  * The ScriptRunner editor is where the warnings surfaced. It reports them to
  * whoever has the file open and to nobody else, which is not enforcement.
  */
-File endpointSource = new File("confluence/confluenceDCspaceConfig.groovy")
+File endpointSource = new File("dist/confluence/confluenceDCspaceConfig.groovy")
 if (!endpointSource.isFile()) {
-    endpointSource = new File("../confluenceDCspaceConfig.groovy")
+    endpointSource = new File("../../dist/confluence/confluenceDCspaceConfig.groovy")
 }
 ok("the deprecation contract can read the endpoint source", endpointSource.isFile())
 String endpointText = endpointSource.isFile() ? endpointSource.getText("UTF-8") : ""
@@ -1885,7 +1885,8 @@ check("and nothing is not a label either", Cx.memberLabelOf(null), null)
 check("an unlabelled member yields a heading no label can be read from",
     Cx.memberLabelOf(Cx.memberHeading("", "2 items")), null)
 ok("and the writer uses the same empty fallback the identity is built with",
-    endpointCode.contains("String heading = str(member, \"label\", \"\")"))
+    endpointCode.contains("private static String sectionHeading(Map<String, Object> member) {\n" +
+        "        return str(member, \"label\", \"\")"))
 
 /* The heading goes through esc() on the way onto the page and plainText() on the
  * way back. A label carrying a character XHTML has to escape must survive both,

@@ -1,6 +1,6 @@
 # Jira project configuration: administrator guide
 
-This guide covers [jiraDCprojectConfig.groovy](../jira/jiraDCprojectConfig.groovy). It inventories the configuration of one Jira Data Center project for handover, audit, or migration planning. The scan does not change Jira configuration or count issues; only the optional minimal report reads an issue count and a last update date.
+This guide covers [jiraDCprojectConfig.groovy](../dist/jira/jiraDCprojectConfig.groovy), the generated file you install. It inventories the configuration of one Jira Data Center project for handover, audit, or migration planning. The scan does not change Jira configuration or count issues; only the optional minimal report reads an issue count and a last update date.
 
 ## Install and open
 

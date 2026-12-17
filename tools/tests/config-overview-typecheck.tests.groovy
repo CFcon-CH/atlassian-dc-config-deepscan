@@ -3,7 +3,7 @@ import org.codehaus.groovy.control.MultipleCompilationErrorsException
 // Exercise the gate's refusal path as well as the clean endpoint checks in CI.
 File repo = new File(System.getProperty('repoRoot', '.'))
 File checker = new File(repo, 'tools/config-overview-typecheck.groovy')
-String source = new File(repo, 'confluence/confluenceDCspaceConfig.groovy').getText('UTF-8')
+String source = new File(repo, 'dist/confluence/confluenceDCspaceConfig.groovy').getText('UTF-8')
 File broken = File.createTempFile('overview-typecheck-', '.groovy')
 try {
     String original = 'String name = (String) marks.get(0).name'

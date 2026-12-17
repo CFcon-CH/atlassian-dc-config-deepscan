@@ -240,11 +240,7 @@ import groovy.transform.BaseScript
 
 import org.codehaus.groovy.runtime.InvokerHelper
 
-import java.lang.reflect.InvocationHandler
-import java.lang.reflect.Method
-import java.lang.reflect.Proxy
 import java.sql.Connection
-import java.sql.DatabaseMetaData
 import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.time.ZonedDateTime
@@ -258,152 +254,18 @@ import java.time.format.DateTimeFormatter
 
 class Pc {
 
-    static final String NA = "\u2014"
+    // @include-members shared/configscan/Pc.members.groovy
 
-    /* The single place the report version lives. The file header points here and
-     * every output channel prints this constant, so a report always names the
-     * build that produced it. */
-    static final String VERSION = "0.7"
-
-    /* Node states. A node is not just present or absent: it can be present but
-     * unreadable, and the report has to keep those apart.
-     *
-     * REDACTED is the fifth, and it is not a variant of the other four. A
-     * property value withheld on purpose is neither missing nor broken, and a
-     * reader who cannot tell those apart will go looking for a failure that never
-     * happened - or worse, take a redaction for an absence and conclude the app
-     * stores nothing there. */
-    static final String READ = "read"
-    static final String UNREADABLE = "unreadable"
-    static final String ABSENT = "absent"
-    static final String TRUNCATED = "truncated"
-    static final String REDACTED = "redacted"
+    /* The product this endpoint reports on, and what one report is about. The
+     * shared renderer words its text with these, so the text of both endpoints
+     * is written once. SUBJECT is also the JSON key the subject is reported under. */
+    static final String PRODUCT = "Confluence"
+    static final String SUBJECT = "space"
+    static final String SUBJECT_TITLE = "Space"
 
     /* ---- escaping and formatting --------------------------------------- */
 
-    static String html(Object value) {
-        if (value == null) {
-            return ""
-        }
-        return value.toString()
-            .replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-            .replace("\"", "&quot;")
-            .replace("'", "&#39;")
-    }
-
-    static String csv(Object value) {
-        if (value == null) {
-            return "\"\""
-        }
-        return "\"" + value.toString().replace("\"", "\"\"") + "\""
-    }
-
-    static String text(Object value) {
-        if (value == null) {
-            return null
-        }
-        String out = value.toString().trim()
-        return out.isEmpty() ? null : out
-    }
-
-    static String orNa(Object value) {
-        String out = text(value)
-        return out == null ? NA : out
-    }
-
-    /* URL-encoding for a path segment. A space key is uppercase alphanumeric in
-     * practice, but a personal space key is not - it is the user key, and an
-     * imported space key is not guaranteed to be either. A raw key in a path is
-     * how a link silently breaks. */
-    static String urlPath(String value) {
-        if (value == null) {
-            return ""
-        }
-        try {
-            return URLEncoder.encode(value, "UTF-8").replace("+", "%20")
-        } catch (Exception ignored) {
-            return value
-        }
-    }
-
-    static String urlQuery(String value) {
-        if (value == null) {
-            return ""
-        }
-        try {
-            return URLEncoder.encode(value, "UTF-8")
-        } catch (Exception ignored) {
-            return value
-        }
-    }
-
-    /* The base URL without its trailing slash, so every caller can concatenate a
-     * path that starts with one and no link ends up with a double slash. */
-    static String trimBase(String baseUrl) {
-        String out = text(baseUrl)
-        if (out == null) {
-            return ""
-        }
-        while (out.endsWith("/")) {
-            out = out.substring(0, out.length() - 1)
-        }
-        return out
-    }
-
     /* ---- query parameters ---------------------------------------------- */
-
-    /* queryParams is the JAX-RS MultivaluedMap, and naming that type would drag
-     * either javax.ws.rs or jakarta.ws.rs into this file - the one dependency this
-     * endpoint exists without, so that a single file runs on ScriptRunner 8 and
-     * on ScriptRunner 10. The call is therefore made through the invoker, which is
-     * both namespace-neutral and resolvable by the static type checker. */
-    static String stringParam(Object queryParams, String name, String defaultValue) {
-        Object raw = queryParams == null ? null : duck(queryParams, "getFirst", name)
-        if (raw == null) {
-            return defaultValue
-        }
-        String value = raw.toString().trim()
-        return value.isEmpty() ? defaultValue : value
-    }
-
-    static boolean booleanParam(Object queryParams, String name, boolean defaultValue) {
-        String value = stringParam(queryParams, name, null)
-        if (value == null) {
-            return defaultValue
-        }
-        value = value.toLowerCase(Locale.ROOT)
-        if (value in ["true", "1", "yes", "on"]) {
-            return true
-        }
-        if (value in ["false", "0", "no", "off"]) {
-            return false
-        }
-        return defaultValue
-    }
-
-    /* Self-referencing report link. Keys with a null value drop out, so the URL
-     * only ever carries the parameters that differ from the defaults. */
-    static String link(Map<String, Object> base, Map<String, Object> overrides) {
-        Map<String, Object> merged = new LinkedHashMap<String, Object>(base)
-        if (overrides != null) {
-            merged.putAll(overrides)
-        }
-        StringBuilder out = new StringBuilder("?")
-        boolean first = true
-        for (Map.Entry<String, Object> entry : merged.entrySet()) {
-            if (entry.value == null) {
-                continue
-            }
-            if (!first) {
-                out.append("&")
-            }
-            out.append(urlQuery(entry.key)).append("=").append(urlQuery(entry.value.toString()))
-            first = false
-        }
-        return out.length() == 1 ? "?" : out.toString()
-    }
 
     /* ---- Confluence-shaped values, without a Confluence type ------------- */
 
@@ -504,64 +366,6 @@ class Pc {
         return false
     }
 
-    /* A machine kind turned into a column header. Every node carries one, so the
-     * headers come from the data rather than from a hand-maintained list that would
-     * drift the moment a section gains a level. The prefix of the level above is
-     * removed because the table already says it: spacePermissionGrantDetail under
-     * spacePermissionGrant reads as "Detail", not as the whole chain again. */
-    static String humanKind(String kind, String prefix) {
-        String rest = text(kind)
-        if (rest == null) {
-            return "Item"
-        }
-        /* Compared word by word rather than character by character. A container is
-         * routinely the plural of what it holds, and startsWith sees nothing in
-         * common past the "s". On word boundaries the shared part is obvious. */
-        List<String> mine = camelWords(rest)
-        List<String> theirs = camelWords(text(prefix))
-        int shared = 0
-        while (shared < mine.size() && shared < theirs.size()
-               && mine.get(shared).equalsIgnoreCase(theirs.get(shared))) {
-            shared++
-        }
-        /* A kind that is entirely contained in the level above keeps its own name.
-         * An empty header would say less than a repetitive one. */
-        List<String> words = (shared == 0 || shared >= mine.size())
-            ? mine : mine.subList(shared, mine.size())
-        if (words.isEmpty()) {
-            return "Item"
-        }
-        StringBuilder out = new StringBuilder()
-        for (String word : words) {
-            if (out.length() > 0) {
-                out.append(' ')
-            }
-            out.append(word.toLowerCase())
-        }
-        String joined = out.toString()
-        return String.valueOf(Character.toUpperCase(joined.charAt(0))) + joined.substring(1)
-    }
-
-    private static List<String> camelWords(String value) {
-        List<String> words = new ArrayList<String>()
-        if (value == null) {
-            return words
-        }
-        StringBuilder word = new StringBuilder()
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i)
-            if (Character.isUpperCase(c) && word.length() > 0) {
-                words.add(word.toString())
-                word = new StringBuilder()
-            }
-            word.append(c)
-        }
-        if (word.length() > 0) {
-            words.add(word.toString())
-        }
-        return words
-    }
-
     /* "1 grants" is the kind of detail that makes a reader distrust the numbers
      * next to it. */
     /* The space key a property-store namespace refers to, or null when it names
@@ -589,14 +393,6 @@ class Pc {
         return colon + 1 < value.length() ? value.substring(colon + 1) : null
     }
 
-    static String plural(int count, String noun) {
-        return String.valueOf(count) + " " + noun + (count == 1 ? "" : "s")
-    }
-
-    static String flag(boolean value) {
-        return value ? "yes" : "no"
-    }
-
     /* A timestamp read out of a JDBC row arrives as a string already. It is
      * printed as it came rather than reformatted: a parse that fails silently and
      * yields a plausible wrong date is worse than a machine-shaped one that is
@@ -609,33 +405,6 @@ class Pc {
         }
         int dot = raw.indexOf('.')
         return dot > 0 ? raw.substring(0, dot) : raw
-    }
-
-    /* Reading a method that may not exist on this Confluence line. Everything this
-     * report shows about a theme, a template or a label comes off objects whose
-     * types are deliberately not named in this file, so the read has to ask the
-     * object whether it answers a method rather than declare which interface it
-     * must implement. A miss returns null and the caller falls back. */
-    static Object duck(Object target, String method, Object argument) {
-        return duckAll(target, method, argument == null ? new Object[0] : ([argument] as Object[]))
-    }
-
-    /* Written against InvokerHelper rather than as target."$name"() on purpose.
-     * A dynamic method name is invisible to the static type checker and shows up
-     * as an error in the ScriptRunner editor, which is the one place an
-     * administrator reads this file before running it. This form does the same
-     * thing and stays checkable. */
-    static Object duckAll(Object target, String method, Object[] arguments) {
-        if (target == null) {
-            return null
-        }
-        try {
-            return InvokerHelper.invokeMethod(target, method, arguments)
-        } catch (MissingMethodException ignored) {
-            return null
-        } catch (Exception ignored) {
-            return null
-        }
     }
 
     /* The first of several getters that answers. A value object read reflectively
@@ -651,9 +420,6 @@ class Pc {
         return null
     }
 
-    static String timestamp() {
-        return ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss z"))
-    }
 }
 
 /* =============================================================================
@@ -671,45 +437,7 @@ class Pc {
  * built in the right order with the right arguments.
  * ========================================================================== */
 
-class Http {
-
-    static final String HTML = "text/html; charset=UTF-8"
-    static final String JSON = "application/json; charset=UTF-8"
-    static final String CSV = "text/csv; charset=UTF-8"
-
-    static Class resolveResponseClass() {
-        try {
-            return Class.forName("jakarta.ws.rs.core.Response")
-        } catch (ClassNotFoundException ignored) {
-            return Class.forName("javax.ws.rs.core.Response")
-        }
-    }
-
-    /* status 200 goes through ok(entity), anything else through
-     * status(code).entity(entity), because that is the shape JAX-RS offers. */
-    static Object build(Class responseClass, int status, String entity,
-                        String contentType, Map<String, String> headers) {
-        Object builder
-        if (status == 200) {
-            builder = Pc.duckAll(responseClass, "ok", [entity] as Object[])
-        } else {
-            builder = Pc.duckAll(responseClass, "status", [Integer.valueOf(status)] as Object[])
-            builder = Pc.duckAll(builder, "entity", [entity] as Object[])
-        }
-        builder = Pc.duckAll(builder, "type", [contentType] as Object[])
-        if (headers != null) {
-            for (Map.Entry<String, String> header : headers.entrySet()) {
-                builder = Pc.duckAll(builder, "header",
-                    [header.getKey(), header.getValue()] as Object[])
-            }
-        }
-        return Pc.duckAll(builder, "build", new Object[0])
-    }
-
-    static Object ok(Class responseClass, String entity, String contentType) {
-        return build(responseClass, 200, entity, contentType, null)
-    }
-}
+// @include shared/configscan/Http.groovy
 
 /* =============================================================================
  * Deep links
@@ -866,133 +594,7 @@ class Dl {
 
 class Nd {
 
-    /* Machine-readable node type, e.g. "spacePermissionGrant", "spaceProperty".
-     * Used by the JSON consumer and by the CSV path column, never shown as a
-     * label. */
-    String kind = "node"
-
-    /* What the administrator reads. */
-    String label
-
-    /* Optional scalar value of this node. */
-    String value
-
-    /* The Confluence-internal id, when the object has one. Printed because it is
-     * what an administrator needs when they go looking in the database. */
-    String id
-
-    /* Absolute URL, or null. */
-    String deepLink
-
-    /* Set exactly when deepLink is null and the node could have had one. Says in
-     * plain words where the item is maintained. */
-    String linkNote
-
-    /* read, unreadable, absent, truncated or redacted. A node whose children
-     * could not be read is NOT the same as a node without children, and this
-     * field is the only thing keeping those apart. */
-    String state = Pc.READ
-
-    /* Suppressed read errors at this node. They travel with the node, so a
-     * failure surfaces exactly where it happened rather than in a global list
-     * nobody reads. */
-    List<String> diagnostics = new ArrayList<String>()
-
-    /* Things worth saying that are NOT failures: a cap that was reached, a store
-     * a key was also found in, a permission subject encoding the report chose to
-     * name rather than guess. They are kept apart from diagnostics so the report
-     * never announces suppressed reads that did not happen. A report that cries
-     * wolf about its own reliability is worse than one that says nothing, because
-     * the next real failure is then read as noise. */
-    List<String> notes = new ArrayList<String>()
-
-    List<Nd> children = new ArrayList<Nd>()
-
-    Nd(String kind, String label) {
-        this.kind = kind
-        this.label = label
-    }
-
-    static Nd of(String kind, String label) {
-        return new Nd(kind, label)
-    }
-
-    Nd val(Object value) {
-        this.value = Pc.text(value)
-        return this
-    }
-
-    Nd ident(Object id) {
-        this.id = Pc.text(id)
-        return this
-    }
-
-    /* What the link is called. Left unset it reads "open in Confluence" on a
-     * section and "open" on a node, which is right when the link lands exactly on
-     * the item. When it can only land nearby, that difference belongs in the text
-     * a reader clicks. */
-    String linkLabel
-
-    Nd linkAs(String label) {
-        this.linkLabel = Pc.text(label)
-        return this
-    }
-
-    /* A link is attached with the note that applies when it is absent, so the two
-     * can never drift apart: passing a null link without a note is what produces
-     * an unexplained missing link. */
-    Nd link(String url, String noteIfMissing) {
-        String candidate = Pc.text(url)
-        if (candidate == null) {
-            this.deepLink = null
-            this.linkNote = Pc.text(noteIfMissing)
-        } else {
-            this.deepLink = candidate
-            this.linkNote = null
-        }
-        return this
-    }
-
-    Nd add(Nd child) {
-        if (child != null) {
-            children.add(child)
-        }
-        return this
-    }
-
-    Nd addAll(Collection<Nd> items) {
-        if (items != null) {
-            for (Nd item : items) {
-                add(item)
-            }
-        }
-        return this
-    }
-
-    Nd note(String text) {
-        String out = Pc.text(text)
-        if (out != null) {
-            notes.add(out)
-        }
-        return this
-    }
-
-    /* The failure reason belongs to the node, not only to the log. */
-    Nd failed(String reason) {
-        this.state = Pc.UNREADABLE
-        if (Pc.text(reason) != null) {
-            diagnostics.add(reason)
-        }
-        return this
-    }
-
-    Nd absent(String reason) {
-        this.state = Pc.ABSENT
-        if (Pc.text(reason) != null) {
-            this.value = reason
-        }
-        return this
-    }
+    // @include-members shared/configscan/Nd.members.groovy
 
     /* A value withheld on purpose. Neither absent nor unreadable: the read
      * succeeded and the report is choosing not to print what it found. */
@@ -1023,104 +625,6 @@ class Nd {
             "not read. " + reach)
     }
 
-    boolean isReadable() {
-        return Pc.READ.equals(state)
-    }
-
-    /* The distinct ids of one node kind anywhere below here. */
-    Set<String> idsOfKind(String wanted) {
-        Set<String> found = new LinkedHashSet<String>()
-        collectIds(wanted, found)
-        return found
-    }
-
-    private void collectIds(String wanted, Set<String> found) {
-        if (wanted.equals(kind)) {
-            found.add(id == null ? label : id)
-        }
-        for (Nd child : children) {
-            child.collectIds(wanted, found)
-        }
-    }
-
-    int countDescendants() {
-        int total = children.size()
-        for (Nd child : children) {
-            total += child.countDescendants()
-        }
-        return total
-    }
-
-    /* Every note and diagnostic in the subtree, prefixed with the path it sits
-     * on, grouped by text rather than listed one per node. A note that is true of
-     * one item is a finding; the same sentence repeated four hundred times is a
-     * property of the instance, and printing it four hundred times buries every
-     * other finding on the page. Nothing is lost by grouping: the path of every
-     * occurrence is kept, and the note itself still sits on its own node. */
-    void collectNotes(String path, Map<String, List<String>> into) {
-        String here = path == null || path.isEmpty() ? Pc.orNa(label) : path + " > " + Pc.orNa(label)
-        for (String entry : notes) {
-            group(into, entry, here)
-        }
-        for (Nd child : children) {
-            child.collectNotes(here, into)
-        }
-    }
-
-    void collectDiagnostics(String path, Map<String, List<String>> into) {
-        String here = path == null || path.isEmpty() ? Pc.orNa(label) : path + " > " + Pc.orNa(label)
-        for (String entry : diagnostics) {
-            group(into, entry, here)
-        }
-        for (Nd child : children) {
-            child.collectDiagnostics(here, into)
-        }
-    }
-
-    static void group(Map<String, List<String>> into, String text, String path) {
-        List<String> where = into.get(text)
-        if (where == null) {
-            where = new ArrayList<String>()
-            into.put(text, where)
-        }
-        where.add(path)
-    }
-
-    Map<String, Object> toMap() {
-        Map<String, Object> out = new LinkedHashMap<String, Object>()
-        out.put("kind", kind)
-        out.put("label", label)
-        if (value != null) {
-            out.put("value", value)
-        }
-        if (id != null) {
-            out.put("id", id)
-        }
-        if (deepLink != null) {
-            out.put("deepLink", deepLink)
-        }
-        if (linkNote != null) {
-            out.put("linkNote", linkNote)
-        }
-        if (linkLabel != null) {
-            out.put("linkLabel", linkLabel)
-        }
-        out.put("state", state)
-        if (!diagnostics.isEmpty()) {
-            out.put("diagnostics", new ArrayList<String>(diagnostics))
-        }
-        if (!notes.isEmpty()) {
-            out.put("notes", new ArrayList<String>(notes))
-        }
-        if (!children.isEmpty()) {
-            List<Map<String, Object>> kids = new ArrayList<Map<String, Object>>()
-            for (Nd child : children) {
-                kids.add(child.toMap())
-            }
-            out.put("children", kids)
-        }
-        return out
-    }
 }
 
 /* =============================================================================
@@ -1129,12 +633,8 @@ class Nd {
 
 class Report {
 
-    String version = Pc.VERSION
-    String generatedAt = Pc.timestamp()
-    long executionMs = 0L
+    // @include-members shared/configscan/Report.members.groovy
 
-    String instanceTitle
-    String instanceBaseUrl
     String confluenceVersion
 
     String spaceKey
@@ -1142,181 +642,27 @@ class Report {
     String spaceId
     String spaceType
 
-    /* The export log entry of this space, or why it could not be read. Shown on the
-     * export form only; it is not part of the report model or its JSON. */
-    Map<String, Object> lastExport
-    String lastExportProblem
-
-    /* Top-level sections, each the root of one subtree. */
-    List<Nd> sections = new ArrayList<Nd>()
-
-    /* Failures that could not be attached to any single node, e.g. a component
-     * that could not be obtained at all. Deliberately small: a diagnostic that
-     * belongs to a node lives on that node. */
-    List<String> globalDiagnostics = new ArrayList<String>()
-
-    Nd section(String kind, String label) {
-        Nd node = Nd.of(kind, label)
-        sections.add(node)
-        return node
+    String subjectKey() {
+        return spaceKey
     }
 
-    int nodeCount() {
-        int total = 0
-        for (Nd node : sections) {
-            total += 1 + node.countDescendants()
-        }
-        return total
+    String subjectName() {
+        return spaceName
     }
 
-    /* Only UNREADABLE counts. ABSENT is a measured absence - a space with no
-     * categories, a space with no explicit grants - and counting those as
-     * failures would make a healthy space report dozens of reads that never
-     * failed. REDACTED is a decision this report took on purpose and is not a
-     * failure either. Claiming failures that did not happen is the same defect as
-     * hiding ones that did. */
-    int unreadableCount() {
-        int total = 0
-        for (Nd node : sections) {
-            total += countUnreadable(node)
-        }
-        return total
-    }
-
-    private int countUnreadable(Nd node) {
-        int total = Pc.UNREADABLE.equals(node.state) ? 1 : 0
-        for (Nd child : node.children) {
-            total += countUnreadable(child)
-        }
-        return total
-    }
-
-    int unlinkedCount() {
-        int total = 0
-        for (Nd node : sections) {
-            total += countUnlinked(node)
-        }
-        return total
-    }
-
-    private int countUnlinked(Nd node) {
-        int total = node.linkNote != null ? 1 : 0
-        for (Nd child : node.children) {
-            total += countUnlinked(child)
-        }
-        return total
-    }
-
-    /* A link that repeats the link of an enclosing node sends the reader to the
-     * page they already have one level up, so the member carries none: no link,
-     * no note, no label. Run once over the finished report, before any rendering,
-     * so that the tree, the table, the CSV and the JSON all show the same thing.
-     * The note is cleared along with the link, which keeps unlinkedCount meaning
-     * "a link was expected and is unavailable": a dropped repeat was never
-     * unavailable. (OP-1458) */
-    static void dropRepeatedLinks(Report report) {
-        for (Nd section : report.sections) {
-            dropRepeatedLink(section, new ArrayList<String>())
-        }
-    }
-
-    static void dropRepeatedLink(Nd node, List<String> above) {
-        if (node.deepLink != null && above.contains(node.deepLink)) {
-            node.deepLink = null
-            node.linkNote = null
-            node.linkLabel = null
-        }
-        /* The link this node keeps is pushed for its subtree and popped after it,
-         * so a sibling is never compared against another sibling's link. */
-        String kept = node.deepLink
-        if (kept != null) {
-            above.add(kept)
-        }
-        for (Nd child : node.children) {
-            dropRepeatedLink(child, above)
-        }
-        if (kept != null) {
-            above.remove(above.size() - 1)
-        }
-    }
-
-    Map<String, List<String>> notesByText() {
-        Map<String, List<String>> out = new LinkedHashMap<String, List<String>>()
-        for (Nd node : sections) {
-            node.collectNotes("", out)
-        }
-        return out
-    }
-
-    Map<String, List<String>> diagnosticsByText() {
-        Map<String, List<String>> out = new LinkedHashMap<String, List<String>>()
-        /* A global diagnostic belongs to the run rather than to a node, so it
-         * carries no path. The empty path is what says so. */
-        for (String entry : globalDiagnostics) {
-            Nd.group(out, entry, "")
-        }
-        for (Nd node : sections) {
-            node.collectDiagnostics("", out)
-        }
-        return out
-    }
-
-    /* The flat form every output channel other than the tree uses. It is a
-     * summary, and it says so: a text that occurred more than once carries its
-     * count and the first place it occurred rather than being repeated. The tree
-     * in the same payload still carries each note on its own node. */
-    static List<String> summarise(Map<String, List<String>> grouped) {
-        List<String> out = new ArrayList<String>()
-        for (Map.Entry<String, List<String>> entry : grouped.entrySet()) {
-            List<String> where = entry.getValue()
-            String first = where.isEmpty() ? "" : Pc.orNa(where.get(0))
-            if (where.size() == 1) {
-                out.add(first.isEmpty() || Pc.NA.equals(first) ? entry.getKey() : first + ": " + entry.getKey())
-                continue
-            }
-            out.add(entry.getKey() + " [" + String.valueOf(where.size()) + " items, first: " + first + "]")
-        }
-        return out
-    }
-
-    List<String> allNotes() {
-        return summarise(notesByText())
-    }
-
-    List<String> allDiagnostics() {
-        return summarise(diagnosticsByText())
-    }
-
-    Map<String, Object> toMap() {
-        Map<String, Object> out = new LinkedHashMap<String, Object>()
-        out.put("reportVersion", version)
-        out.put("generatedAt", generatedAt)
-        out.put("executionMs", Long.valueOf(executionMs))
-        Map<String, Object> instance = new LinkedHashMap<String, Object>()
-        instance.put("title", instanceTitle)
-        instance.put("baseUrl", instanceBaseUrl)
+    private void putProductVersion(Map<String, Object> instance) {
         instance.put("confluenceVersion", confluenceVersion)
-        out.put("instance", instance)
+    }
+
+    private Map<String, Object> subjectMap() {
         Map<String, Object> space = new LinkedHashMap<String, Object>()
         space.put("key", spaceKey)
         space.put("name", spaceName)
         space.put("id", spaceId)
         space.put("type", spaceType)
-        out.put("space", space)
-        List<Map<String, Object>> nodes = new ArrayList<Map<String, Object>>()
-        for (Nd node : sections) {
-            nodes.add(node.toMap())
-        }
-        out.put("sections", nodes)
-        out.put("diagnostics", allDiagnostics())
-        out.put("notes", allNotes())
-        Map<String, Object> totals = new LinkedHashMap<String, Object>()
-        totals.put("nodes", Integer.valueOf(nodeCount()))
-        totals.put("unreadable", Integer.valueOf(unreadableCount()))
-        totals.put("unlinked", Integer.valueOf(unlinkedCount()))
-        out.put("totals", totals)
-        return out
+        return space
     }
+
 }
 
 /* =============================================================================
@@ -1325,798 +671,50 @@ class Report {
 
 class Render {
 
-    static String json(Report report) {
-        return JsonOutput.prettyPrint(JsonOutput.toJson(report.toMap()))
+    // @include-members shared/configscan/Render.members.groovy
+
+    /* ---- what the shared renderer leaves to this product ---------------- */
+
+    /* The values flag is the one report parameter the export has to know: a run
+     * that was not allowed to read a property value and a space whose properties
+     * are empty produce the same tree. It is read back out of the active
+     * parameters rather than passed separately, so it can never disagree with
+     * what the toolbar above shows. */
+    private static String exportCardFor(Report report, Map<String, Object> activeParams) {
+        return exportCard(report, activeParams != null && activeParams.get("values") != null)
     }
 
-    /* One row per node. A tree in CSV is never pretty, but this is the shape that
-     * goes into a spreadsheet and into an audit record. */
-    static String csv(Report report) {
-        StringBuilder out = new StringBuilder()
-        out.append("path;kind;label;value;id;state;deepLink;linkNote;diagnostics\n")
-        for (Nd node : report.sections) {
-            csvNode(out, node, "")
-        }
-        return out.toString()
+    private static String productVersion(Report report) {
+        return "<div><strong>Confluence</strong> " + Pc.html(Pc.orNa(report.confluenceVersion)) + "</div>"
     }
 
-    private static void csvNode(StringBuilder out, Nd node, String parentPath) {
-        String path = parentPath.isEmpty() ? Pc.orNa(node.label) : parentPath + " > " + Pc.orNa(node.label)
-        out.append(Pc.csv(path)).append(";")
-        out.append(Pc.csv(node.kind)).append(";")
-        out.append(Pc.csv(node.label)).append(";")
-        out.append(Pc.csv(node.value)).append(";")
-        out.append(Pc.csv(node.id)).append(";")
-        out.append(Pc.csv(node.state)).append(";")
-        out.append(Pc.csv(node.deepLink)).append(";")
-        out.append(Pc.csv(node.linkNote)).append(";")
-        out.append(Pc.csv(node.diagnostics.isEmpty() ? null : node.diagnostics.join(" | "))).append("\n")
-        for (Nd child : node.children) {
-            csvNode(out, child, path)
-        }
-    }
-
-    /* ---- HTML ----------------------------------------------------------- */
-
-    static String html(Report report, Map<String, Object> activeParams, boolean expandAll) {
-        StringBuilder out = new StringBuilder()
-        out.append("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n")
-        out.append("<meta charset=\"UTF-8\">\n")
-        out.append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
-        out.append("<title>Space configuration - ").append(Pc.html(report.spaceKey)).append("</title>\n")
-        out.append(style())
-        out.append("</head>\n<body>\n<div class=\"page\">\n")
-        out.append(header(report))
-        out.append(instanceCard(report))
-        out.append(summaryCards(report))
-        out.append(toolbar(activeParams, expandAll))
-        /* The values flag is the one report parameter the export has to know: a run
-         * that was not allowed to read a property value and a space whose properties
-         * are empty produce the same tree. It is read back out of the active
-         * parameters rather than passed separately, so it can never disagree with
-         * what the toolbar above shows. */
-        out.append(exportCard(report, activeParams != null && activeParams.get("values") != null))
-        out.append(diagnosticsCard(report))
-        out.append(notesCard(report))
-        for (Nd node : report.sections) {
-            out.append(section(node, expandAll))
-        }
-        out.append(footer(report))
-        out.append("</div>\n").append(script()).append("</body>\n</html>\n")
-        return out.toString()
-    }
-
-    private static String header(Report report) {
-        StringBuilder out = new StringBuilder()
-        out.append("<div class=\"page-header\"><div>")
-        out.append("<h1 class=\"page-title\">").append(Pc.html(Pc.orNa(report.spaceName)))
-        out.append(" <span class=\"muted\">(").append(Pc.html(Pc.orNa(report.spaceKey))).append(")</span></h1>")
-        out.append("<div class=\"page-subtitle\">Complete configuration of this space. ")
-        out.append("Every item is expanded to its own configuration and linked to the screen where it is maintained.")
-        out.append("</div></div></div>\n")
-        return out.toString()
-    }
-
-    private static String instanceCard(Report report) {
-        StringBuilder out = new StringBuilder()
-        out.append("<div class=\"instance\">")
-        out.append("<div><strong>Instance</strong> ").append(Pc.html(Pc.orNa(report.instanceTitle))).append("</div>")
-        /* The base URL is what identifies the instance once the report has left it.
-         * An exported page or a printed PDF that names a title and a version but not
-         * the address describes some Confluence, not this one. */
-        String baseUrl = Pc.text(report.instanceBaseUrl)
-        out.append("<div><strong>Address</strong> ")
-        if (baseUrl == null) {
-            out.append("<span class=\"state state-unreadable\">could not be read</span>")
-        } else {
-            out.append("<a href=\"").append(Pc.html(baseUrl))
-            out.append("\" target=\"_blank\" rel=\"noreferrer\">").append(Pc.html(baseUrl)).append("</a>")
-        }
-        out.append("</div>")
-        out.append("<div><strong>Confluence</strong> ").append(Pc.html(Pc.orNa(report.confluenceVersion))).append("</div>")
-        out.append("<div><strong>Report</strong> v").append(Pc.html(report.version)).append("</div>")
-        out.append("<div><strong>Generated</strong> ").append(Pc.html(report.generatedAt)).append("</div>")
-        out.append("<div><strong>Runtime</strong> ").append(Pc.html(String.valueOf(report.executionMs))).append(" ms</div>")
-        out.append("</div>\n")
-        return out.toString()
-    }
-
-    private static String summaryCards(Report report) {
-        StringBuilder out = new StringBuilder()
-        out.append("<div class=\"summary-grid\">")
-        out.append(card(String.valueOf(report.sections.size()), "sections"))
-        out.append(card(String.valueOf(report.nodeCount()), "configuration items"))
-        out.append(card(String.valueOf(report.unreadableCount()), "could not be read"))
-        out.append(card(String.valueOf(report.unlinkedCount()), "without a deep link"))
-        out.append("</div>\n")
-        return out.toString()
-    }
-
-    private static String card(String value, String label) {
-        return "<div class=\"summary-card\"><div class=\"summary-value\">" + Pc.html(value) +
-            "</div><div class=\"summary-label\">" + Pc.html(label) + "</div></div>"
-    }
-
-    private static String toolbar(Map<String, Object> activeParams, boolean expandAll) {
-        StringBuilder out = new StringBuilder()
-        out.append("<div class=\"actions\">")
-        /* Expanding and collapsing happens in the page. The link below is the
-         * bookmarkable variant of the same thing, for a URL that should open fully
-         * expanded for somebody else. */
-        out.append("<button class=\"button\" type=\"button\" onclick=\"expandAll(true)\">Expand all</button>")
-        out.append("<button class=\"button\" type=\"button\" onclick=\"expandAll(false)\">Collapse all</button>")
-        out.append("<button id=\"viewTree\" class=\"button on\" type=\"button\" onclick=\"setView('tree')\">Tree</button>")
-        out.append("<button id=\"viewTable\" class=\"button\" type=\"button\" onclick=\"setView('table')\">Table</button>")
-        /* There is deliberately no button that turns depth=full ON, and none that
-         * turns values ON. One click was enough to pin "everything expanded" into
-         * the URL, into a bookmark and into every later visit; for property values
-         * the same click would pin app configuration that may contain a secret
-         * into a link somebody forwards. Both parameters still exist for a URL
-         * typed on purpose, and when one is active the way back out of it is
-         * right here. */
-        if (expandAll) {
-            out.append(button(Pc.link(activeParams, [depth: null]),
-                "Leave always-expanded mode", true))
-        }
-        if (activeParams.get("values") != null) {
-            out.append(button(Pc.link(activeParams, [values: null]),
-                "Stop showing property values", true))
-        }
-        out.append(button(Pc.link(activeParams, [format: "json"]), "JSON", false))
-        out.append(button(Pc.link(activeParams, [format: "csv"]), "CSV", false))
-        out.append(button(Pc.link([:], [:]), "Pick another space", false))
-        out.append("</div>\n")
-        return out.toString()
-    }
-
-    private static String button(String href, String label, boolean on) {
-        return "<a class=\"button" + (on ? " on" : "") + "\" href=\"" + Pc.html(href) + "\">" +
-            Pc.html(label) + "</a>"
-    }
-
-    /* Both cards summarise rather than enumerate. A report that lists one line per
-     * occurrence is unreadable the moment a single sentence is true of hundreds of
-     * items. One line per distinct text, with how many items it is true of and the
-     * first few of them, is the same information in a form somebody can read. */
-    private static final int MAX_CARD_ENTRIES = 200
-    private static final int MAX_CARD_PATHS = 3
-
-    private static String diagnosticsCard(Report report) {
-        return summaryCard("diag diag-warn", report.diagnosticsByText(),
-            "Each one is also marked at the item it belongs to. " +
-            "A suppressed read is not a measured absence.",
-            "read was suppressed", "reads were suppressed")
-    }
-
-    /* Kept apart from the diagnostics card on purpose. These are observations, not
-     * failures, and mixing them makes a report announce suppressed reads that
-     * never happened. */
-    private static String notesCard(Report report) {
-        return summaryCard("diag diag-info", report.notesByText(),
-            "Nothing failed to read here. Each one is also marked at the item it belongs to.",
-            "observation", "observations")
-    }
-
-    private static String summaryCard(String css, Map<String, List<String>> grouped,
-                                      String lead, String singular, String plural) {
-        if (grouped.isEmpty()) {
+    /* There is no button that turns values ON either: the same click that pins
+     * "everything expanded" would pin app configuration that may contain a
+     * secret into a link somebody forwards. A URL typed on purpose still works,
+     * and when it is active the way back out of it is here. */
+    private static String modeButtons(Map<String, Object> activeParams) {
+        if (activeParams.get("values") == null) {
             return ""
         }
-        int total = 0
-        for (List<String> where : grouped.values()) {
-            total += where.size()
-        }
-        StringBuilder out = new StringBuilder()
-        out.append("<div class=\"").append(css).append("\"><strong>")
-        out.append(String.valueOf(total)).append(" ").append(total == 1 ? singular : plural)
-        if (grouped.size() < total) {
-            out.append(", ").append(String.valueOf(grouped.size())).append(" of them distinct")
-        }
-        out.append(".</strong> ").append(lead).append("<ul>")
-        int shown = 0
-        for (Map.Entry<String, List<String>> entry : grouped.entrySet()) {
-            if (shown >= MAX_CARD_ENTRIES) {
-                break
-            }
-            shown++
-            List<String> where = entry.getValue()
-            out.append("<li>")
-            if (where.size() > 1) {
-                out.append("<strong>").append(String.valueOf(where.size())).append("&#215;</strong> ")
-            }
-            out.append(Pc.html(entry.getKey()))
-            out.append(pathList(where))
-            out.append("</li>")
-        }
-        if (grouped.size() > shown) {
-            out.append("<li class=\"muted\">").append(String.valueOf(grouped.size() - shown))
-            out.append(" further kinds are not listed here. Every one of them is still marked ")
-            out.append("at its own item, and all of them are in the JSON output.</li>")
-        }
-        out.append("</ul></div>\n")
-        return out.toString()
+        return button(Pc.link(activeParams, [values: null]), "Stop showing property values", true)
     }
 
-    /* Where a text occurred. A global entry carries no path, and an empty list is
-     * then correct rather than missing. */
-    private static String pathList(List<String> where) {
-        List<String> named = new ArrayList<String>()
-        for (String path : where) {
-            if (path != null && !path.trim().isEmpty()) {
-                named.add(path)
-            }
-        }
-        if (named.isEmpty()) {
-            return ""
-        }
-        StringBuilder out = new StringBuilder("<div class=\"muted\">")
-        int shown = 0
-        for (String path : named) {
-            if (shown >= MAX_CARD_PATHS) {
-                break
-            }
-            if (shown > 0) {
-                out.append("; ")
-            }
-            out.append(Pc.html(path))
-            shown++
-        }
-        if (named.size() > shown) {
-            out.append(" and ").append(String.valueOf(named.size() - shown)).append(" more")
-        }
-        return out.append("</div>").toString()
-    }
-
-    /* A section is closed until it is asked for. What matters while a section is
-     * closed is written on its header, so a closed section is never mistaken for
-     * an empty or a broken one. */
-    private static String section(Nd node, boolean expandAll) {
+    /* A section-level observation sits under the heading rather than in the
+     * tree: the schema-coupled label and the measured behaviour of a manager
+     * belong to the whole section, and a reader who collapses the tree must
+     * still see them. */
+    private static String sectionNotes(Nd node) {
         StringBuilder out = new StringBuilder()
-        boolean open = expandAll
-        out.append("<div class=\"section\">")
-        out.append("<div class=\"section-head\" role=\"button\" tabindex=\"0\" aria-expanded=\"")
-        out.append(open ? "true" : "false").append("\">")
-        out.append("<button class=\"twisty section-twisty\" type=\"button\" tabindex=\"-1\">")
-        out.append(open ? "&#9662;" : "&#9656;").append("</button>")
-        out.append("<h2 class=\"section-title\">").append(Pc.html(Pc.orNa(node.label))).append("</h2>")
-        if (!node.children.isEmpty()) {
-            /* The section counts itself, the way the headline figure does. Counting
-             * only the descendants made every section header one short of what the
-             * page above it claimed. Inside the tree the count on an inner node
-             * stays the number of things it hides, which is what a reader of a
-             * collapsed node asks. */
-            out.append("<span class=\"section-count muted\">")
-            out.append(String.valueOf(1 + node.countDescendants())).append(" items</span>")
-        }
-        /* A section that could not be read says so on its header, where it stays
-         * visible while the section is closed. Behind the fold, a failed read turns
-         * into something the reader has to go looking for. */
-        if (!node.isReadable()) {
-            out.append("<span class=\"state state-").append(Pc.html(node.state)).append("\">")
-            out.append(Pc.html(stateLabel(node.state))).append("</span>")
-        } else if (node.children.isEmpty()) {
-            out.append("<span class=\"muted empty\">nothing configured</span>")
-        }
-        if (node.deepLink != null) {
-            out.append("<a class=\"jump\" href=\"").append(Pc.html(node.deepLink))
-            out.append("\" target=\"_blank\" rel=\"noreferrer\">")
-            out.append(Pc.html(node.linkLabel == null ? "open in Confluence" : node.linkLabel)).append("</a>")
-        }
-        out.append("</div>")
-
-        out.append("<div class=\"section-body").append(open ? "" : " hidden").append("\">")
-        if (node.value != null) {
-            out.append("<div class=\"section-value\">")
-            out.append(valueHtml(node.value, SECTION_VALUE_CLAMP)).append("</div>")
-        }
-        if (node.linkNote != null) {
-            out.append("<div class=\"linknote\">").append(Pc.html(node.linkNote)).append("</div>")
-        }
         for (String entry : node.notes) {
             out.append("<div class=\"section-note\">").append(Pc.html(entry)).append("</div>")
         }
         for (String entry : node.diagnostics) {
             out.append("<div class=\"node-diag\">").append(Pc.html(entry)).append("</div>")
         }
-        if (node.children.isEmpty()) {
-            if (node.isReadable()) {
-                out.append("<div class=\"muted empty\">Nothing configured here.</div>")
-            }
-        } else {
-            out.append("<ul class=\"tree view-tree\">")
-            for (Nd child : node.children) {
-                out.append(treeNode(child, expandAll, 1))
-            }
-            out.append("</ul>")
-            out.append(sectionTable(node, expandAll))
-        }
-        out.append("</div>")
-        out.append("</div>\n")
         return out.toString()
     }
 
-    /* The same subtree as a flat table. A tree is the honest shape of this data
-     * and stays the default, but a table is what gets scanned for one value,
-     * sorted in a spreadsheet and pasted into a hand-over document. Both are
-     * rendered into the page and the toggle only switches which one is shown, so
-     * neither view can go stale against the other. */
-    private static String sectionTable(Nd node, boolean expandAll) {
-        StringBuilder out = new StringBuilder()
-        out.append("<div class=\"view-table hidden\">")
-        /* Children that carry a value of their own rather than a subtree share one
-         * table under the section's own name. Every other child gets a table to
-         * itself, because its subtree is a set of records of one kind and that is
-         * what a table can actually hold. */
-        List<Nd> loose = new ArrayList<Nd>()
-        List<Nd> branches = new ArrayList<Nd>()
-        for (Nd child : node.children) {
-            if (child.children.isEmpty() || !child.isReadable()) {
-                loose.add(child)
-            } else {
-                branches.add(child)
-            }
-        }
-        /* The section heading is already on the page, so the pooled children need
-         * no heading of their own. Every branch names itself once, and everything
-         * below it is nested under that name rather than prefixed with it. */
-        if (!loose.isEmpty()) {
-            out.append(subTable(loose, node.kind))
-        }
-        for (Nd branch : branches) {
-            out.append(recordOpen(0, expandAll))
-            out.append(tableHeading(branch, 0))
-            emitTables(branch.children, 0, branch.kind, expandAll, out)
-            out.append("</details>")
-        }
-        if (loose.isEmpty() && branches.isEmpty()) {
-            out.append("<p class=\"linknote\">Nothing to tabulate.</p>")
-        }
-        out.append("</div>")
-        return out.toString()
-    }
-
-    /* How deep the cut goes. One table per record, not one table listing every
-     * record with its name repeated down the first column: the name only means
-     * something inside its own record, and a collection table over all of them
-     * cannot be read as documentation.
-     *
-     * Split when every member is a container AND at least one of them contains a
-     * container of its own. A row threshold would have been the obvious
-     * alternative and the worse one: it needs a number per section and drifts the
-     * moment a section grows. */
-    private static boolean shouldSplit(List<Nd> members) {
-        boolean anyLeaf = false
-        boolean anyContainer = false
-        boolean holdsContainer = false
-        for (Nd member : members) {
-            if (member.children.isEmpty() || !member.isReadable()) {
-                anyLeaf = true
-                continue
-            }
-            anyContainer = true
-            for (Nd child : member.children) {
-                if (!child.children.isEmpty()) {
-                    holdsContainer = true
-                }
-            }
-        }
-        /* Mixed membership is the clearest case of all: a container sitting among
-         * leaves is a different kind of record than its neighbours, and a table may
-         * hold one kind. */
-        if (anyLeaf && anyContainer) {
-            return true
-        }
-        return anyContainer && holdsContainer
-    }
-
-    /* Emits the tables for one group. The group's own name is printed once, as a
-     * heading, and never again - not on every row, and not as a breadcrumb on
-     * every table heading. Each level names itself exactly once. */
-    private static void emitTables(List<Nd> members, int depth, String ownerKind,
-                                   boolean expandAll, StringBuilder out) {
-        if (members.isEmpty()) {
-            return
-        }
-        if (!shouldSplit(members)) {
-            out.append(subTable(members, ownerKind))
-            return
-        }
-        /* A member that cannot be read, or that has nothing below it, has no table
-         * of its own to fill. Those are pooled rather than dropped - a failed read
-         * must never disappear because of where it happened to sit. They come
-         * first because they are the record's own properties; the groups follow. */
-        List<Nd> pooled = new ArrayList<Nd>()
-        for (Nd member : members) {
-            if (member.children.isEmpty() || !member.isReadable()) {
-                pooled.add(member)
-            }
-        }
-        if (!pooled.isEmpty()) {
-            out.append(subTable(pooled, ownerKind))
-        }
-        for (Nd member : members) {
-            if (member.children.isEmpty() || !member.isReadable()) {
-                continue
-            }
-            /* Wrapped, not merely indented. An indent is a claim that these things
-             * belong together; an element that encloses them is the thing itself,
-             * and it lets a single rule run down the whole record so the reader
-             * sees where it starts and ends without counting pixels. */
-            int level = depth + 1
-            out.append(recordOpen(level, expandAll))
-            out.append(tableHeading(member, level))
-            emitTables(member.children, level, member.kind, expandAll, out)
-            out.append("</details>")
-        }
-    }
-
-    /* Each record encloses its own tables and can be collapsed. Only the record
-     * level starts collapsed. The group above it stays open, or a reader would
-     * need two clicks to see anything, and the group below it stays open, because
-     * opening a record should show what hangs off it. Expand all still reaches
-     * every one of them. */
-    private static String recordOpen(int level, boolean expandAll) {
-        boolean open = expandAll || level != 1
-        StringBuilder out = new StringBuilder()
-        out.append("<details class=\"rec lvl-").append(String.valueOf(level > 2 ? 2 : level))
-        out.append("\"").append(open ? " open" : "").append(">")
-        return out.toString()
-    }
-
-    /* The heading is the summary, so it is also the click target. Written as a
-     * heading element inside it, so the document still has an outline for anyone
-     * navigating by structure. Capped at h6 because HTML has no deeper heading and
-     * a fabricated one would not be one. */
-    private static String tableHeading(Nd node, int depth) {
-        int level = 4 + depth
-        String tag = "h" + String.valueOf(level > 6 ? 6 : level)
-        StringBuilder out = new StringBuilder()
-        out.append("<summary class=\"table-head lvl-")
-        out.append(String.valueOf(depth > 2 ? 2 : depth)).append("\">")
-        out.append("<span class=\"twisty tw-closed\">&#9656;</span>")
-        out.append("<span class=\"twisty tw-open\">&#9662;</span>")
-        out.append("<").append(tag).append(">").append(Pc.html(Pc.orNa(node.label)))
-        out.append(" <span class=\"muted\">").append(Pc.plural(node.countDescendants(), "item")).append("</span>")
-        out.append("</").append(tag).append(">")
-        /* A container is a node like any other: the tree prints its value, state,
-         * id, link and notes beside its label, and a heading that showed only the
-         * label made the table the poorer of two views of the same data. Inline
-         * after the heading element, so the outline stays a list of names. */
-        if (node.value != null) {
-            out.append(" <span class=\"node-value\">")
-            out.append(valueHtml(node.value, SECTION_VALUE_CLAMP)).append("</span>")
-        }
-        out.append(tableState(node))
-        out.append(tableId(node))
-        out.append(tableLink(node))
-        out.append(tableRemarks(node, true))
-        out.append("</summary>")
-        return out.toString()
-    }
-
-    /* The link of a node as the tree prints it: the deep link under its label, or
-     * the reason there is none. Leading space included, empty when neither. */
-    private static String tableLink(Nd node) {
-        StringBuilder out = new StringBuilder()
-        if (node.deepLink != null) {
-            out.append(" <a href=\"").append(Pc.html(node.deepLink))
-            out.append("\" target=\"_blank\" rel=\"noreferrer\">")
-            out.append(Pc.html(node.linkLabel == null ? "open" : node.linkLabel)).append("</a>")
-        } else if (node.linkNote != null) {
-            out.append(" <span class=\"node-nolink\" title=\"").append(Pc.html(node.linkNote))
-            out.append("\">no link</span>")
-        }
-        return out.toString()
-    }
-
-    /* The id of a node as the tree prints it. Leading space included, empty when
-     * the node has none. */
-    private static String tableId(Nd node) {
-        if (node.id == null) {
-            return ""
-        }
-        return " <span class=\"node-id mono\">id " + Pc.html(node.id) + "</span>"
-    }
-
-    /* The state badge, only for a node that was not read. */
-    private static String tableState(Nd node) {
-        if (node.isReadable()) {
-            return ""
-        }
-        StringBuilder out = new StringBuilder()
-        out.append(" <span class=\"state state-").append(Pc.html(node.state)).append("\">")
-        out.append(Pc.html(stateLabel(node.state))).append("</span>")
-        return out.toString()
-    }
-
-    /* Diagnostics and notes, muted beneath the value. Spans, not divs: a heading
-     * lives in a summary, which may only hold phrasing content. withDiagnostics is
-     * false where the diagnostics already stand in for a missing value. */
-    private static String tableRemarks(Nd node, boolean withDiagnostics) {
-        StringBuilder out = new StringBuilder()
-        if (withDiagnostics) {
-            for (String entry : node.diagnostics) {
-                out.append("<span class=\"node-diag table-remark\">").append(Pc.html(entry)).append("</span>")
-            }
-        }
-        for (String entry : node.notes) {
-            out.append("<span class=\"node-note table-remark\">").append(Pc.html(entry)).append("</span>")
-        }
-        return out.toString()
-    }
-
-    /* One table over one set of like records. members are the records; everything
-     * below each of them becomes columns, not a longer string in one cell. */
-    private static String subTable(List<Nd> members, String ownerKind) {
-        List<Nd> rows = new ArrayList<Nd>()
-        List<List<Nd>> chains = new ArrayList<List<Nd>>()
-        for (Nd member : members) {
-            collectRows(member, new ArrayList<Nd>(), chains, rows)
-        }
-        if (rows.isEmpty()) {
-            return ""
-        }
-        int depth = 0
-        for (List<Nd> chain : chains) {
-            if (chain.size() > depth) {
-                depth = chain.size()
-            }
-        }
-        StringBuilder out = new StringBuilder()
-        /* No heading of its own. The caller printed the name of the group this
-         * table belongs to, once, and repeating it here would be the third place
-         * the same word appears. */
-        out.append("<table class=\"flat\"><thead><tr>")
-        for (int level = 0; level < depth; level++) {
-            out.append("<th class=\"col-level\">")
-            out.append(Pc.html(levelHeader(chains, level, ownerKind))).append("</th>")
-        }
-        /* A column that is empty on every row says nothing and reads like a
-         * measurement, so State and the link column appear only when some row in
-         * this table has something to put there. */
-        boolean anyState = false
-        boolean anyLink = false
-        for (Nd row : rows) {
-            anyState = anyState || !row.isReadable()
-            anyLink = anyLink || row.deepLink != null || row.linkNote != null
-        }
-        out.append("<th class=\"col-value\">Value</th>")
-        if (anyState) {
-            out.append("<th class=\"col-state\">State</th>")
-        }
-        if (anyLink) {
-            out.append("<th class=\"col-link\">In Confluence</th>")
-        }
-        out.append("</tr></thead><tbody>")
-        for (int i = 0; i < rows.size(); i++) {
-            Nd row = rows.get(i)
-            List<Nd> chain = chains.get(i)
-            out.append("<tr>")
-            for (int level = 0; level < depth; level++) {
-                out.append("<td class=\"col-level\">")
-                if (chain.size() > level) {
-                    /* Written out on every row on purpose. A repeated ancestor down
-                     * a column is what a sort, a filter and a pivot consume; the
-                     * same repetition inside one text cell was the defect. An empty
-                     * cell here means the level does not apply to this record, not
-                     * that something was not read - the State column says that. */
-                    out.append(Pc.html(Pc.orNa(chain.get(level).label)))
-                }
-                out.append("</td>")
-            }
-            /* A failed read records its reason as a diagnostic rather than a value,
-             * and the tree prints it at the node. A table row that said only "could
-             * not be read" would be poorer than the tree at the one point where it
-             * matters most, so the reason takes the value cell when there is no
-             * value. What is never allowed is a blank cell: blank cannot be told
-             * apart from a value nobody managed to read, which is the distinction
-             * this whole report rests on. */
-            String cell = valueHtml(row.value)
-            boolean diagnosed = cell.isEmpty() && !row.diagnostics.isEmpty()
-            if (diagnosed) {
-                cell = valueHtml(String.join("; ", row.diagnostics))
-            }
-            out.append("<td class=\"col-value\">")
-            out.append(cell.isEmpty() ? Pc.html(Pc.NA) : cell).append(tableId(row))
-            /* A value does not make the reason of a failed read any less true, and a
-             * note belongs at its node, not only in the card at the top. */
-            out.append(tableRemarks(row, !diagnosed)).append("</td>")
-            if (anyState) {
-                out.append("<td class=\"col-state\">").append(tableState(row).trim()).append("</td>")
-            }
-            if (anyLink) {
-                out.append("<td class=\"col-link\">").append(tableLink(row).trim()).append("</td>")
-            }
-            out.append("</tr>")
-        }
-        out.append("</tbody></table>")
-        return out.toString()
-    }
-
-    /* The header of one level. Level zero is the record itself, so the table's own
-     * name is the honest header for it. Below that the kind decides, and a level
-     * whose nodes do not agree on a kind is a mixed level: "Aspect" is what such a
-     * level is, and inventing a more specific word for it would be a guess. */
-    private static String levelHeader(List<List<Nd>> chains, int level, String ownerKind) {
-        String kind = null
-        String parent = null
-        boolean mixed = false
-        boolean parentMixed = false
-        for (List<Nd> chain : chains) {
-            if (chain.size() <= level) {
-                continue
-            }
-            String here = chain.get(level).kind
-            if (kind == null) {
-                kind = here
-            } else if (!kind.equals(here)) {
-                mixed = true
-            }
-            /* The first level has no ancestor inside the chain, but it does have
-             * one: the container this table belongs to. Without it the header of a
-             * split-off group came out as the whole chain again, because there was
-             * nothing left to strip against. */
-            if (level == 0) {
-                if (parent == null) {
-                    parent = ownerKind
-                }
-            } else {
-                String above = chain.get(level - 1).kind
-                if (parent == null) {
-                    parent = above
-                } else if (!parent.equals(above)) {
-                    parentMixed = true
-                }
-            }
-        }
-        if (kind == null || mixed) {
-            return "Aspect"
-        }
-        return Pc.humanKind(kind, parentMixed ? null : parent)
-    }
-
-    /* One row per configuration value. A container contributes no row of its own:
-     * its label becomes a column on the rows beneath it, and a summary value such
-     * as "12 grants" is an aggregate that a table computes rather than stores.
-     *
-     * The exception is not negotiable. A node that could not be read stays a row
-     * even when it has children, because a failure that vanishes because it
-     * happened to sit on a branch is precisely the absence-that-was-never-measured
-     * this report exists to prevent. */
-    private static void collectRows(Nd node, List<Nd> trail, List<List<Nd>> chains, List<Nd> rows) {
-        List<Nd> here = new ArrayList<Nd>(trail)
-        here.add(node)
-        boolean leaf = node.children.isEmpty()
-        if (leaf || !node.isReadable()) {
-            rows.add(node)
-            chains.add(here)
-        }
-        if (leaf) {
-            return
-        }
-        for (Nd child : node.children) {
-            collectRows(child, here, chains, rows)
-        }
-    }
-
-    private static String treeNode(Nd node, boolean expandAll, int level) {
-        StringBuilder out = new StringBuilder()
-        boolean hasChildren = !node.children.isEmpty()
-        /* Collapsed is the default. A deep scan of a real space is hundreds of
-         * nodes, and a page that opens with all of them expanded is a wall, not a
-         * report. Every twisty is one click, and Expand all is one click for the
-         * whole page. */
-        boolean collapse = hasChildren && !expandAll
-        out.append("<li class=\"node node-").append(Pc.html(node.kind)).append("\">")
-        out.append("<div class=\"node-line\">")
-        if (hasChildren) {
-            out.append("<button class=\"twisty\" type=\"button\" aria-expanded=\"")
-            out.append(collapse ? "false" : "true").append("\">")
-            out.append(collapse ? "&#9656;" : "&#9662;").append("</button>")
-        } else {
-            out.append("<span class=\"twisty-spacer\"></span>")
-        }
-        out.append("<span class=\"node-label\">").append(Pc.html(Pc.orNa(node.label))).append("</span>")
-        if (hasChildren) {
-            /* A collapsed node that does not say how much it hides invites the
-             * reader to assume it hides nothing. */
-            out.append("<span class=\"node-count muted\">")
-            out.append(String.valueOf(node.countDescendants())).append("</span>")
-        }
-        if (node.value != null) {
-            out.append("<span class=\"node-value\">").append(valueHtml(node.value)).append("</span>")
-        }
-        if (node.id != null) {
-            out.append("<span class=\"node-id mono\">id ").append(Pc.html(node.id)).append("</span>")
-        }
-        if (node.deepLink != null) {
-            out.append("<a class=\"node-link\" href=\"").append(Pc.html(node.deepLink))
-            out.append("\" target=\"_blank\" rel=\"noreferrer\">")
-            out.append(Pc.html(node.linkLabel == null ? "open" : node.linkLabel)).append("</a>")
-        } else if (node.linkNote != null) {
-            out.append("<span class=\"node-nolink\" title=\"").append(Pc.html(node.linkNote))
-            out.append("\">no link</span>")
-        }
-        if (!node.isReadable()) {
-            out.append("<span class=\"state state-").append(Pc.html(node.state)).append("\">")
-            out.append(Pc.html(stateLabel(node.state))).append("</span>")
-        }
-        out.append("</div>")
-        for (String entry : node.diagnostics) {
-            out.append("<div class=\"node-diag\">").append(Pc.html(entry)).append("</div>")
-        }
-        for (String entry : node.notes) {
-            out.append("<div class=\"node-note\">").append(Pc.html(entry)).append("</div>")
-        }
-        if (hasChildren) {
-            out.append("<ul class=\"tree").append(collapse ? " hidden" : "").append("\">")
-            for (Nd child : node.children) {
-                out.append(treeNode(child, expandAll, level + 1))
-            }
-            out.append("</ul>")
-        }
-        out.append("</li>")
-        return out.toString()
-    }
-
-    /* A configuration value is whatever an administrator or another app put
-     * there. A serialised app setting is routinely several thousand characters
-     * with no space in them; rendered raw that has no break opportunity and runs
-     * straight out of the card, taking the layout with it.
-     *
-     * Long values are therefore clamped into a details element. Nothing is
-     * dropped - the full text is one click away and is in the JSON and the CSV
-     * either way - but the page stays readable. Truncating without saying so
-     * would be the other, worse answer. */
-    static final int VALUE_CLAMP = 200
-
-    /* A section heading is a heading. Two hundred characters of value push the
-     * table another line down the page before the reader has seen a single row. */
-    static final int SECTION_VALUE_CLAMP = 120
-
-    static String valueHtml(Object value) {
-        return valueHtml(value, VALUE_CLAMP)
-    }
-
-    static String valueHtml(Object value, int clamp) {
-        String text = Pc.text(value)
-        if (text == null) {
-            return ""
-        }
-        if (text.length() <= clamp) {
-            return Pc.html(text)
-        }
-        StringBuilder out = new StringBuilder()
-        out.append("<details class=\"long\"><summary>")
-        out.append("<span class=\"clamped\">").append(Pc.html(text.substring(0, clamp)))
-        out.append("&#8230;</span>")
-        out.append("<span class=\"more\">show all (").append(String.valueOf(text.length()))
-        out.append(" characters)</span></summary>")
-        out.append("<div class=\"long-body\">").append(Pc.html(text)).append("</div>")
-        out.append("</details>")
-        return out.toString()
-    }
-
-    static String stateLabel(String state) {
-        if (Pc.UNREADABLE.equals(state)) {
-            return "could not be read"
-        }
-        if (Pc.ABSENT.equals(state)) {
-            return "not configured"
-        }
-        if (Pc.TRUNCATED.equals(state)) {
-            return "shortened"
-        }
-        if (Pc.REDACTED.equals(state)) {
-            return "withheld"
-        }
-        return "read"
-    }
-
-    private static String footer(Report report) {
-        return "<div class=\"footer muted\">Space configuration report v" + Pc.html(report.version) +
-            ". Read-only: producing this report changes nothing and contacts nothing outside this instance.</div>\n"
-    }
+    /* ---- HTML ----------------------------------------------------------- */
 
     /* ---- The landing page: an estate sweep, not a picker --------------------
      *
@@ -2227,18 +825,6 @@ class Render {
         }
         out.append(footer(shell))
         out.append("</div>\n").append(estateScript()).append("</body>\n</html>\n")
-        return out.toString()
-    }
-
-    /* The export log mark of one row. Rendered empty and hidden when the space is not
-     * in the log, so the bulk export can fill it in after it wrote the page. */
-    static String logMark(String label, String detail) {
-        StringBuilder out = new StringBuilder()
-        out.append("<span class=\"log-mark").append(label == null ? " hidden" : "").append("\"")
-        if (detail != null) {
-            out.append(" title=\"").append(Pc.html(detail)).append("\"")
-        }
-        out.append(">").append(label == null ? "" : Pc.html(label)).append("</span>")
         return out.toString()
     }
 
@@ -3998,21 +2584,140 @@ class Cx {
      * marker, and deliberate: a bump would strand every page written so far. */
     static final String LAYOUT_MARKER = MARKER + "/headings"
 
-    /* COL_PATH is no longer written into a data table. It stays because it is
-     * still READ - a page from the OLDEST build is keyed on it - and because the
-     * orphan table below still writes it: that table has no tree to spread over
-     * columns, it carries identities. */
-    static final String COL_PATH = "Path"
-    /* Written nowhere any more: it stood beside Path in the oldest layout and its
-     * job - naming the record - is what the deepest level column does now. It
-     * stays because the offline suite builds an old-layout page out of these
-     * constants, and a fixture spelling its columns by hand is a fixture that
-     * stops matching the thing it stands for. */
-    static final String COL_ITEM = "Item"
-    static final String COL_VALUE = "Value"
-    static final String COL_STATE = "State"
+    // @include-members shared/configscan/Cx.members.groovy
+
+    /* ---- what the shared page renderer leaves to this product ----------- */
+
+    private static String pageIntro(boolean valuesRequested) {
+        StringBuilder out = new StringBuilder()
+        /* What the page carries of the property store is said on the page, not
+         * only in the run that produced it. A reader who finds no values has to be
+         * able to tell "switched off" from "this space has none". */
+        out.append("<p>")
+        out.append(valuesRequested
+            ? "This run was given values=true, so this page carries space property VALUES. A key whose " +
+              "name matches secret, token, password, apikey or credential is withheld even so. Everyone " +
+              "who can read this space can read this page."
+            : "This run was not given values=true, so no space property value is on this page. The keys " +
+              "and their stores are listed, the values are not read.")
+        out.append("</p>")
+
+        /* The shape of the table is stated on the page, because a reader who
+         * finds a level cell empty has to be able to tell that apart from a read
+         * that failed - and because the first thing anyone does with this page is
+         * paste it into a spreadsheet. */
+        out.append("<p>Each section has a heading of its own and its own table. ")
+        out.append("The name on the heading is not repeated in the table below it. ")
+        out.append("Every level under it is a column of its own, and a container is not a row: ")
+        out.append("its name is the column on the rows below it, so the table sorts, filters ")
+        out.append("and pivots. An empty level cell means that level does not apply to the row, ")
+        out.append("not that something could not be read - ")
+        out.append("the <strong>").append(esc(COL_STATE)).append("</strong> column says that.</p>")
+        return out.toString()
+    }
+
+    private static List<Map<String, Object>> flattenSection(Map<String, Object> section) {
+        List<Map<String, Object>> sectionRows = new ArrayList<Map<String, Object>>()
+        flatten(section, new ArrayList<Map<String, Object>>(), "", sectionRows)
+        return sectionRows
+    }
+
+    /* The heading comes from the section NODE and no longer from the first row
+     * of the section: a container contributes no row of its own now.
+     *
+     * It is also the ONLY place that name appears. The member is no longer a
+     * column, so the reader takes the leading segment of every identity in the
+     * table below off this string - which is why it is built by memberHeading and
+     * taken apart by memberLabelOf rather than by two pieces of string handling
+     * that can drift apart.
+     *
+     * The count is the ROWS this table carries. The table view counts the member
+     * and everything under it instead, so the same section can read one higher
+     * there; the cut notice under this heading counts rows, and two numbers that
+     * disagree on one heading are worse than one number that is only nearly the
+     * other view's.
+     *
+     * NO fallback label here, deliberately. The heading IS the leading segment
+     * of every identity in the table under it, and `flatten` builds that same
+     * segment with an empty-string fallback. A different fallback on the two
+     * sides means a member with no label is written under one key and read back
+     * under another, and every remark in it detaches on the next run. An empty
+     * label instead yields a heading `memberLabelOf` refuses, so the read fails
+     * closed with 409 rather than mis-keying. */
+    private static String sectionHeading(Map<String, Object> member) {
+        return str(member, "label", "")
+    }
+
+    private static String headingText(String heading, String countText) {
+        return memberHeading(heading, countText)
+    }
+
+    /* The link belongs on the heading, the way the table view puts it there: it
+     * is a property of the member, not of any one row. */
+    private static String sectionLead(Map<String, Object> member) {
+        String memberLink = str(member, "deepLink", null)
+        if (memberLink == null) {
+            return ""
+        }
+        return "<p><a href=\"" + esc(memberLink) + "\">open in Confluence</a></p>"
+    }
+
+    /* A section that reads the database directly says so on the page, not only
+     * in the HTML report. Whoever opens this page months later has to see that
+     * the section is coupled to a schema which is not a public API, because that
+     * is what explains an UNREADABLE section after an upgrade. */
+    private static String sectionNotes(Map<String, Object> member) {
+        StringBuilder out = new StringBuilder()
+        for (String note : textsOf(member, "notes")) {
+            out.append("<p><em>").append(esc(note)).append("</em></p>")
+        }
+        return out.toString()
+    }
+
+    private static String rowTableFor(List<Map<String, Object>> rows, RemarkRead read, Set<String> used,
+                                      ExportOutcome outcome, boolean valuesRequested) {
+        return rowTable(rows, read, used, outcome, valuesRequested)
+    }
+
+    private static String orphanExplanation() {
+        return "but no row above carries the configuration item they belong to. Either that " +
+            "item is no longer in the space, or it was a container: a container's name is " +
+            "a column now rather than a row of its own, and a section's name is a heading, " +
+            "so a remark written on one before this page changed shape has no row left to " +
+            "sit on. "
+    }
+
+    /* One line, both facts. LAYOUT_MARKER contains MARKER, so a build that looks
+     * only for the marker still adopts this page. */
+    private static String pageMarker() {
+        return LAYOUT_MARKER
+    }
+
+    /* The ordinal travels on the LAST level label as well. The reader joins the
+     * level cells back into the key, so an ordinal that lived only in the path
+     * would produce a page whose rows no longer carry the key their remarks were
+     * written under - the same self-inflicted orphaning, one layer down.
+     *
+     * One row cannot carry it: the one whose only level is the member itself, which
+     * a member that could not be read or that holds nothing produces. That label is
+     * on the heading, and the heading is shared by every row of the table, so an
+     * ordinal put there would move the key of all of them. Reaching that case needs
+     * two members with the same label; the sections of this report are a fixed set
+     * of distinct names, so it is unreachable today. The consequence if it ever WERE
+     * reached is worse than an orphan: both tables would derive the same identity,
+     * and a remark on each makes the read find one key twice, which is refused as
+     * ambiguous. Every later run then answers 409 and writes nothing - the export
+     * bricking itself, which is the exact failure makePathsUnique exists to
+     * prevent, reintroduced one layer up. */
+    private static void suffixLevels(Map<String, Object> row, String suffix) {
+        List<String> levels = textsOf(row, "levels")
+        if (!levels.isEmpty()) {
+            levels.set(levels.size() - 1, levels.get(levels.size() - 1) + suffix)
+            row.put("levels", levels)
+        }
+    }
+
     static final String COL_LINK = "In Confluence"
-    static final String COL_REMARK = "Remark"
 
     /* The header a level whose kind says nothing usable gets, and the header a
      * level gets when its nodes do not agree on a kind. Same word the table view
@@ -4035,16 +2740,6 @@ class Cx {
 
     static final String DEFAULT_TITLE_PREFIX = "Confluence space configuration - "
 
-    static final int MAX_PAYLOAD_CHARS = 4000000
-    static final int MAX_TITLE_CHARS = 255
-
-    /* A deep scan of a large space runs into five figures of rows: a permission
-     * grid carries one row per grant plus one per provenance detail, and a space
-     * can hold many grants. Past this cap the page stops being readable and starts
-     * failing to save, so the table is cut - and the cut is stated on the page,
-     * because a shortened table that looks complete is worse than no table. */
-    static final int MAX_ROWS = 5000
-
     /* How many leading levels of a row the member heading accounts for, and are
      * therefore not columns. It is one because the table view drops exactly one at
      * this point: sectionTable hands subTable the member's CHILDREN, and the
@@ -4057,16 +2752,6 @@ class Cx {
      * Raising this constant would silently shorten every identity by a segment
      * without either of them noticing. Change all three or none. */
     static final int LEAD_LEVELS = 1
-
-    /* Search stages. The space search shows at most this many matches and ignores
-     * a shorter term, so a single keystroke never renders the whole instance. */
-    static final int SEARCH_LIMIT = 25
-    static final int MIN_SEARCH_CHARS = 2
-
-    /* Idle pause before a typed parent title is searched for. The field has no
-     * button, so the search is what typing does - but not once per keystroke:
-     * that is a call per character and a list rebuilt faster than it can be read. */
-    static final int SEARCH_IDLE_MS = 300
 
     /* Upper bound on the words a title search is built from. Every token becomes
      * one clause of an AND query, and an unbounded clause count is an unbounded
@@ -4109,69 +2794,7 @@ class Cx {
         return tokens
     }
 
-    /* A request carries either the id of a picked parent or the title of one to
-     * be created, never both. The refusal text is a constant so the offline
-     * suite can assert on the contract rather than on a copy of the sentence. */
-    static final String PARENT_BOTH = "The request carries a parent page id and a parent page title at the same time. " +
-        "Exactly one of them is expected: the id of a page that was picked, or the title of a page to create. " +
-        "Nothing is written."
-
-    static String parentProblem(String parentId, String parentTitle, String reportTitle) {
-        String id = parentId == null ? "" : parentId.trim()
-        String parent = parentTitle == null ? "" : parentTitle.trim()
-        String report = reportTitle == null ? "" : reportTitle.trim()
-        if (!id.isEmpty() && !parent.isEmpty()) {
-            return PARENT_BOTH
-        }
-        if (parent.length() > MAX_TITLE_CHARS) {
-            return "The parent page title exceeds " + String.valueOf(MAX_TITLE_CHARS) + " characters."
-        }
-        /* A page cannot be its own parent, and Confluence titles are unique per
-         * space, so the two titles being equal has no outcome that works. Caught
-         * here rather than halfway through: otherwise the container page is
-         * created first and the report write then fails on the duplicate title,
-         * leaving a page behind that nothing was ever filed under. */
-        if (!parent.isEmpty() && parent.equalsIgnoreCase(report)) {
-            return "The parent page and the report page carry the same title \"" + parent +
-                "\". A page cannot be its own parent. Nothing is written."
-        }
-        return ""
-    }
-
     /* ---- Parent position ---------------------------------------------------- */
-
-    /* A parent named in THIS run - picked from the search or created from a typed
-     * title - is an instruction and is carried out even when the report page
-     * already exists. A run that names no parent does not touch the position, so
-     * a page an administrator moved by hand stays moved. */
-    static final String MOVE_REQUESTED = "move"
-    static final String MOVE_NOT_REQUESTED = "not-requested"
-    static final String MOVE_ALREADY_THERE = "already-there"
-
-    /* Pure decision, no instance needed, so the offline suite checks the rule and
-     * not a run that happened to behave. An unknown current position resolves to
-     * "move": carrying out the instruction is the safe direction, and only a
-     * positive match skips. The skip exists so an unchanged repeat run does not
-     * rewrite the page into the position it already holds. */
-    static String moveDecision(String requestedParentId, String currentParentId) {
-        String requested = requestedParentId == null ? "" : requestedParentId.trim()
-        if (requested.isEmpty()) {
-            return MOVE_NOT_REQUESTED
-        }
-        String current = currentParentId == null ? "" : currentParentId.trim()
-        if (!current.isEmpty() && current.equals(requested)) {
-            return MOVE_ALREADY_THERE
-        }
-        return MOVE_REQUESTED
-    }
-
-    /* Three states and no fourth. They are strings rather than a JSON boolean with
-     * a special case, because a browser that writes if (!body.parentApplied) reads
-     * a mixed boolean-or-string field as a success - which is exactly the silent
-     * mismatch this measurement exists to prevent. */
-    static final String PARENT_APPLIED_TRUE = "true"
-    static final String PARENT_APPLIED_FALSE = "false"
-    static final String PARENT_APPLIED_UNKNOWN = "unknown"
 
     /* The direct parent out of an ancestor chain, kept apart from the case where
      * no chain arrived at all. Ancestors run from the root of the space downwards,
@@ -4202,55 +2825,6 @@ class Cx {
         return out
     }
 
-    /* The verdict on the position, and it is a measurement or it is nothing.
-     *
-     * "true"    - the read-back answered and named the requested parent.
-     * "false"   - the read-back answered and named something else, or nothing.
-     * "unknown" - the read-back itself did not answer.
-     *
-     * A failed or empty read is never reported as a successful move, and never as
-     * a failed one either: neither was measured, so neither is claimed. applied
-     * stays null when this run named no parent, because then there is no question
-     * to answer and the position was deliberately left alone.
-     *
-     * A move that returned without throwing is a report about itself and is
-     * deliberately not an input here. moveError only sharpens the wording of a
-     * verdict that was measured either way. */
-    static Map<String, Object> parentOutcome(String requestedParentId, boolean readBackOk,
-                                             String actualParentId, String moveError) {
-        Map<String, Object> out = new LinkedHashMap<String, Object>()
-        out.put("applied", null)
-        out.put("reason", null)
-
-        String requested = requestedParentId == null ? "" : requestedParentId.trim()
-        if (requested.isEmpty()) {
-            return out
-        }
-
-        String failure = moveError == null ? "" : moveError.trim()
-
-        if (!readBackOk) {
-            out.put("applied", PARENT_APPLIED_UNKNOWN)
-            out.put("reason", "The report page was written, but its position could not be read back" +
-                (failure.isEmpty() ? "" : " and the move reported \"" + failure + "\"") +
-                ", so whether it sits under the parent page was not measured. Open the parent page and " +
-                "check before relying on this run.")
-            return out
-        }
-
-        String actual = actualParentId == null ? "" : actualParentId.trim()
-        if (actual.equals(requested)) {
-            out.put("applied", PARENT_APPLIED_TRUE)
-            return out
-        }
-
-        out.put("applied", PARENT_APPLIED_FALSE)
-        out.put("reason", "The report page was written, but it does not sit under the parent page that was " +
-            "requested: it sits " + (actual.isEmpty() ? "at the top level of the space" : "under page " + actual) +
-            "." + (failure.isEmpty() ? "" : " The move reported \"" + failure + "\"."))
-        return out
-    }
-
     /* Initial body of a parent created by this export. The detail remains on
      * its child page; the overview updater owns its separate managed table. */
     static final String PARENT_BODY = "<p>Container page for the Confluence space configuration export. " +
@@ -4258,98 +2832,6 @@ class Cx {
         "The report itself is the child page below; this page maintains the configuration overview table.</p>"
 
     /* ---- Remark read -------------------------------------------------------- */
-
-    /* Confluence hands empty cells back self-closed after an editor round trip,
-     * so both forms are matched. The self-closing alternative has to come first,
-     * otherwise <td/> is consumed by the open-tag branch and swallows the row. */
-    static final java.util.regex.Pattern TBODY = java.util.regex.Pattern.compile("(?s)<tbody[^>]*>(.*?)</tbody>")
-    static final java.util.regex.Pattern ROW = java.util.regex.Pattern.compile("(?s)<tr[^>]*>(.*?)</tr>")
-    static final java.util.regex.Pattern CELL = java.util.regex.Pattern.compile("(?s)<t[hd][^>]*/>|<t[hd][^>]*>(.*?)</t[hd]>")
-    static final java.util.regex.Pattern TAG = java.util.regex.Pattern.compile("<[^>]+>")
-
-    static String plainText(String cellHtml) {
-        if (cellHtml == null) {
-            return ""
-        }
-        String value = TAG.matcher(cellHtml).replaceAll(" ")
-        value = value.replace("&nbsp;", " ").replace("&#160;", " ").replace("\u00A0", " ")
-        value = value.replace("&lt;", "<").replace("&gt;", ">")
-        value = value.replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'")
-        value = value.replace("&amp;", "&")
-        return value.replaceAll("\\s+", " ").trim()
-    }
-
-    /* Whitespace, a non-breaking space and the wrappers an editor leaves behind
-     * carry no remark. Anything else that is still a tag does: a status lozenge,
-     * an image, an emoticon, a link. */
-    static final java.util.regex.Pattern LAYOUT_TAG =
-        java.util.regex.Pattern.compile("(?i)</?(?:p|br|div|span)(?:\\s[^>]*)?/?>")
-
-    /* A cell is empty only when it holds neither text nor element content.
-     * Deciding that on the plain text alone dropped every cell whose markup
-     * carries no text node, and the row was not even counted as read. */
-    static boolean isEmptyCell(String cellHtml) {
-        if (cellHtml == null) {
-            return true
-        }
-        if (!plainText(cellHtml).isEmpty()) {
-            return false
-        }
-        String rest = LAYOUT_TAG.matcher(cellHtml).replaceAll("")
-        rest = rest.replace("&nbsp;", "").replace("&#160;", "").replace("\u00A0", "")
-        return rest.trim().isEmpty()
-    }
-
-    /* The placeholder written into a row that carries no remark: a grey status
-     * lozenge the administrator edits instead of building one. The Confluence
-     * status macro takes a colour and a title and carries no body. */
-    static final String REMARK_SEED =
-        "<ac:structured-macro ac:name=\"status\" ac:schema-version=\"1\">" +
-        "<ac:parameter ac:name=\"colour\">Grey</ac:parameter>" +
-        "<ac:parameter ac:name=\"title\">TBD</ac:parameter>" +
-        "</ac:structured-macro>"
-
-    static final java.util.regex.Pattern MACRO_ID =
-        java.util.regex.Pattern.compile("\\s+ac:macro-id=\"[^\"]*\"")
-
-    /* The seed is this export's own markup, never an administrator's note, so it
-     * reads back as no remark. An editor round trip stamps a macro-id onto every
-     * macro and may wrap the cell in a paragraph, so the comparison is made on the
-     * normalised form. Change the colour or the title and it is a remark again,
-     * carried over verbatim like any other. */
-    static boolean isRemarkSeed(String cellHtml) {
-        if (cellHtml == null) {
-            return false
-        }
-        String value = cellHtml.trim()
-        if (value.startsWith("<p>") && value.endsWith("</p>")) {
-            value = value.substring(3, value.length() - 4).trim()
-        }
-        value = MACRO_ID.matcher(value).replaceAll("")
-        return value.replaceAll(">\\s+<", "><").trim() == REMARK_SEED
-    }
-
-    static List<String> cellsOf(String rowHtml) {
-        List<String> cells = new ArrayList<String>()
-        if (rowHtml == null) {
-            return cells
-        }
-        java.util.regex.Matcher matcher = CELL.matcher(rowHtml)
-        while (matcher.find()) {
-            String inner = matcher.group(1)
-            cells.add(inner == null ? "" : inner)
-        }
-        return cells
-    }
-
-    static int headerIndex(List<String> header, String name) {
-        for (int i = 0; i < header.size(); i++) {
-            if (plainText(header.get(i)).equalsIgnoreCase(name)) {
-                return i
-            }
-        }
-        return -1
-    }
 
     /* ---- The identity a remark is keyed on ---------------------------------- */
 
@@ -4503,17 +2985,6 @@ class Cx {
         return found
     }
 
-    /* Exception class plus message. Both the remark read and the write path
-     * report a failure in exactly this wording. */
-    static String errorDetail(Throwable error) {
-        String detail = error.getClass().getSimpleName()
-        String message = error.getMessage()
-        if (message != null && !message.trim().isEmpty()) {
-            detail = detail + ": " + message.trim()
-        }
-        return detail
-    }
-
     /* The one write failure that is not a fault of this export or of the page it
      * writes. Confluence refuses to save a page that Synchrony holds a revision for
      * which the database does not have - the same principle as this export's own
@@ -4560,35 +3031,6 @@ class Cx {
         return refusal
     }
 
-    /* The read is a set of regular expressions over the page markup, and a regular
-     * expression cannot see nesting. A table placed inside a Remark cell therefore
-     * ends the enclosing table early: every remark below it is dropped, seeded again
-     * on the next write, and an administrator's text is gone without anything having
-     * reported a failure. That is the one outcome this export must never produce, so
-     * nesting is detected before the read starts and refused. */
-    static boolean hasNestedTableBody(String storage) {
-        int depth = 0
-        int at = 0
-        while (at < storage.length()) {
-            int open = storage.indexOf("<tbody", at)
-            int close = storage.indexOf("</tbody", at)
-            if (open < 0 && close < 0) {
-                return false
-            }
-            if (open >= 0 && (close < 0 || open < close)) {
-                depth++
-                if (depth > 1) {
-                    return true
-                }
-                at = open + 6
-            } else {
-                depth--
-                at = close + 7
-            }
-        }
-        return false
-    }
-
     /* Reads every remark table on the page, not just the first one: the
      * orphaned-remark table is a second table and its notes have to survive as
      * well. Anything unexpected is FAILED, never an empty success. */
@@ -4596,16 +3038,9 @@ class Cx {
         RemarkRead read = new RemarkRead()
 
         try {
-            if (storage == null || storage.trim().isEmpty()) {
-                return read.fail("The existing page has an empty body. It was not produced by this export, so it is not overwritten.")
-            }
-            if (!storage.contains(MARKER)) {
-                return read.fail("The existing page does not carry the export marker \"" + MARKER + "\". It was not produced by this export, so it is not overwritten.")
-            }
-            if (hasNestedTableBody(storage)) {
-                return read.fail("A table is nested inside another table on the existing page. This read " +
-                    "works on the page markup and cannot tell which row such a remark belongs to, so " +
-                    "nothing is written. Take the nested table out of the Remark cell and export again.")
+            String refusal = unreadablePage(storage)
+            if (refusal != null) {
+                return read.fail(refusal)
             }
 
             /* THREE LAYOUTS, and two questions tell them apart. The Path column
@@ -4640,11 +3075,7 @@ class Cx {
                 int headingFloor = previousBodyEnd
                 previousBodyEnd = bodyMatcher.end()
 
-                List<String> rows = new ArrayList<String>()
-                java.util.regex.Matcher rowMatcher = ROW.matcher(bodyMatcher.group(1))
-                while (rowMatcher.find()) {
-                    rows.add(rowMatcher.group(1))
-                }
+                List<String> rows = tableRows(bodyMatcher.group(1))
                 if (rows.isEmpty()) {
                     continue
                 }
@@ -4701,9 +3132,9 @@ class Cx {
                     if (cells.isEmpty()) {
                         continue
                     }
-                    if (cells.size() < required) {
-                        return read.fail("Row " + String.valueOf(i) + " of a remark table carries " + String.valueOf(cells.size()) +
-                            " cell(s) where " + String.valueOf(required) + " are needed. The table structure was changed; nothing is written.")
+                    String tooShort = shortRow(i, cells, required)
+                    if (tooShort != null) {
+                        return read.fail(tooShort)
                     }
 
                     /* The structural half of the layout question, off the cells this
@@ -4782,70 +3213,6 @@ class Cx {
 
     /* ---- Payload accessors (the POST body is JSON, so nothing is assumed) --- */
 
-    static String str(Map<String, Object> source, String key, String fallback) {
-        Object raw = source == null ? null : source.get(key)
-        if (raw == null) {
-            return fallback
-        }
-        String value = raw.toString().trim()
-        return value.isEmpty() ? fallback : value
-    }
-
-    static boolean flag(Map<String, Object> source, String key) {
-        Object raw = source == null ? null : source.get(key)
-        if (raw instanceof Boolean) {
-            return ((Boolean) raw).booleanValue()
-        }
-        return raw != null && raw.toString().trim().equalsIgnoreCase("true")
-    }
-
-    static Map<String, Object> sub(Map<String, Object> source, String key) {
-        Object raw = source == null ? null : source.get(key)
-        return raw instanceof Map ? copyMap((Map<?, ?>) raw) : new LinkedHashMap<String, Object>()
-    }
-
-    static Map<String, Object> copyMap(Map<?, ?> source) {
-        Map<String, Object> result = new LinkedHashMap<String, Object>()
-        if (source == null) {
-            return result
-        }
-        for (Map.Entry<?, ?> entry : source.entrySet()) {
-            Object rawKey = entry.getKey()
-            if (rawKey != null) {
-                result.put(rawKey.toString(), entry.getValue())
-            }
-        }
-        return result
-    }
-
-    static List<Map<String, Object>> rowsOf(Map<String, Object> source, String key) {
-        List<Map<String, Object>> result = new ArrayList<Map<String, Object>>()
-        Object raw = source == null ? null : source.get(key)
-        if (!(raw instanceof List)) {
-            return result
-        }
-        for (Object element : (List<?>) raw) {
-            if (element instanceof Map) {
-                result.add(copyMap((Map<?, ?>) element))
-            }
-        }
-        return result
-    }
-
-    static List<String> textsOf(Map<String, Object> source, String key) {
-        List<String> result = new ArrayList<String>()
-        Object raw = source == null ? null : source.get(key)
-        if (!(raw instanceof List)) {
-            return result
-        }
-        for (Object element : (List<?>) raw) {
-            if (element != null) {
-                result.add(element.toString())
-            }
-        }
-        return result
-    }
-
     /* ---- The property value gate -------------------------------------------- */
 
     /* The sharpest edge in this tool. A space property value is an app's own
@@ -4890,254 +3257,6 @@ class Cx {
     }
 
     /* ---- Rendering ---------------------------------------------------------- */
-
-    /* The payload is the report the GET branch serialised for this run, so the page
-     * shows exactly the tree the administrator saw. It travels through the browser,
-     * which means an administrator could tamper with it - the same administrator
-     * who may edit any page they can reach anyway. Everything is escaped on the way
-     * into storage format, and the remark carry-over is unaffected by it: remarks
-     * come from the existing page and are read there. */
-    static ExportOutcome render(Map<String, Object> request, RemarkRead read) {
-        ExportOutcome outcome = new ExportOutcome()
-        outcome.remarksRead = read == null ? 0 : read.remarks.size()
-
-        Map<String, Object> space = sub(request, "space")
-        Map<String, Object> instance = sub(request, "instance")
-        Map<String, Object> totals = sub(request, "totals")
-        Map<String, Object> options = sub(request, "options")
-        boolean valuesRequested = flag(options, "values")
-
-        StringBuilder out = new StringBuilder()
-
-        out.append("<p>Complete configuration of space <strong>")
-        out.append(esc(str(space, "name", "unknown"))).append("</strong> (")
-        out.append(esc(str(space, "key", "?"))).append(") on ")
-        out.append(esc(str(instance, "title", "this instance")))
-        out.append(", Confluence ").append(esc(str(instance, "confluenceVersion", "unknown version")))
-        out.append(". Generated ").append(esc(str(request, "generatedAt", "unknown")))
-        out.append(" by the space configuration report v")
-        out.append(esc(str(request, "reportVersion", "?"))).append(".</p>")
-
-        out.append("<p>")
-        out.append(esc(str(totals, "nodes", "0"))).append(" configuration items, ")
-        out.append(esc(str(totals, "unreadable", "0"))).append(" of them unreadable, ")
-        out.append(esc(str(totals, "unlinked", "0"))).append(" without a deep link. ")
-        out.append("An unreadable item is not an empty one: it is an item whose configuration ")
-        out.append("could not be read, and it is marked as such in the State column.</p>")
-
-        /* What the page carries of the property store is said on the page, not
-         * only in the run that produced it. A reader who finds no values has to be
-         * able to tell "switched off" from "this space has none". */
-        out.append("<p>")
-        out.append(valuesRequested
-            ? "This run was given values=true, so this page carries space property VALUES. A key whose " +
-              "name matches secret, token, password, apikey or credential is withheld even so. Everyone " +
-              "who can read this space can read this page."
-            : "This run was not given values=true, so no space property value is on this page. The keys " +
-              "and their stores are listed, the values are not read.")
-        out.append("</p>")
-
-        /* The shape of the table is stated on the page, because a reader who
-         * finds a level cell empty has to be able to tell that apart from a read
-         * that failed - and because the first thing anyone does with this page is
-         * paste it into a spreadsheet. */
-        out.append("<p>Each section has a heading of its own and its own table. ")
-        out.append("The name on the heading is not repeated in the table below it. ")
-        out.append("Every level under it is a column of its own, and a container is not a row: ")
-        out.append("its name is the column on the rows below it, so the table sorts, filters ")
-        out.append("and pivots. An empty level cell means that level does not apply to the row, ")
-        out.append("not that something could not be read - ")
-        out.append("the <strong>").append(esc(COL_STATE)).append("</strong> column says that.</p>")
-
-        out.append("<p>The <strong>").append(esc(COL_REMARK)).append("</strong> column belongs to you. ")
-        out.append("It is read back and carried over on every later run of this export. ")
-        out.append("Everything else on this page is overwritten each time.</p>")
-
-        /* Rows first, so the truncation notice can be placed above the tables it
-         * applies to rather than below them, where it would be read too late. Rows
-         * are grouped by section so that each section gets its own table, but the
-         * paths are made unique across the whole page rather than per table: a
-         * remark is carried over by its path, and the read refuses a path that
-         * carries text more than once anywhere on the page. */
-        List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>()
-        List<List<Map<String, Object>>> grouped = new ArrayList<List<Map<String, Object>>>()
-        List<Map<String, Object>> sections = rowsOf(request, "sections")
-        List<Map<String, Object>> kept = new ArrayList<Map<String, Object>>()
-        for (Map<String, Object> section : sections) {
-            List<Map<String, Object>> sectionRows = new ArrayList<Map<String, Object>>()
-            flatten(section, new ArrayList<Map<String, Object>>(), "", sectionRows)
-            if (sectionRows.isEmpty()) {
-                continue
-            }
-            grouped.add(sectionRows)
-            kept.add(section)
-            /* The same row objects, not copies: making the paths unique below has to
-             * be visible in both views. */
-            rows.addAll(sectionRows)
-        }
-        makePathsUnique(rows)
-
-        List<Integer> sizes = new ArrayList<Integer>()
-        for (List<Map<String, Object>> sectionRows : grouped) {
-            sizes.add(Integer.valueOf(sectionRows.size()))
-        }
-        List<Integer> allowance = shareBudget(sizes, MAX_ROWS)
-
-        List<String> cutSections = new ArrayList<String>()
-        for (int i = 0; i < grouped.size(); i++) {
-            if (grouped.get(i).size() > allowance.get(i).intValue()) {
-                cutSections.add(str(kept.get(i), "label", "Section"))
-            }
-        }
-        if (!cutSections.isEmpty()) {
-            outcome.warnings.add("Cut to " + String.valueOf(MAX_ROWS) + " of " +
-                String.valueOf(rows.size()) + " rows, in: " + cutSections.join(", "))
-            out.append("<p><strong>This page is not complete.</strong> It carries ")
-            out.append(String.valueOf(MAX_ROWS)).append(" of ").append(String.valueOf(rows.size()))
-            out.append(" configuration items. Every section is on the page and keeps its ")
-            out.append("heading; the ones whose rows were cut say so on their own heading, and ")
-            out.append("those are: ").append(esc(cutSections.join(", "))).append(". ")
-            out.append("What is cut is in the report itself and in its CSV and JSON output; it ")
-            out.append("is missing from this page, not from the space.</p>")
-        }
-
-        Set<String> used = new LinkedHashSet<String>()
-        for (int i = 0; i < grouped.size(); i++) {
-            List<Map<String, Object>> sectionRows = grouped.get(i)
-            int allowed = allowance.get(i).intValue()
-            List<Map<String, Object>> visible = sectionRows.size() > allowed
-                ? sectionRows.subList(0, allowed) : sectionRows
-            boolean sectionCut = visible.size() < sectionRows.size()
-
-            /* The heading comes from the section NODE and no longer from the
-             * first row of the section: a container contributes no row of its own
-             * now, and a section cut to nothing still has to carry its own name.
-             *
-             * It is also the ONLY place that name appears. The member is no longer
-             * a column, so the reader takes the leading segment of every identity
-             * in the table below off this string - which is why it is built by
-             * memberHeading and taken apart by memberLabelOf rather than by two
-             * pieces of string handling that can drift apart.
-             *
-             * The count is the ROWS this table carries. The table view counts the
-             * member and everything under it instead, so the same section can read
-             * one higher there; the cut notice under this heading counts rows, and
-             * two numbers that disagree on one heading are worse than one number
-             * that is only nearly the other view's. */
-            Map<String, Object> member = kept.get(i)
-            /* NO fallback label here, deliberately. The heading IS the leading
-             * segment of every identity in the table under it, and `flatten` builds
-             * that same segment with an empty-string fallback. A different fallback
-             * on the two sides means a member with no label is written under one key
-             * and read back under another, and every remark in it detaches on the
-             * next run. An empty label instead yields a heading `memberLabelOf`
-             * refuses, so the read fails closed with 409 rather than mis-keying. */
-            String heading = str(member, "label", "")
-            String countText = sectionCut
-                ? String.valueOf(visible.size()) + " of " + Pc.plural(sectionRows.size(), "item") + ", the rest is cut"
-                : Pc.plural(visible.size(), "item")
-            Map<String, String> summary = ConfigOverview.section(kept.get(i), i, heading, countText)
-            outcome.sections.add(summary)
-            out.append(ConfigOverview.anchor(summary.get("anchor")))
-            out.append(expandOpen(memberHeading(heading, countText)))
-            /* The link belongs on the heading, the way the table view puts it
-             * there: it is a property of the member, not of any one row. */
-            String memberLink = str(member, "deepLink", null)
-            if (memberLink != null) {
-                out.append("<p><a href=\"").append(esc(memberLink))
-                out.append("\">open in Confluence</a></p>")
-            }
-            if (sectionCut) {
-                out.append("<p><strong>This section is not complete.</strong> It carries ")
-                out.append(String.valueOf(visible.size())).append(" of ")
-                out.append(String.valueOf(sectionRows.size())).append(" items.</p>")
-            }
-            /* A section that reads the database directly says so on the page, not
-             * only in the HTML report. Whoever opens this page months later has to
-             * see that the section is coupled to a schema which is not a public
-             * API, because that is what explains an UNREADABLE section after an
-             * upgrade. */
-            for (String note : textsOf(member, "notes")) {
-                out.append("<p><em>").append(esc(note)).append("</em></p>")
-            }
-            out.append(rowTable(visible, read, used, outcome, valuesRequested))
-            out.append(expandClose())
-        }
-
-        /* A page with no table at all cannot be read back, and an unreadable page is
-         * never overwritten - so an empty report would brick its own export on the
-         * next run. The header alone is enough for the read to succeed. */
-        if (grouped.isEmpty()) {
-            out.append(rowTable(new ArrayList<Map<String, Object>>(), read, used, outcome, valuesRequested))
-        }
-
-        /* A remark whose row is gone is not deleted. The configuration it commented
-         * on may come back, and even if it does not, an administrator's own words
-         * are not this export's to discard. */
-        List<String> orphans = new ArrayList<String>()
-        if (read != null) {
-            for (Map.Entry<String, String> entry : read.remarks.entrySet()) {
-                if (!used.contains(entry.getKey())) {
-                    orphans.add(entry.getKey())
-                }
-            }
-        }
-        if (!orphans.isEmpty()) {
-            outcome.orphanKeys.addAll(orphans)
-            out.append("<h2>Remarks without a matching item</h2>")
-            out.append("<p>These remarks were carried over from the previous version of this page, ")
-            out.append("but no row above carries the configuration item they belong to. Either that ")
-            out.append("item is no longer in the space, or it was a container: a container's name is ")
-            out.append("a column now rather than a row of its own, and a section's name is a heading, ")
-            out.append("so a remark written on one before this page changed shape has no row left to ")
-            out.append("sit on. ")
-            out.append("They are kept here rather than dropped. Delete a row to be rid of it.</p>")
-            out.append(expandOpen("Remarks without a matching item (" +
-                Pc.plural(orphans.size(), "remark") + ")"))
-            out.append("<table><tbody>")
-            out.append(headerRow([COL_PATH, COL_REMARK]))
-            for (String key : orphans) {
-                out.append("<tr>").append(cell(esc(key)))
-                out.append(cell(read.remarks.get(key))).append("</tr>")
-            }
-            out.append("</tbody></table>")
-            out.append(expandClose())
-        }
-
-        List<String> notes = textsOf(request, "notes")
-        if (!notes.isEmpty()) {
-            out.append("<h2>Observations</h2>")
-            out.append("<p>Nothing failed to read here. These are things worth knowing about ")
-            out.append("the configuration itself.</p>")
-            out.append(expandOpen("Observations (" + Pc.plural(notes.size(), "note") + ")"))
-            out.append("<ul>")
-            for (String entry : notes) {
-                out.append("<li>").append(esc(entry)).append("</li>")
-            }
-            out.append("</ul>")
-            out.append(expandClose())
-        }
-
-        List<String> diagnostics = textsOf(request, "diagnostics")
-        if (!diagnostics.isEmpty()) {
-            out.append("<h2>Suppressed reads</h2>")
-            out.append("<p>Each entry is a read that failed. It is not an absence of configuration.</p>")
-            out.append(expandOpen("Suppressed reads (" + Pc.plural(diagnostics.size(), "failed read") + ")"))
-            out.append("<ul>")
-            for (String entry : diagnostics) {
-                out.append("<li>").append(esc(entry)).append("</li>")
-            }
-            out.append("</ul>")
-            out.append(expandClose())
-        }
-
-        /* One line, both facts. LAYOUT_MARKER contains MARKER, so a build that
-         * looks only for the marker still adopts this page. */
-        out.append("<p><em>").append(esc(LAYOUT_MARKER)).append("</em></p>")
-
-        outcome.storage = out.toString()
-        return outcome
-    }
 
     /* One row per configuration value, carrying the labels and the kinds of every
      * level above it. The labels become the level columns; the kinds decide what
@@ -5191,52 +3310,6 @@ class Cx {
         }
     }
 
-    /* Two sibling nodes can carry the same label - two grants of the same type under
-     * one permission produce the identical path - and the path is the key a remark is
-     * carried over by. Left alone, that key stamped one administrator's remark onto
-     * every row sharing the path, counted it once per row, and on the run after that
-     * the parser found the same path twice with text in both and refused to write
-     * anything ever again. Fail-closed, so no text was lost, but the export bricked
-     * itself two runs after the first remark. A repeated path therefore gets an
-     * ordinal, which is stable as long as the configuration is.
-     *
-     * The ordinal travels on the LAST level label as well. The reader joins the
-     * level cells back into the key, so an ordinal that lived only in this map would
-     * produce a page whose rows no longer carry the key their remarks were written
-     * under - the same self-inflicted orphaning, one layer down.
-     *
-     * One row cannot carry it: the one whose only level is the member itself, which
-     * a member that could not be read or that holds nothing produces. That label is
-     * on the heading, and the heading is shared by every row of the table, so an
-     * ordinal put there would move the key of all of them. Reaching that case needs
-     * two members with the same label; the sections of this report are a fixed set
-     * of distinct names, so it is unreachable today. The consequence if it ever WERE
-     * reached is worse than an orphan: both tables would derive the same identity,
-     * and a remark on each makes the read find one key twice, which is refused as
-     * ambiguous. Every later run then answers 409 and writes nothing - the export
-     * bricking itself, which is the exact failure this method exists to prevent,
-     * reintroduced one layer up. */
-    static void makePathsUnique(List<Map<String, Object>> rows) {
-        Map<String, Integer> seen = new LinkedHashMap<String, Integer>()
-        for (Map<String, Object> row : rows) {
-            String path = str(row, "path", "")
-            Integer count = seen.get(path)
-            if (count == null) {
-                seen.put(path, Integer.valueOf(1))
-                continue
-            }
-            int next = count.intValue() + 1
-            seen.put(path, Integer.valueOf(next))
-            String suffix = " #" + String.valueOf(next)
-            row.put("path", path + suffix)
-            List<String> levels = textsOf(row, "levels")
-            if (!levels.isEmpty()) {
-                levels.set(levels.size() - 1, levels.get(levels.size() - 1) + suffix)
-                row.put("levels", levels)
-            }
-        }
-    }
-
     static String stateText(String state) {
         if (Pc.UNREADABLE.equals(state)) {
             return "could not be read"
@@ -5251,58 +3324,6 @@ class Cx {
             return "withheld"
         }
         return ""
-    }
-
-    static String linkCell(String deepLink, String linkNote) {
-        if (deepLink != null && !deepLink.trim().isEmpty()) {
-            return "<a href=\"" + esc(deepLink) + "\">open</a>"
-        }
-        if (linkNote != null && !linkNote.trim().isEmpty()) {
-            return esc(linkNote)
-        }
-        return ""
-    }
-
-    /* The row budget belongs to the page, and spending it in section order let the
-     * first big section starve every section behind it. A starved section did not
-     * appear at all, not even by name, so a reader could not tell a section that is
-     * not configured from one that was cut away - which is the single thing this
-     * report exists not to do.
-     *
-     * The budget is shared instead. Every section is offered an equal part; a section
-     * that needs less than its part gives the remainder back, and the remainder is
-     * offered to the sections that want more. Smallest first, so the giving back
-     * happens before the taking. A section that is still cut keeps its heading and
-     * says what was cut, on the heading and above its table. */
-    static List<Integer> shareBudget(List<Integer> sizes, int total) {
-        List<Integer> allowance = new ArrayList<Integer>()
-        for (int i = 0; i < sizes.size(); i++) {
-            allowance.add(Integer.valueOf(0))
-        }
-        List<Integer> order = new ArrayList<Integer>()
-        for (int i = 0; i < sizes.size(); i++) {
-            order.add(Integer.valueOf(i))
-        }
-        order.sort { Integer left, Integer right ->
-            return sizes.get(left.intValue()).intValue() - sizes.get(right.intValue()).intValue()
-        }
-        int left = total
-        int remaining = sizes.size()
-        for (Integer index : order) {
-            if (remaining <= 0) {
-                break
-            }
-            /* Math.floorDiv, not "/". Groovy divides two ints into a BigDecimal, which
-             * the static type checker rejects here and which would otherwise hand out
-             * fractional rows. */
-            int share = Math.floorDiv(left, remaining)
-            int want = sizes.get(index.intValue()).intValue()
-            int give = want < share ? want : share
-            allowance.set(index.intValue(), Integer.valueOf(give))
-            left -= give
-            remaining--
-        }
-        return allowance
     }
 
     /* The header of one level, the same rule the table view applies to the same
@@ -5420,959 +3441,19 @@ class Cx {
         return out.append("</tbody></table>").toString()
     }
 
-    /* This page is long by design, and a long page is read by nobody. Every table
-     * therefore sits inside Confluence's own Expand macro, which renders collapsed.
-     * It is storage-format markup of a bundled macro, so nothing has to be installed
-     * for the page to work, and the body of an expand is indexed like any other
-     * content - the page stays searchable while it is closed. The body stays a plain
-     * table, which is what the remark read looks for. */
-    static String expandOpen(String title) {
-        return "<ac:structured-macro ac:name=\"expand\"><ac:parameter ac:name=\"title\">" +
-            esc(title) + "</ac:parameter><ac:rich-text-body>"
-    }
-
-    static String expandClose() {
-        return "</ac:rich-text-body></ac:structured-macro>"
-    }
-
-    static String headerRow(List<String> names) {
-        StringBuilder out = new StringBuilder("<tr>")
-        for (String name : names) {
-            out.append("<th>").append(esc(name)).append("</th>")
-        }
-        return out.append("</tr>").toString()
-    }
-
-    static String cell(String html) {
-        return "<td>" + (html == null || html.isEmpty() ? "" : html) + "</td>"
-    }
-
-    /* Storage format is XHTML, so an unescaped angle bracket from a template name
-     * is not a cosmetic problem: it produces a page Confluence refuses to save. */
-    static String esc(Object value) {
-        if (value == null) {
-            return ""
-        }
-        return value.toString()
-            .replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-            .replace("\"", "&quot;")
-            .replace("'", "&#39;")
-    }
 }
 
-class ConfigOverview {
-    static String prefix(String product) { 'cfcon-overview-' + product + '-' }
-    static String anchor(String name) {
-        '<ac:structured-macro ac:name="anchor"><ac:parameter ac:name="">' + Cx.esc(name) +
-            '</ac:parameter></ac:structured-macro>'
-    }
-    static String marker(String product, String part) { '<p>' + anchor(prefix(product) + part) + '</p>' }
-    static String encode(String key) { Base64.urlEncoder.withoutPadding().encodeToString(key.getBytes('UTF-8')) }
-    static Map<String, String> section(Map node, int index, String label, String count) {
-        String key = Cx.str(node, 'kind', 'section-' + index)
-        [key: key, column: Pc.humanKind(key, null), label: label,
-         anchor: 'cfcon-config-section-' + encode(key), count: count]
-    }
-    static java.util.regex.Pattern anchors(String namePattern) {
-        java.util.regex.Pattern.compile('(?s)(?:<p\\b[^>]*>\\s*)?<ac:structured-macro\\b(?=[^>]*\\bac:name="anchor")[^>]*>\\s*' +
-            '<ac:parameter\\b[^>]*>\\s*(' + namePattern + ')\\s*</ac:parameter>\\s*</ac:structured-macro>(?:\\s*</p>)?')
-    }
-    static List<Map<String, Object>> matches(String body, String namePattern) {
-        List<Map<String, Object>> result = []
-        def matcher = anchors(namePattern).matcher(body)
-        while (matcher.find()) { result.add([start: matcher.start(), end: matcher.end(), name: matcher.group(1)]) }
-        result
-    }
-    static String attr(String markup, String name) {
-        def matcher = java.util.regex.Pattern.compile('(?:^|\\s)' + java.util.regex.Pattern.quote(name) + '\\s*=\\s*"([^"]*)"').matcher(markup)
-        if (!matcher.find()) { return null }
-        decode(matcher.group(1))
-    }
-    /* Inverse of Cx.esc, named and numeric, so text an editor re-serialised still reads as written. */
-    static String decode(String markup) {
-        Map<String, String> entities = [amp: '&', lt: '<', gt: '>', quot: '"', apos: "'"]
-        markup.replaceAll(/&(#(?:x[0-9a-fA-F]+|[0-9]+)|amp|lt|gt|quot|apos);/) { String encoded, String entity ->
-            if (entities.containsKey(entity)) { return entities.get(entity) }
-            boolean hex = entity.startsWith('#x')
-            new String(Character.toChars(Integer.parseInt(entity.substring(hex ? 2 : 1), hex ? 16 : 10)))
-        }
-    }
-    static String text(String cell) { Cx.plainText(anchors('[^<]*').matcher(cell).replaceAll('')) }
-    static Map<String, String> rowIdentity(List<String> cells, String product, String space) {
-        List<Map<String, Object>> marks = matches(cells.get(0), java.util.regex.Pattern.quote(prefix(product) + 'row-') + '[0-9]+')
-        def resource = java.util.regex.Pattern.compile('<ri:page\\b[^>]*/>').matcher(cells.get(0))
-        if (marks.size() != 1 || !resource.find()) { throw new IllegalArgumentException('the row anchor or page link is missing or ambiguous.') }
-        String target = resource.group()
-        if (resource.find()) { throw new IllegalArgumentException('the row has multiple page targets.') }
-        String title = attr(target, 'ri:content-title')
-        /* ri:space-key is optional in storage format; omitted (or empty) means the containing page's space. */
-        String linkSpace = attr(target, 'ri:space-key') ?: space
-        if (!title) { throw new IllegalArgumentException('the page link has no ri:content-title.') }
-        String name = (String) marks.get(0).name
-        [id: name.substring((prefix(product) + 'row-').length()), title: title, space: linkSpace]
-    }
-    /* Row errors name the position and anchor, so an admin can find the cell to fix. */
-    static IllegalArgumentException rowError(int position, List<String> cells, String product, String reason) {
-        List<Map<String, Object>> marks = matches(cells.get(0), java.util.regex.Pattern.quote(prefix(product) + 'row-') + '[0-9]+')
-        new IllegalArgumentException('Overview row ' + position + (marks.size() == 1 ? ' (' + marks.get(0).name + ')' : '') + ': ' + reason)
-    }
-    static Map<String, Object> read(String body, String product, String space) {
-        if (body == null) { throw new IllegalArgumentException('Overview body could not be read.') }
-        if (!space) { throw new IllegalArgumentException('Overview space is unknown.') }
-        if (body.contains('cfcon-space-config-export/1') || body.contains('cfcon-project-config-export/1')) {
-            throw new IllegalArgumentException('A detail export cannot be used as its own overview.')
-        }
-        List<Map<String, Object>> starts = matches(body, java.util.regex.Pattern.quote(prefix(product) + 'start'))
-        List<Map<String, Object>> ends = matches(body, java.util.regex.Pattern.quote(prefix(product) + 'end'))
-        if (starts.isEmpty() && ends.isEmpty() && !body.contains(prefix(product))) {
-            return [before: body, after: '', columns: [], rows: []]
-        }
-        if (starts.size() != 1 || ends.size() != 1 || (starts.get(0).end as int) > (ends.get(0).start as int)) {
-            throw new IllegalArgumentException('Overview table markers are missing, duplicated or out of order.')
-        }
-        String block = body.substring(starts.get(0).end as int, ends.get(0).start as int)
-        def table = java.util.regex.Pattern.compile('(?s)^\\s*<table\\b[^>]*>\\s*<tbody\\b[^>]*>(.*?)</tbody>\\s*</table>\\s*$').matcher(block)
-        if (!table.matches()) { throw new IllegalArgumentException('Overview table is malformed.') }
-        String tableBody = table.group(1)
-        if (tableBody.contains('<table')) { throw new IllegalArgumentException('Overview table is nested.') }
-        List<List<String>> rows = []
-        def rowMatcher = Cx.ROW.matcher(tableBody)
-        int consumed = 0
-        while (rowMatcher.find()) {
-            if (!tableBody.substring(consumed, rowMatcher.start()).trim().isEmpty()) { throw new IllegalArgumentException('Unexpected overview table content.') }
-            String row = rowMatcher.group(1)
-            String where = rows.isEmpty() ? 'Overview header row' : 'Overview row ' + rows.size()
-            if (row =~ /(?i)\b(?:rowspan|colspan)\s*=/) { throw new IllegalArgumentException(where + ' uses merged cells, which cannot be updated safely.') }
-            List<String> cells = Cx.cellsOf(row)
-            if (cells.isEmpty()) { throw new IllegalArgumentException(where + ' has no cells.') }
-            rows.add(cells)
-            consumed = rowMatcher.end()
-        }
-        if (!tableBody.substring(consumed).trim().isEmpty() || rows.isEmpty()) { throw new IllegalArgumentException('Overview header is missing.') }
-        List<String> header = rows.remove(0)
-        List<Map<String, String>> columns = []
-        Set<String> keys = [] as Set
-        for (int i = 1; i < header.size(); i++) {
-            List<Map<String, Object>> marks = matches(header.get(i), java.util.regex.Pattern.quote(prefix(product) + 'col-') + '[A-Za-z0-9_-]+')
-            if (marks.size() != 1) { throw new IllegalArgumentException('Overview column identity is missing or ambiguous.') }
-            String name = (String) marks.get(0).name
-            byte[] decoded = Base64.urlDecoder.decode(name.substring((prefix(product) + 'col-').length()))
-            String key = new String(decoded, 'UTF-8')
-            if (!keys.add(key)) { throw new IllegalArgumentException('Overview contains duplicate columns.') }
-            columns.add([key: key, html: header.get(i)])
-        }
-        if (header.isEmpty() || text(header.get(0)) != (product == 'jira' ? 'Project' : 'Space')) {
-            throw new IllegalArgumentException('Overview header is not this exporter\'s header.')
-        }
-        Set<String> ids = [] as Set
-        Set<String> titles = [] as Set
-        for (int i = 0; i < rows.size(); i++) {
-            List<String> row = rows.get(i)
-            if (row.size() != header.size()) { throw rowError(i + 1, row, product, 'the row has the wrong number of cells.') }
-            Map<String, String> identity
-            try { identity = rowIdentity(row, product, space) }
-            catch (IllegalArgumentException error) { throw rowError(i + 1, row, product, error.getMessage()) }
-            if (!ids.add(identity.id) || !titles.add(identity.space.toLowerCase(Locale.ROOT) + '\n' + identity.title.toLowerCase(Locale.ROOT))) {
-                throw rowError(i + 1, row, product, 'the row repeats the export identity of an earlier row.')
-            }
-        }
-        [before: body.substring(0, starts.get(0).start as int), after: body.substring(ends.get(0).end as int), columns: columns, rows: rows]
-    }
-    /* The export identities an overview already lists, so a list of projects or spaces can
-     * mark what was exported before. Read only, through the same parse an update takes: a
-     * table this exporter would refuse to update is refused here as well, never shown as
-     * an overview without exports. */
-    static List<Map<String, String>> exported(String body, String product, String space) {
-        Map<String, Object> model = read(body, product, space)
-        List<Map<String, String>> identities = []
-        for (List<String> row : (List<List<String>>) model.rows) { identities.add(rowIdentity(row, product, space)) }
-        identities
-    }
-    static String link(String title, String space, String label, String sectionAnchor) {
-        '<ac:link' + (sectionAnchor ? ' ac:anchor="' + Cx.esc(sectionAnchor) + '"' : '') + '>' +
-            '<ri:page ri:content-title="' + Cx.esc(title) + '" ri:space-key="' + Cx.esc(space) + '"/>' +
-            '<ac:link-body>' + Cx.esc(label) + '</ac:link-body></ac:link>'
-    }
-    static String upsert(String body, String product, String pageId, String title, String space, String label, List<Map<String, String>> sections) {
-        if (!(pageId ==~ /[0-9]+/) || !title || !space) { throw new IllegalArgumentException('Export page identity is incomplete.') }
-        Map<String, Object> model = read(body, product, space)
-        List<Map<String, String>> columns = (List<Map<String, String>>) model.columns
-        List<List<String>> rows = (List<List<String>>) model.rows
-        Map<String, Map<String, String>> byKey = [:]
-        for (Map<String, String> section : sections) {
-            if (byKey.put(section.key, section) != null) { throw new IllegalArgumentException('Export contains duplicate section identities.') }
-            if (!columns.any { it.key == section.key }) {
-                columns.add([key: section.key, html: anchor(prefix(product) + 'col-' + encode(section.key)) + Cx.esc(section.column)])
-                rows.each { it.add('') }
-            }
-        }
-        List<Integer> found = []
-        for (int i = 0; i < rows.size(); i++) {
-            Map<String, String> identity = rowIdentity(rows.get(i), product, space)
-            if (identity.id == pageId || (identity.space.equalsIgnoreCase(space) && identity.title.equalsIgnoreCase(title))) { found.add(i) }
-        }
-        if (found.size() > 1) { throw new IllegalArgumentException('Export name and page ID match different overview rows.') }
-        List<String> row = [anchor(prefix(product) + 'row-' + pageId) + link(title, space, label, null)]
-        for (Map<String, String> column : columns) {
-            Map<String, String> section = byKey.get(column.key)
-            row.add(section == null ? '' : link(title, space, section.label + ' (' + section.count + ')', section.anchor))
-        }
-        if (found.isEmpty()) { rows.add(row) } else { rows.set(found.get(0), row) }
-        StringBuilder out = new StringBuilder(model.before.toString())
-        out.append(marker(product, 'start')).append('<table><tbody><tr><th>').append(product == 'jira' ? 'Project' : 'Space').append('</th>')
-        columns.each { out.append('<th>').append(it.html).append('</th>') }
-        out.append('</tr>')
-        rows.each { cells ->
-            out.append('<tr>')
-            cells.each { out.append('<td>').append(it).append('</td>') }
-            out.append('</tr>')
-        }
-        out.append('</tbody></table>').append(marker(product, 'end')).append(model.after).toString()
-    }
-    static boolean confirmed(String body, String product, String pageId, String title, String space, String label, List<Map<String, String>> sections) {
-        Map<String, Object> model = read(body, product, space)
-        List<Map<String, String>> columns = (List<Map<String, String>>) model.columns
-        List<List<String>> rows = (List<List<String>>) model.rows
-        List<String> row = rows.find { rowIdentity(it, product, space).id == pageId }
-        if (row == null) { return false }
-        Map<String, String> identity = rowIdentity(row, product, space)
-        if (identity.title != title || identity.space != space || text(row.get(0)) != Cx.plainText(Cx.esc(label))) { return false }
-        for (Map<String, String> section : sections) {
-            int column = columns.findIndexOf { it.key == section.key }
-            if (column < 0) { return false }
-            String cell = row.get(column + 1)
-            def resource = java.util.regex.Pattern.compile('<ri:page\\b[^>]*/>').matcher(cell)
-            def target = java.util.regex.Pattern.compile('<ac:link\\b[^>]*>').matcher(cell)
-            if (text(cell) != Cx.plainText(Cx.esc(section.label + ' (' + section.count + ')')) || !resource.find() || !target.find() ||
-                attr(resource.group(), 'ri:content-title') != title || (attr(resource.group(), 'ri:space-key') ?: space) != space ||
-                attr(target.group(), 'ac:anchor') != section.anchor) { return false }
-        }
-        true
-    }
-    /* A section anchor is written immediately before its Expand, and the Expand title is the overview cell text. */
-    static final java.util.regex.Pattern SECTION_EXPAND = java.util.regex.Pattern.compile(
-        '(?s)\\s*<ac:structured-macro\\b(?=[^>]*\\bac:name="expand")[^>]*>\\s*<ac:parameter\\b(?=[^>]*\\bac:name="title")[^>]*>(.*?)</ac:parameter>')
-    /* The label and sections upsert received when this detail page was exported, read back off the page itself.
-     * Anything that does not parse exactly refuses the page: a guessed row is worse than a missing one. */
-    static Map<String, Object> detail(String body, String product) {
-        String own = product == 'jira' ? 'cfcon-project-config-export/1' : 'cfcon-space-config-export/1'
-        String foreign = product == 'jira' ? 'cfcon-space-config-export/1' : 'cfcon-project-config-export/1'
-        String noun = product == 'jira' ? 'project' : 'space'
-        if (body == null || !body.contains(own)) {
-            throw new IllegalArgumentException(body != null && body.contains(foreign)
-                ? 'The page is an export of the other product; rebuild it from that endpoint.'
-                : 'The page does not carry the ' + product + ' export marker.')
-        }
-        def header = java.util.regex.Pattern.compile('(?s)<p>Complete configuration of ' + noun + ' <strong>(.*?)</strong> \\(').matcher(body)
-        if (!header.find()) { throw new IllegalArgumentException('The page header names no ' + noun + '.') }
-        /* The renderer writes "unknown" when the payload had no name; the row label then came from elsewhere. */
-        String label = decode(header.group(1))
-        if (label == 'unknown') { throw new IllegalArgumentException('The ' + noun + ' name is not on the page.') }
-        List<Map<String, String>> sections = []
-        Set<String> keys = [] as Set
-        for (Map<String, Object> mark : matches(body, 'cfcon-config-section-[A-Za-z0-9_-]+')) {
-            String name = (String) mark.name
-            def heading = SECTION_EXPAND.matcher(body)
-            heading.region(mark.end as int, body.length())
-            if (!heading.lookingAt()) { throw new IllegalArgumentException('Section anchor ' + name + ' is not followed by its heading.') }
-            /* The count never contains a parenthesis, so the label ends at the LAST " (", as in memberLabelOf. */
-            String title = decode(heading.group(1))
-            int cut = title.lastIndexOf(' (')
-            if (cut < 0 || !title.endsWith(')')) { throw new IllegalArgumentException('Section heading "' + title + '" has no count.') }
-            String key = new String(Base64.urlDecoder.decode(name.substring('cfcon-config-section-'.length())), 'UTF-8')
-            if (!keys.add(key)) { throw new IllegalArgumentException('The page repeats section ' + key + '.') }
-            sections.add(section([kind: key], sections.size(), title.substring(0, cut), title.substring(cut + 2, title.length() - 1)))
-        }
-        [label: label, sections: sections]
-    }
-    /* Adds a row only for a page the overview does not know yet. A row with the same page ID, or with the same
-     * title and another page ID, is left exactly as it is: a rebuild restores what is missing, it never decides
-     * between two pages. Entries are [id, title, label, sections]; results keep their order. */
-    static Map<String, Object> rebuild(String body, String product, String space, List<Map<String, Object>> entries) {
-        String merged = body
-        List<Map<String, Object>> results = []
-        int added = 0
-        for (Map<String, Object> entry : entries) {
-            String id = (String) entry.get('id')
-            String title = (String) entry.get('title')
-            Map<String, Object> result = [pageId: id, title: title, result: 'skipped', reason: null]
-            results.add(result)
-            boolean present = false
-            String claimed = null
-            for (List<String> row : (List<List<String>>) read(merged, product, space).rows) {
-                Map<String, String> identity = rowIdentity(row, product, space)
-                if (identity.id == id) { present = true }
-                else if (identity.space.equalsIgnoreCase(space) && identity.title.equalsIgnoreCase(title)) { claimed = identity.id }
-            }
-            if (present) {
-                result.put('result', 'present')
-                result.put('reason', 'The overview already has a row for this page; it is left as it is.')
-            } else if (claimed != null) {
-                result.put('reason', 'A row with this title already points to page ' + claimed + '.')
-            } else {
-                try {
-                    merged = upsert(merged, product, id, title, space, (String) entry.get('label'), (List<Map<String, String>>) entry.get('sections'))
-                    result.put('result', 'added')
-                    added++
-                } catch (IllegalArgumentException error) { result.put('reason', error.getMessage()) }
-            }
-        }
-        [body: merged, results: results, added: added]
-    }
-}
+// @include shared/configscan/ConfigOverview.groovy
 
-class OverviewExport {
-    static Map maintain(String product, String parentId, String pageId, String title, String space, String label,
-                        List<Map<String, String>> sections, Closure reader, Closure writer) {
-        if (!parentId) { return [state: 'skipped', reason: 'No overview page was selected.'] }
-        String stage = 'read'
-        try {
-            Map page = (Map) reader.call()
-            Object pageVersion = page.version
-            if (page.ok != Boolean.TRUE || page.id != parentId || page.spaceKey != space || page.title == null ||
-                !(pageVersion instanceof Number) || ((Number) pageVersion).intValue() < 1 || page.storage == null || parentId == pageId) {
-                return [state: 'failed', reason: 'Overview identity, body or version could not be confirmed. ' + (page.error ?: '')]
-            }
-            String merged = ConfigOverview.upsert(page.storage.toString(), product, pageId, title, space, label, sections)
-            stage = 'write'
-            Map saved
-            try { saved = (Map) writer.call(page, merged) }
-            catch (Exception error) { saved = [ok: false, error: Cx.errorDetail(error)] }
-            if (saved.refused == Boolean.TRUE) { return [state: 'failed', reason: 'Overview write was refused: ' + (saved.error ?: 'write refused')] }
-            stage = 'verify'
-            Map measured = (Map) reader.call()
-            Object measuredVersion = measured.version
-            if (measured.ok != Boolean.TRUE || measured.id != parentId || measured.spaceKey != space ||
-                !(measuredVersion instanceof Number) || ((Number) measuredVersion).intValue() <= ((Number) pageVersion).intValue() ||
-                !ConfigOverview.confirmed(measured.storage as String, product, pageId, title, space, label, sections)) {
-                return [state: 'unknown', reason: 'Overview row could not be confirmed after the write. ' + (saved.error ?: '')]
-            }
-            [state: 'updated', reason: null, pageId: parentId, pageVersion: measured.version]
-        } catch (Exception error) {
-            [state: stage == 'verify' ? 'unknown' : 'failed', reason: 'Overview ' + stage + ': ' + Cx.errorDetail(error)]
-        }
-    }
-    /* Same stages as maintain, but for all missing rows at once: one merged body, ONE save, so a parent with many
-     * children holds one optimistic-lock window instead of one per row. Each added row is still confirmed on its
-     * own after the readback. Every entry gets a result, also when nothing was written. */
-    static Map rebuild(String product, String parentId, String space, List<Map<String, Object>> entries,
-                       Closure reader, Closure writer) {
-        String stage = 'read'
-        List<Map<String, Object>> results = untouched(entries, 'Nothing was written: the overview was not updated.')
-        try {
-            Map page = (Map) reader.call()
-            Object pageVersion = page.version
-            if (page.ok != Boolean.TRUE || page.id != parentId || page.spaceKey != space || page.title == null ||
-                !(pageVersion instanceof Number) || ((Number) pageVersion).intValue() < 1 || page.storage == null) {
-                return [state: 'failed', reason: 'Overview identity, body or version could not be confirmed. ' + (page.error ?: ''), results: results]
-            }
-            Map<String, Object> merged = ConfigOverview.rebuild(page.storage.toString(), product, space, entries)
-            results = (List<Map<String, Object>>) merged.results
-            if (((Number) merged.added).intValue() == 0) {
-                return [state: 'unchanged', reason: null, pageId: parentId, pageVersion: pageVersion, results: results]
-            }
-            stage = 'write'
-            Map saved
-            try { saved = (Map) writer.call(page, merged.body) }
-            catch (Exception error) { saved = [ok: false, error: Cx.errorDetail(error)] }
-            if (saved.refused == Boolean.TRUE) {
-                mark(results, 'added', 'skipped', 'The overview write was refused.')
-                return [state: 'failed', reason: 'Overview write was refused: ' + (saved.error ?: 'write refused'), results: results]
-            }
-            stage = 'verify'
-            Map measured = (Map) reader.call()
-            Object measuredVersion = measured.version
-            boolean saveSeen = measured.ok == Boolean.TRUE && measured.id == parentId && measured.spaceKey == space &&
-                measuredVersion instanceof Number && ((Number) measuredVersion).intValue() > ((Number) pageVersion).intValue()
-            int unconfirmed = 0
-            for (int i = 0; i < results.size(); i++) {
-                Map<String, Object> result = results.get(i)
-                Map<String, Object> entry = entries.get(i)
-                if (result.get('result') != 'added') { continue }
-                if (!saveSeen || !ConfigOverview.confirmed(measured.storage as String, product, (String) entry.get('id'),
-                        (String) entry.get('title'), space, (String) entry.get('label'), (List<Map<String, String>>) entry.get('sections'))) {
-                    result.put('result', 'unconfirmed')
-                    result.put('reason', 'The row could not be confirmed after the write.')
-                    unconfirmed++
-                }
-            }
-            if (unconfirmed > 0) {
-                return [state: 'unknown', reason: 'Overview rows could not be confirmed after the write. ' + (saved.error ?: ''),
-                        pageId: parentId, pageVersion: measuredVersion, results: results]
-            }
-            [state: 'updated', reason: null, pageId: parentId, pageVersion: measuredVersion, results: results]
-        } catch (Exception error) {
-            /* After the save was sent, an added row is unconfirmed, never "not written". */
-            mark(results, 'added', stage == 'verify' ? 'unconfirmed' : 'skipped', 'Overview ' + stage + ': ' + Cx.errorDetail(error))
-            [state: stage == 'verify' ? 'unknown' : 'failed', reason: 'Overview ' + stage + ': ' + Cx.errorDetail(error), results: results]
-        }
-    }
-    static List<Map<String, Object>> untouched(List<Map<String, Object>> entries, String reason) {
-        List<Map<String, Object>> results = []
-        for (Map<String, Object> entry : entries) {
-            results.add([pageId: entry.get('id'), title: entry.get('title'), result: 'skipped', reason: reason] as Map<String, Object>)
-        }
-        results
-    }
-    static void mark(List<Map<String, Object>> results, String from, String to, String reason) {
-        for (Map<String, Object> result : results) {
-            if (result.get('result') == from) { result.put('result', to); result.put('reason', reason) }
-        }
-    }
-    /* Per-result totals for the endpoint response; a result value nobody counted would vanish from the summary. */
-    static Map<String, Integer> counts(List<Map<String, Object>> pages) {
-        Map<String, Integer> totals = [added: 0, present: 0, skipped: 0, unread: 0, unconfirmed: 0]
-        for (Map<String, Object> page : pages) {
-            String result = String.valueOf(page.get('result'))
-            totals.put(result, (totals.get(result) ?: 0) + 1)
-        }
-        totals
-    }
-}
+// @include shared/configscan/OverviewExport.groovy
 
-/* The minimal report: one managed table on the selected overview page, one row per
- * project or space, with the inventory columns of the requirement. The generated
- * columns carry a column anchor and are rewritten by every export; every other
- * column is the administrators' (topics, Themengebiete) and is kept verbatim, cell
- * by cell, keyed by the row anchor that holds the project or space key. Pure and
- * identical in both endpoints; the product names the column set. */
-class MinimalReport {
-    static final String GONE = 'NO LONGER EXISTS'
-    /* The topic columns a new table starts with, as in the requirement. */
-    static final List<String> DEFAULT_TOPICS = ['Themengebiet 1', 'Themengebiet 2']
-    static final String NOTE = 'Generated by the minimal report. The generated columns are rewritten by every export. ' +
-        'Every other column is yours: add, rename and fill in topics (Themengebiete) here, they are kept.'
-    static final String GONE_LOZENGE = '<ac:structured-macro ac:name="status"><ac:parameter ac:name="colour">Red</ac:parameter>' +
-        '<ac:parameter ac:name="title">' + GONE + '</ac:parameter></ac:structured-macro>'
-    static final java.util.regex.Pattern GONE_MARK = java.util.regex.Pattern.compile(
-        '(?s)\\s*<ac:structured-macro\\b(?=[^>]*\\bac:name="status")[^>]*>(?:(?!</ac:structured-macro>).)*?' +
-        java.util.regex.Pattern.quote(GONE) + '(?:(?!</ac:structured-macro>).)*?</ac:structured-macro>')
-    static final java.util.regex.Pattern MERGED = java.util.regex.Pattern.compile('(?i)\\b(?:rowspan|colspan)\\s*=')
-    static final int MAX_KEYS = 5000
-    static final String PARENT_BODY = '<p>Overview page of the minimal report. It was created by that export because the ' +
-        'chosen overview page did not exist yet. The table below is maintained by the export.</p>'
+// @include shared/configscan/MinimalReport.groovy
 
-    /* Id and heading of every generated column, in table order. */
-    static final List<List<String>> JIRA_COLUMNS = [
-        ['key', 'Project key'], ['name', 'Projektname'], ['lead', 'Projekt-Lead'], ['admins', 'Projekt-Admins'],
-        ['category', 'Projekt-Kategorie'], ['issues', 'Anzahl Issues'], ['lastUpdate', 'Last Issue Update'],
-        ['apps', 'Verwendete Apps'], ['appFields', 'Anzahl App-Felder'], ['workflowExtensions', 'Anzahl Workflow-Erweiterungen']]
-    static final List<List<String>> CONFLUENCE_COLUMNS = [
-        ['key', 'Bereichskey'], ['name', 'Bereichsname'], ['description', 'Bereichsbeschreibung'], ['category', 'Kategorie'],
-        ['admins', 'Administratoren'], ['pages', 'Anzahl Seiten'], ['apps', 'Verwendete Apps'],
-        ['appMacros', 'Anzahl App-Makros'], ['userMacros', 'Anzahl User-Makros']]
+// @include shared/configscan/RemarkRead.groovy
 
-    static boolean jira(String product) { product == 'jira' }
-    static List<List<String>> columns(String product) { jira(product) ? JIRA_COLUMNS : CONFLUENCE_COLUMNS }
-    static String prefix(String product) { 'cfcon-minimal-' + product + '-' }
-    static String marker(String product, String part) { '<p>' + ConfigOverview.anchor(prefix(product) + part) + '</p>' }
-    static String encode(String key) { Base64.urlEncoder.withoutPadding().encodeToString(key.getBytes('UTF-8')) }
-    static String href(String product, String baseUrl, String key) {
-        if (baseUrl == null || baseUrl.trim().isEmpty() || key == null || key.trim().isEmpty()) { return null }
-        String base = baseUrl.trim()
-        while (base.endsWith('/')) { base = base.substring(0, base.length() - 1) }
-        String path = URLEncoder.encode(key.trim(), 'UTF-8').replace('+', '%20')
-        jira(product) ? base + '/projects/' + path + '/issues' : base + '/display/' + path + '/'
-    }
+// @include shared/configscan/ExportOutcome.groovy
 
-    /* One payload value: [value: text or list, state: read|absent|failed|partial|notMeasured, note].
-     * A failed or unmeasured read says so in the cell; it is never written as empty or zero. */
-    static String shown(Object raw) {
-        Map<String, Object> entry = raw instanceof Map ? (Map<String, Object>) raw : ([value: raw] as Map<String, Object>)
-        Object content = entry.get('value')
-        if (content instanceof Collection) {
-            List<String> parts = []
-            for (Object part : (Collection) content) { if (part != null && !String.valueOf(part).trim().isEmpty()) { parts.add(String.valueOf(part).trim()) } }
-            return parts.join(', ')
-        }
-        content == null ? '' : String.valueOf(content).trim()
-    }
-    static String state(Object raw) {
-        Object value = raw instanceof Map ? ((Map) raw).get('state') : null
-        value == null ? 'read' : String.valueOf(value)
-    }
-    static String cell(String product, String baseUrl, String id, Object raw) {
-        String state = state(raw)
-        Object noteValue = raw instanceof Map ? ((Map) raw).get('note') : null
-        String note = noteValue == null || String.valueOf(noteValue).trim().isEmpty() ? '' : ': ' + String.valueOf(noteValue).trim()
-        if (state == 'failed') { return '<em>' + Cx.esc('unreadable' + note) + '</em>' }
-        if (state == 'notMeasured') { return '<em>' + Cx.esc('not measured' + note) + '</em>' }
-        if (state == 'absent') { return '' }
-        String text = shown(raw)
-        String body = Cx.esc(state == 'partial' && !text.isEmpty() ? text + ' *' : text)
-        String link = id == 'key' ? href(product, baseUrl, text) : null
-        link == null ? body : '<a href="' + Cx.esc(link) + '">' + body + '</a>'
-    }
-    /* The cell of one generated column; the key cell also carries the row anchor. */
-    static String generated(String product, String baseUrl, String id, Map<String, Object> item) {
-        String html = cell(product, baseUrl, id, item.get(id))
-        id == 'key' ? ConfigOverview.anchor(prefix(product) + 'row-' + encode(shown(item.get('key')))) + html : html
-    }
-
-    /* The managed table, read fail-closed. Without a table: header is null. */
-    static Map<String, Object> read(String body, String product) {
-        if (body == null) { throw new IllegalArgumentException('The overview body could not be read.') }
-        String pre = prefix(product)
-        List<Map<String, Object>> starts = ConfigOverview.matches(body, java.util.regex.Pattern.quote(pre + 'start'))
-        List<Map<String, Object>> ends = ConfigOverview.matches(body, java.util.regex.Pattern.quote(pre + 'end'))
-        if (starts.isEmpty() && ends.isEmpty() && !body.contains(pre)) {
-            return [before: body, after: '', header: null, ids: [:], rows: []] as Map<String, Object>
-        }
-        if (starts.size() != 1 || ends.size() != 1 || (starts.get(0).end as int) > (ends.get(0).start as int)) {
-            throw new IllegalArgumentException('The minimal table markers are missing, duplicated or out of order.')
-        }
-        String block = body.substring(starts.get(0).end as int, ends.get(0).start as int)
-        java.util.regex.Matcher table = java.util.regex.Pattern.compile(
-            '(?s)^\\s*(?:<p>[^<]*</p>\\s*)?<table\\b[^>]*>\\s*<tbody\\b[^>]*>(.*?)</tbody>\\s*</table>\\s*$').matcher(block)
-        if (!table.matches()) { throw new IllegalArgumentException('The minimal table is malformed.') }
-        String tableBody = table.group(1)
-        if (tableBody.contains('<table')) { throw new IllegalArgumentException('A table is nested inside the minimal table.') }
-        List<List<String>> rows = []
-        java.util.regex.Matcher rowMatcher = Cx.ROW.matcher(tableBody)
-        int consumed = 0
-        while (rowMatcher.find()) {
-            if (!tableBody.substring(consumed, rowMatcher.start()).trim().isEmpty()) { throw new IllegalArgumentException('Unexpected content in the minimal table.') }
-            if (MERGED.matcher(rowMatcher.group(1)).find()) { throw new IllegalArgumentException('The minimal table uses merged cells, which cannot be updated safely.') }
-            rows.add(Cx.cellsOf(rowMatcher.group(1)))
-            consumed = rowMatcher.end()
-        }
-        if (!tableBody.substring(consumed).trim().isEmpty() || rows.isEmpty()) { throw new IllegalArgumentException('The minimal table has no header.') }
-        List<String> header = rows.remove(0)
-        Map<String, Integer> ids = new LinkedHashMap<String, Integer>()
-        for (int i = 0; i < header.size(); i++) {
-            List<Map<String, Object>> marks = ConfigOverview.matches(header.get(i), java.util.regex.Pattern.quote(pre + 'col-') + '[A-Za-z0-9]+')
-            if (marks.size() > 1) { throw new IllegalArgumentException('A heading of the minimal table carries more than one column anchor.') }
-            if (marks.size() == 1) {
-                String id = ((String) marks.get(0).name).substring((pre + 'col-').length())
-                if (ids.put(id, Integer.valueOf(i)) != null) { throw new IllegalArgumentException('The generated column ' + id + ' appears twice.') }
-            }
-        }
-        for (List<String> column : columns(product)) {
-            if (!ids.containsKey(column.get(0))) {
-                throw new IllegalArgumentException('The generated column "' + column.get(1) + '" is missing from the minimal table. Restore it; nothing is written.')
-            }
-        }
-        int keyColumn = ids.get('key').intValue()
-        Set<String> keys = new HashSet<String>()
-        for (int i = 0; i < rows.size(); i++) {
-            List<String> row = rows.get(i)
-            if (row.size() != header.size()) { throw new IllegalArgumentException('Row ' + (i + 1) + ' of the minimal table has ' + row.size() + ' cells under ' + header.size() + ' headings.') }
-            String key = rowKey(row.get(keyColumn), product)
-            if (key == null) { throw new IllegalArgumentException('Row ' + (i + 1) + ' of the minimal table has no row anchor in its key cell.') }
-            if (!keys.add(key)) { throw new IllegalArgumentException('The key ' + key + ' has two rows in the minimal table.') }
-        }
-        [before: body.substring(0, starts.get(0).start as int), after: body.substring(ends.get(0).end as int),
-         header: header, ids: ids, rows: rows] as Map<String, Object>
-    }
-    static String rowKey(String keyCell, String product) {
-        List<Map<String, Object>> marks = ConfigOverview.matches(keyCell, java.util.regex.Pattern.quote(prefix(product) + 'row-') + '[A-Za-z0-9_-]+')
-        if (marks.size() != 1) { return null }
-        new String(Base64.urlDecoder.decode(((String) marks.get(0).name).substring((prefix(product) + 'row-').length())), 'UTF-8')
-    }
-    /* The keys the table holds, so a list of projects or spaces can mark them. */
-    static List<String> keys(String body, String product) {
-        Map<String, Object> model = read(body, product)
-        List<String> found = []
-        if (model.header == null) { return found }
-        int keyColumn = ((Map<String, Integer>) model.ids).get('key').intValue()
-        for (List<String> row : (List<List<String>>) model.rows) { found.add(rowKey(row.get(keyColumn), product)) }
-        found
-    }
-
-    /* The table with every item's generated cells rewritten and every other cell kept. A new
-     * table starts with DEFAULT_TOPICS. Rows of keys not in existingKeys are marked, never
-     * removed; without a complete key list nothing is marked. */
-    static String merge(String body, String product, String baseUrl, List<Map<String, Object>> items, Set<String> existingKeys) {
-        Map<String, Object> model = read(body, product)
-        List<String> header = (List<String>) model.header
-        Map<String, Integer> ids = (Map<String, Integer>) model.ids
-        List<List<String>> rows = (List<List<String>>) model.rows
-        if (header == null) {
-            header = []
-            ids = new LinkedHashMap<String, Integer>()
-            for (List<String> column : columns(product)) {
-                ids.put(column.get(0), Integer.valueOf(header.size()))
-                header.add(ConfigOverview.anchor(prefix(product) + 'col-' + column.get(0)) + Cx.esc(column.get(1)))
-            }
-            for (String topic : DEFAULT_TOPICS) { header.add(Cx.esc(topic)) }
-        }
-        int keyColumn = ids.get('key').intValue()
-        Map<String, List<String>> byKey = new HashMap<String, List<String>>()
-        for (List<String> row : rows) { byKey.put(rowKey(row.get(keyColumn), product), row) }
-        List<List<String>> added = []
-        for (Map<String, Object> item : items) {
-            String key = shown(item.get('key'))
-            if (key.isEmpty()) { throw new IllegalArgumentException('An item without a key cannot be written.') }
-            List<String> row = byKey.get(key)
-            if (row == null) {
-                row = new ArrayList<String>()
-                for (int i = 0; i < header.size(); i++) { row.add('') }
-                byKey.put(key, row)
-                added.add(row)
-            }
-            for (List<String> column : columns(product)) {
-                row.set(ids.get(column.get(0)).intValue(), generated(product, baseUrl, column.get(0), item))
-            }
-        }
-        added.sort { List<String> left, List<String> right -> rowKey(left.get(keyColumn), product).compareToIgnoreCase(rowKey(right.get(keyColumn), product)) }
-        rows.addAll(added)
-        if (existingKeys != null) {
-            for (List<String> row : rows) {
-                String clean = GONE_MARK.matcher(row.get(keyColumn)).replaceAll('')
-                row.set(keyColumn, existingKeys.contains(rowKey(clean, product)) ? clean : clean + ' ' + GONE_LOZENGE)
-            }
-        }
-        StringBuilder out = new StringBuilder(model.before.toString())
-        out.append(marker(product, 'start')).append('<p>').append(Cx.esc(NOTE)).append('</p><table><tbody><tr>')
-        for (String heading : header) { out.append('<th>').append(heading).append('</th>') }
-        out.append('</tr>')
-        for (List<String> row : rows) {
-            out.append('<tr>')
-            for (String value : row) { out.append('<td>').append(value).append('</td>') }
-            out.append('</tr>')
-        }
-        out.append('</tbody></table>').append(marker(product, 'end')).append(model.after).toString()
-    }
-
-    /* The keys whose generated cells do not read back as written. */
-    static List<String> unconfirmed(String body, String product, String baseUrl, List<Map<String, Object>> items) {
-        Map<String, Object> model = read(body, product)
-        List<String> missing = []
-        if (model.header == null) {
-            for (Map<String, Object> item : items) { missing.add(shown(item.get('key'))) }
-            return missing
-        }
-        Map<String, Integer> ids = (Map<String, Integer>) model.ids
-        int keyColumn = ids.get('key').intValue()
-        Map<String, List<String>> byKey = new HashMap<String, List<String>>()
-        for (List<String> row : (List<List<String>>) model.rows) { byKey.put(rowKey(row.get(keyColumn), product), row) }
-        for (Map<String, Object> item : items) {
-            String key = shown(item.get('key'))
-            List<String> row = byKey.get(key)
-            boolean same = row != null
-            for (List<String> column : columns(product)) {
-                if (!same) { break }
-                same = ConfigOverview.text(row.get(ids.get(column.get(0)).intValue())) == ConfigOverview.text(generated(product, null, column.get(0), item))
-            }
-            if (!same) { missing.add(key) }
-        }
-        missing
-    }
-
-    /* Read, merge, one versioned save, read back: the stages of OverviewExport.maintain. */
-    static Map<String, Object> update(String parentId, String space, Closure reader, Closure writer, Closure merger, Closure checker) {
-        String stage = 'read'
-        try {
-            Map page = (Map) reader.call()
-            Object pageVersion = page.version
-            if (page.ok != Boolean.TRUE || page.id != parentId || page.spaceKey != space ||
-                !(pageVersion instanceof Number) || ((Number) pageVersion).intValue() < 1 || page.storage == null) {
-                return [state: 'failed', reason: 'Overview identity, body or version could not be confirmed. ' + (page.error ?: '')] as Map<String, Object>
-            }
-            String merged = (String) merger.call(page.storage.toString())
-            stage = 'write'
-            Map saved
-            try { saved = (Map) writer.call(page, merged) }
-            catch (Exception error) { saved = [ok: false, error: Cx.errorDetail(error)] }
-            if (saved.refused == Boolean.TRUE) { return [state: 'failed', reason: 'Overview write was refused: ' + (saved.error ?: 'write refused')] as Map<String, Object> }
-            stage = 'verify'
-            Map measured = (Map) reader.call()
-            Object measuredVersion = measured.version
-            List<String> missing = measured.ok == Boolean.TRUE ? (List<String>) checker.call(measured.storage as String) : null
-            if (measured.ok != Boolean.TRUE || measured.id != parentId || !(measuredVersion instanceof Number) ||
-                ((Number) measuredVersion).intValue() <= ((Number) pageVersion).intValue() || missing == null || !missing.isEmpty()) {
-                return [state: 'unknown', reason: 'The minimal table could not be confirmed after the write' +
-                    (missing ? ' for ' + missing.join(', ') : '') + '. ' + (saved.error ?: '')] as Map<String, Object>
-            }
-            [state: 'updated', reason: null, pageId: parentId, pageVersion: measuredVersion] as Map<String, Object>
-        } catch (Exception error) {
-            [state: stage == 'verify' ? 'unknown' : 'failed', reason: 'Minimal table ' + stage + ': ' + Cx.errorDetail(error)] as Map<String, Object>
-        }
-    }
-
-    /* GET ?report=minimal&format=csv: one row per object, the values as the table shows them. */
-    static String csv(String product, List<Map<String, Object>> rows) {
-        StringBuilder out = new StringBuilder()
-        List<String> header = new ArrayList<String>()
-        for (List<String> column : columns(product)) { header.add(Pc.csv(column.get(1))) }
-        out.append(header.join(";")).append("\n")
-        for (Map<String, Object> row : rows) {
-            Map<String, Object> values = Cx.sub(row, "minimal")
-            List<String> cells = new ArrayList<String>()
-            for (List<String> column : columns(product)) {
-                cells.add(Pc.csv(Cx.plainText(cell(product, null, column.get(0), values.get(column.get(0))))))
-            }
-            out.append(cells.join(";")).append("\n")
-        }
-        out.toString()
-    }
-
-    static String htmlPage(String product, String baseUrl, String heading, String generatedAt, List<Map<String, Object>> rows) {
-        StringBuilder out = new StringBuilder()
-        out.append("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n")
-        out.append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
-        out.append("<title>").append(Pc.html(heading)).append("</title>\n<style>")
-        out.append("body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;margin:24px;color:#172b4d}")
-        out.append("table{border-collapse:collapse}th,td{border:1px solid #dfe1e6;padding:6px 10px;text-align:left;vertical-align:top}")
-        out.append("th{background:#f4f5f7}em{color:#6b778c}</style>\n</head>\n<body>\n")
-        out.append("<h1>").append(Pc.html(heading)).append("</h1>\n<p>Generated ").append(Pc.html(generatedAt))
-        out.append(" by the minimal report v").append(Pc.html(Pc.VERSION)).append(". A value marked * is a lower bound.</p>\n")
-        out.append("<table><thead><tr>")
-        for (List<String> column : columns(product)) { out.append("<th>").append(Pc.html(column.get(1))).append("</th>") }
-        out.append("</tr></thead><tbody>\n")
-        for (Map<String, Object> row : rows) {
-            Map<String, Object> values = Cx.sub(row, "minimal")
-            out.append("<tr>")
-            for (List<String> column : columns(product)) {
-                out.append("<td>").append(cell(product, baseUrl, column.get(0), values.get(column.get(0)))).append("</td>")
-            }
-            out.append("</tr>\n")
-        }
-        out.append("</tbody></table>\n</body>\n</html>\n")
-        out.toString()
-    }
-}
-
-/* What a remark read found, and whether writing is allowed at all.
- *
- * The three outcomes are kept distinguishable on purpose: a failed read must
- * never look like "this page has no remarks yet", because the caller would then
- * render an empty Remark column and overwrite every administrator note. */
-class RemarkRead {
-
-    static final String NONE = "none"
-    static final String PARSED = "parsed"
-    static final String FAILED = "failed"
-
-    String outcome = NONE
-    String reason
-    String pageId
-    int pageVersion
-
-    Map<String, String> remarks = new LinkedHashMap<String, String>()
-
-    /* The single gate every write path has to pass. FAILED never gets through. */
-    boolean isWriteAllowed() {
-        return outcome == NONE || outcome == PARSED
-    }
-
-    RemarkRead fail(String why) {
-        outcome = FAILED
-        reason = why
-        remarks.clear()
-        return this
-    }
-
-    Map<String, Object> asMap() {
-        Map<String, Object> result = new LinkedHashMap<String, Object>()
-        result.put("outcome", outcome)
-        result.put("reason", reason)
-        result.put("remarks", Integer.valueOf(remarks.size()))
-        result.put("pageId", pageId)
-        result.put("pageVersion", Integer.valueOf(pageVersion))
-        return result
-    }
-}
-
-/* Rendered storage format plus what happened to the carried-over remarks. */
-class ExportOutcome {
-    List<Map<String, String>> sections = []
-    String storage
-    int remarksRead
-    int remarksCarried
-    List<String> orphanKeys = new ArrayList<String>()
-    List<String> warnings = new ArrayList<String>()
-}
-
-/* The export log: one small entry per exported project or space, so every
- * administrator sees what was exported, when, by whom and where, in any browser
- * and without a request to Confluence. The entries live in the application's own
- * settings store (SAL PluginSettings, global scope), which every node of a Data
- * Center cluster reads from the same database. There is one entry per item rather
- * than one list: two administrators exporting at the same time write different
- * keys, so neither can overwrite the other's entry.
- *
- * The log is a record of exports, not of what Confluence holds today. A page or an
- * overview row deleted later is still in the log; the overview check of the export
- * form reads the overview itself and is the one to trust for the current state.
- *
- * This class names no platform type. The settings store is resolved by name and
- * called by name, through a locator the endpoint passes in, so the class stays
- * testable offline and a store this instance does not provide is a reported
- * failure, never a broken endpoint. NOT YET MEASURED on an instance: that SAL's
- * PluginSettingsFactory resolves from a ScriptRunner endpoint here, and that its
- * global settings take these keys. The settings key is kept to 100 characters or
- * fewer because the key columns of the settings tables are not measured either;
- * an item key that would make it longer is stored under its SHA-256, and the entry
- * still names the real key. */
-class ExportLog {
-    static final String FACTORY = 'com.atlassian.sal.api.pluginsettings.PluginSettingsFactory'
-    static final String PREFIX = 'cfcon.cfgexport.'
-    static final int MAX_KEY = 100
-    static final int MAX_FAILURES_SHOWN = 5
-
-    static String settingsKey(String product, String itemKey) {
-        String plain = PREFIX + product + '.' + itemKey
-        if (plain.length() <= MAX_KEY) { return plain }
-        byte[] digest = java.security.MessageDigest.getInstance('SHA-256').digest(itemKey.getBytes('UTF-8'))
-        return PREFIX + product + '.h.' + digest.encodeHex().toString()
-    }
-
-    static String stamp() {
-        return java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC)
-            .format(java.time.format.DateTimeFormatter.ofPattern('yyyy-MM-dd HH:mm')) + ' UTC'
-    }
-
-    /* Resolve the factory type by name through the given class loaders, ask the
-     * locator for that component, then for its global settings. */
-    static Map<String, Object> open(List<ClassLoader> loaders, Closure locate) {
-        Class factoryType = null
-        List<String> misses = new ArrayList<String>()
-        for (ClassLoader loader : loaders) {
-            if (loader == null) { continue }
-            try {
-                factoryType = Class.forName(FACTORY, true, loader)
-                break
-            } catch (Throwable error) {
-                misses.add(error.getClass().getSimpleName())
-            }
-        }
-        if (factoryType == null) {
-            return [ok: false, error: 'The settings store type ' + FACTORY + ' is not visible from this script (' +
-                misses.join(', ') + ').'] as Map<String, Object>
-        }
-        Object factory
-        try {
-            factory = locate.call(factoryType)
-        } catch (Throwable error) {
-            return [ok: false, error: 'The settings store could not be obtained: ' + why(error)] as Map<String, Object>
-        }
-        if (factory == null) {
-            return [ok: false, error: 'The settings store resolved to no component.'] as Map<String, Object>
-        }
-        try {
-            Object settings = InvokerHelper.invokeMethod(factory, 'createGlobalSettings', null)
-            if (settings == null) {
-                return [ok: false, error: 'The settings store returned no global settings.'] as Map<String, Object>
-            }
-            return [ok: true, settings: settings] as Map<String, Object>
-        } catch (Throwable error) {
-            return [ok: false, error: 'The global settings could not be opened: ' + why(error)] as Map<String, Object>
-        }
-    }
-
-    static Map<String, Object> entry(String product, String itemKey, String exportedAt, String by,
-                                     Map<String, Object> target) {
-        Map<String, Object> out = new LinkedHashMap<String, Object>()
-        out.put('v', Integer.valueOf(1))
-        out.put('product', product)
-        out.put('key', itemKey)
-        out.put('exportedAt', exportedAt)
-        out.put('by', by)
-        for (String field : ['target', 'spaceKey', 'pageId', 'title', 'parentPageId', 'parentTitle']) {
-            Object value = target.get(field)
-            out.put(field, value == null ? null : value.toString())
-        }
-        return out
-    }
-
-    /* A stored value that is absent is "not in the log". A value that is there and
-     * cannot be read, or names another item, is refused: it is not "not exported". */
-    static Map<String, Object> decode(Object stored, String product, String itemKey) {
-        if (stored == null || (stored instanceof String && ((String) stored).isEmpty())) { return null }
-        if (!(stored instanceof String)) {
-            throw new IllegalArgumentException('the stored value is not text but ' + stored.getClass().getSimpleName() + '.')
-        }
-        Object parsed
-        try {
-            parsed = new groovy.json.JsonSlurper().parseText((String) stored)
-        } catch (Exception error) {
-            throw new IllegalArgumentException('the stored value is not valid JSON.')
-        }
-        if (!(parsed instanceof Map)) { throw new IllegalArgumentException('the stored value is not an entry.') }
-        Map<String, Object> found = (Map<String, Object>) parsed
-        if (product != found.get('product') || itemKey != found.get('key')) {
-            throw new IllegalArgumentException('the stored entry names another item.')
-        }
-        return found
-    }
-
-    /* Write one entry and read it back. Only an entry seen again is "recorded". */
-    static Map<String, Object> write(Object settings, String product, String itemKey, Map<String, Object> logEntry) {
-        String key = settingsKey(product, itemKey)
-        try {
-            InvokerHelper.invokeMethod(settings, 'put', [key, JsonOutput.toJson(logEntry)] as Object[])
-        } catch (Throwable error) {
-            return [state: 'failed', reason: 'The export log could not be written: ' + why(error)] as Map<String, Object>
-        }
-        try {
-            Map<String, Object> back = decode(InvokerHelper.invokeMethod(settings, 'get', key), product, itemKey)
-            if (back == null || back.get('exportedAt') != logEntry.get('exportedAt')) {
-                return [state: 'unknown', reason: 'The export log entry was written but not seen again on reading it back.'] as Map<String, Object>
-            }
-            return [state: 'recorded', entry: back, label: label(back), detail: detail(back)] as Map<String, Object>
-        } catch (Throwable error) {
-            return [state: 'unknown', reason: 'The export log entry was written but could not be read back: ' + why(error)] as Map<String, Object>
-        }
-    }
-
-    /* One read per item. Failures are collected, never folded into "not exported". */
-    static Map<String, Object> read(Object settings, String product, List<String> itemKeys) {
-        Map<String, Map<String, Object>> entries = new LinkedHashMap<String, Map<String, Object>>()
-        List<String> failures = new ArrayList<String>()
-        for (String itemKey : itemKeys) {
-            if (itemKey == null) { continue }
-            try {
-                Map<String, Object> found = decode(InvokerHelper.invokeMethod(settings, 'get', settingsKey(product, itemKey)), product, itemKey)
-                if (found != null) { entries.put(itemKey, found) }
-            } catch (IllegalArgumentException refusal) {
-                failures.add(itemKey + ': ' + refusal.getMessage())
-            } catch (Throwable error) {
-                failures.add(itemKey + ': ' + why(error))
-            }
-        }
-        return [entries: entries, failures: failures] as Map<String, Object>
-    }
-
-    /* The failures of a read in one sentence, the first few named. */
-    static String failureLine(List<String> failures, String noun) {
-        if (failures.isEmpty()) { return null }
-        List<String> shown = failures.size() > MAX_FAILURES_SHOWN ? failures.subList(0, MAX_FAILURES_SHOWN) : failures
-        return 'The export log could not be read for ' + failures.size() + ' ' + noun + '(s), so they are not marked ' +
-            'even if they were exported: ' + shown.join('; ') + (failures.size() > shown.size() ? '; ...' : '')
-    }
-
-    static String label(Map<String, Object> logEntry) {
-        String stamp = text(logEntry.get('exportedAt'))
-        String day = stamp == null ? '?' : (stamp.length() >= 10 ? stamp.substring(0, 10) : stamp)
-        String parent = text(logEntry.get('parentTitle'))
-        return 'exported ' + day + ' to ' + (text(logEntry.get('spaceKey')) ?: '?') + (parent == null ? '' : ' / ' + parent)
-    }
-
-    static String detail(Map<String, Object> logEntry) {
-        String target = text(logEntry.get('target'))
-        String parent = text(logEntry.get('parentTitle'))
-        return 'Exported ' + (text(logEntry.get('exportedAt')) ?: 'at an unknown time') +
-            ' by ' + (text(logEntry.get('by')) ?: 'an unknown user') + ' to ' +
-            (target == null ? '' : target + ', ') + 'space ' + (text(logEntry.get('spaceKey')) ?: '?') +
-            ', page "' + (text(logEntry.get('title')) ?: '?') + '"' +
-            (parent == null ? '' : ' under "' + parent + '"') +
-            '. From the export log of this instance; the overview check reads the overview itself.'
-    }
-
-    private static String text(Object value) {
-        if (value == null) { return null }
-        String out = value.toString().trim()
-        return out.isEmpty() ? null : out
-    }
-
-    private static String why(Throwable error) {
-        String message = error.getMessage()
-        return error.getClass().getSimpleName() + (message == null || message.isEmpty() ? '' : ': ' + message)
-    }
-}
+// @include shared/configscan/ExportLog.groovy
 
 /* =============================================================================
  * END OF THE CONFLUENCE-FREE BLOCK
@@ -6382,6 +3463,8 @@ class ExportLog {
  * exercises the shipped source instead of a copy that can drift. Everything below
  * touches Confluence and can only be verified on an instance.
  * ========================================================================== */
+
+// @include shared/configscan/SalReadOnly.groovy
 
 /* =============================================================================
  * The database read path
@@ -6409,16 +3492,11 @@ class ExportLog {
 
 class Db {
 
-    static final String EXECUTOR_FACTORY = "com.atlassian.sal.api.rdbms.TransactionalExecutorFactory"
-    static final String CONNECTION_CALLBACK = "com.atlassian.sal.api.rdbms.ConnectionCallback"
+    static final String EXECUTOR_FACTORY = SalReadOnly.EXECUTOR_FACTORY
+    static final String CONNECTION_CALLBACK = SalReadOnly.CONNECTION_CALLBACK
 
     static String why(Throwable error) {
-        if (error == null) {
-            return null
-        }
-        String message = Pc.text(error.getMessage())
-        String detail = error.getClass().getSimpleName() + (message == null ? "" : " - " + message)
-        return detail.length() > 300 ? detail.substring(0, 300) + " [clamped]" : detail
+        return SalReadOnly.why(error)
     }
 
     /* The factory, or null with the reason in the returned map. Acquisition and
@@ -6453,26 +3531,7 @@ class Db {
         if (executor == null) {
             throw new IllegalStateException("createReadOnly() returned no executor")
         }
-        Object callback = Proxy.newProxyInstance(
-            callbackType.getClassLoader(), [callbackType] as Class[],
-            new InvocationHandler() {
-                Object invoke(Object proxy, Method method, Object[] arguments) {
-                    String name = method.getName()
-                    if (name == "execute") {
-                        return body.call(arguments[0])
-                    }
-                    if (name == "toString") {
-                        return "spaceConfig-callback"
-                    }
-                    if (name == "hashCode") {
-                        return Integer.valueOf(System.identityHashCode(proxy))
-                    }
-                    if (name == "equals") {
-                        return Boolean.valueOf(proxy.is(arguments[0]))
-                    }
-                    return null
-                }
-            })
+        Object callback = SalReadOnly.callback(callbackType, "spaceConfig-callback", body)
         return Pc.duckAll(executor, "execute", [callback] as Object[])
     }
 
@@ -6493,34 +3552,7 @@ class Db {
         out.put("missing", new ArrayList<String>())
         out.put("failure", null)
         try {
-            Set<String> present = new LinkedHashSet<String>()
-            DatabaseMetaData meta = connection.getMetaData()
-            /* Identifier case is a property of the database, not of this file.
-             * Postgres folds unquoted names to lower case and other engines fold
-             * to upper, so both spellings are asked for and the first that
-             * answers wins. */
-            for (String candidate : [table.toLowerCase(Locale.ROOT), table.toUpperCase(Locale.ROOT)]) {
-                ResultSet columns = meta.getColumns(null, null, candidate, null)
-                try {
-                    while (columns.next()) {
-                        String name = columns.getString("COLUMN_NAME")
-                        if (name != null) {
-                            present.add(name.toLowerCase(Locale.ROOT))
-                        }
-                    }
-                } finally {
-                    columns.close()
-                }
-                if (!present.isEmpty()) {
-                    break
-                }
-            }
-            List<String> missing = (List<String>) out.get("missing")
-            for (String column : required) {
-                if (!present.contains(column.toLowerCase(Locale.ROOT))) {
-                    missing.add(column)
-                }
-            }
+            out.put("missing", SalReadOnly.missing(SalReadOnly.columns(connection, table), required))
         } catch (Throwable error) {
             out.put("failure", "The database catalogue could not be read: " + why(error))
         }
@@ -9088,41 +6120,18 @@ spaceConfig(
     Class responseClass = Http.resolveResponseClass()
 
     def refuse = { int status, String stage, String message ->
-        Map<String, Object> payload = new LinkedHashMap<String, Object>()
-        payload.put("ok", Boolean.FALSE)
-        payload.put("written", Boolean.FALSE)
-        payload.put("stage", stage)
-        payload.put("error", message)
-        payload.put("executionMs", Long.valueOf(System.currentTimeMillis() - started))
-        return Http.build(responseClass, status,
-            JsonOutput.prettyPrint(JsonOutput.toJson(payload)), Http.JSON, null)
+        return Http.failure(responseClass, status, stage, message, started)
     }
 
     def answer = { Map<String, Object> data ->
-        data.put("executionMs", Long.valueOf(System.currentTimeMillis() - started))
-        return Http.ok(responseClass, JsonOutput.prettyPrint(JsonOutput.toJson(data)), Http.JSON)
+        return Http.answer(responseClass, data, started)
     }
 
-    String requestBody = body == null ? null : body.toString()
-    if (requestBody == null || requestBody.trim().isEmpty()) {
-        return refuse(400, "request", "The request body is empty. The export payload is expected as JSON.")
+    Map<String, Object> received = Cx.readRequest(body)
+    if (!received.containsKey("request")) {
+        return refuse(((Integer) received.get("status")).intValue(), "request", (String) received.get("error"))
     }
-    if (requestBody.length() > Cx.MAX_PAYLOAD_CHARS) {
-        return refuse(413, "request", "The export payload exceeds " +
-            String.valueOf(Cx.MAX_PAYLOAD_CHARS) + " characters.")
-    }
-
-    Object parsed = null
-    try {
-        parsed = new JsonSlurper().parseText(requestBody)
-    } catch (Exception error) {
-        return refuse(400, "request", "The request body is not valid JSON: " + error.getClass().getSimpleName())
-    }
-    if (!(parsed instanceof Map)) {
-        return refuse(400, "request", "The request body must be a JSON object.")
-    }
-
-    Map<String, Object> request = Cx.copyMap((Map<?, ?>) parsed)
+    Map<String, Object> request = (Map<String, Object>) received.get("request")
 
     /* ---- Staged lookups ---------------------------------------------------- */
 
@@ -9347,21 +6356,10 @@ spaceConfig(
         if (minimalParentTitle.length() > Cx.MAX_TITLE_CHARS) {
             return refuse(400, "minimal", "The overview page title exceeds " + Cx.MAX_TITLE_CHARS + " characters.")
         }
-        List<String> minimalKeys = new ArrayList<String>()
-        Object rawKeys = request.get("keys")
-        if (rawKeys instanceof List) {
-            for (Object rawKey : (List) rawKeys) {
-                String key = Pc.text(rawKey)
-                if (key != null && !minimalKeys.contains(key)) {
-                    minimalKeys.add(key)
-                }
-            }
-        }
-        if (minimalKeys.isEmpty()) {
-            return refuse(400, "minimal", "No space was selected for the minimal table. Nothing is written.")
-        }
-        if (minimalKeys.size() > MinimalReport.MAX_KEYS) {
-            return refuse(400, "minimal", "More than " + MinimalReport.MAX_KEYS + " spaces in one request. Nothing is written.")
+        List<String> minimalKeys = MinimalReport.requestedKeys(request.get("keys"))
+        String minimalKeysProblem = MinimalReport.keysProblem(minimalKeys)
+        if (minimalKeysProblem != null) {
+            return refuse(400, "minimal", minimalKeysProblem)
         }
         PageManager minimalManager = null
         PageService minimalService = null
@@ -9588,26 +6586,11 @@ spaceConfig(
                 Map rebuildOverview = OverviewExport.rebuild("confluence", rebuildParent, overviewSpace, rebuildEntries,
                     { -> overviewRead(rebuildService, rebuildParent) },
                     { Map page, String storage -> overviewSave(rebuildManager, page, storage) })
-                List<Map<String, Object>> rebuildResults = (List<Map<String, Object>>) rebuildOverview.get("results")
-                for (int i = 0; i < parsedPages.size(); i++) {
-                    parsedPages.get(i).putAll(rebuildResults.get(i))
-                }
-                Map<String, Integer> rebuildCounts = OverviewExport.counts(rebuildPages)
-                Map<String, Object> rebuildPayload = new LinkedHashMap<String, Object>()
-                rebuildPayload.put("ok", Boolean.TRUE)
-                rebuildPayload.put("action", "rebuild-overview")
-                rebuildPayload.put("spaceKey", overviewSpace)
-                rebuildPayload.put("parentPageId", rebuildParent)
-                rebuildPayload.put("parentTitle", overviewPage.getTitle())
-                rebuildPayload.put("parentPageUrl", Cw.pageUrl(Cw.instanceIdentity().get("baseUrl"), rebuildParent))
-                rebuildPayload.put("children", Integer.valueOf(childPages.size()))
-                rebuildPayload.put("truncated", Boolean.FALSE)
-                rebuildPayload.put("complete", Boolean.valueOf(rebuildCounts.get("unread") == 0))
-                rebuildPayload.put("overview", [state: rebuildOverview.get("state"), reason: rebuildOverview.get("reason"),
-                    pageVersion: rebuildOverview.get("pageVersion")])
-                rebuildPayload.put("pages", rebuildPages)
-                rebuildPayload.put("counts", rebuildCounts)
-                return answer(rebuildPayload)
+                Map<String, Object> rebuildWhere = [spaceKey: overviewSpace, parentPageId: rebuildParent,
+                    parentTitle: overviewPage.getTitle(),
+                    parentPageUrl: Cw.pageUrl(Cw.instanceIdentity().get("baseUrl"), rebuildParent),
+                    children: Integer.valueOf(childPages.size()), truncated: Boolean.FALSE] as Map<String, Object>
+                return answer(OverviewExport.rebuildAnswer(rebuildWhere, rebuildOverview, parsedPages, rebuildPages))
             })
         } catch (PageExportRejected rejected) {
             return rejected.response
@@ -9765,18 +6748,7 @@ spaceConfig(
              * it: no create, no update, reported to the caller as a failure. A page that
              * would lose an administrator's own text is never produced. */
             if (!read.isWriteAllowed()) {
-                Map<String, Object> refusal = new LinkedHashMap<String, Object>()
-                refusal.put("ok", Boolean.FALSE)
-                refusal.put("written", Boolean.FALSE)
-                refusal.put("stage", "read")
-                refusal.put("error", read.reason)
-                refusal.put("remarkRead", read.outcome)
-                refusal.put("remarkReadDetail", read.asMap())
-                refusal.put("spaceKey", spaceKey)
-                refusal.put("title", title)
-                refusal.put("executionMs", Long.valueOf(System.currentTimeMillis() - started))
-                return Http.build(responseClass, 409,
-                    JsonOutput.prettyPrint(JsonOutput.toJson(refusal)), Http.JSON, null)
+                return Http.json(responseClass, 409, Cx.readRefusal(read, spaceKey, title, started))
             }
 
             /* ---- Parent page from a typed title ------------------------------------ */
@@ -9995,15 +6967,7 @@ spaceConfig(
             response.put("parentTitle", parentPage == null ? null : parentPage.getTitle())
             response.put("parentPageUrl", parentPage == null
                 ? null : Cw.pageUrl(identity.get("baseUrl"), parentPage.getIdAsString()))
-            response.put("parentMove", moveDecision)
-            response.put("parentApplied", parentVerdict.get("applied"))
-            response.put("parentAppliedReason", parentVerdict.get("reason"))
-            response.put("remarkRead", read.outcome)
-            response.put("remarkReadDetail", read.asMap())
-            response.put("remarksRead", Integer.valueOf(outcome.remarksRead))
-            response.put("remarksCarried", Integer.valueOf(outcome.remarksCarried))
-            response.put("orphanedRemarks", Integer.valueOf(outcome.orphanKeys.size()))
-            response.put("orphanedKeys", outcome.orphanKeys)
+            Cx.putWriteOutcome(response, moveDecision, parentVerdict, read, outcome)
             response.put("overview", overview)
             response.put("warnings", outcome.warnings)
 

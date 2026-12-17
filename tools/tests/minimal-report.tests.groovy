@@ -142,7 +142,7 @@ verify(minimal.cell(product, base, 'key', [value: 'A B']).contains('A%20B'), 'th
 /* ---- Jira collectors, against stubs of the platform types they name ---------- */
 if (product == 'jira') {
     File repo = new File(System.getProperty('repoRoot', '.'))
-    String source = new File(repo, 'jira/jiraDCprojectConfig.groovy').getText('UTF-8')
+    String source = new File(repo, 'dist/jira/jiraDCprojectConfig.groovy').getText('UTF-8')
     String functions = source.substring(source.indexOf('Map<String, Object> minimalContext() {'),
         source.indexOf('/* GET ?report=minimal. With project= one project'))
     def collectors = new GroovyShell(getClass().classLoader).evaluate('''
@@ -279,7 +279,7 @@ class ComponentAccessor {
 /* ---- Confluence collectors, against stubs of the platform types they name ------ */
 if (product == 'confluence') {
     File repo = new File(System.getProperty('repoRoot', '.'))
-    String source = new File(repo, 'confluence/confluenceDCspaceConfig.groovy').getText('UTF-8')
+    String source = new File(repo, 'dist/confluence/confluenceDCspaceConfig.groovy').getText('UTF-8')
     String scanSource = source.substring(source.indexOf('class MinimalScan {'),
         source.indexOf('/* =============================================================================\n * REST Endpoint'))
     GroovyClassLoader platform = new GroovyClassLoader(getClass().classLoader)

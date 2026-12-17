@@ -94,6 +94,6 @@ def helpers = { String endpoint ->
     int start = source.indexOf('class ExportLog {')
     source.substring(source.lastIndexOf('/*', start), source.indexOf('\n}\n', start))
 }
-verify(helpers('jira/jiraDCprojectConfig.groovy') == helpers('confluence/confluenceDCspaceConfig.groovy'),
+verify(helpers('dist/jira/jiraDCprojectConfig.groovy') == helpers('dist/confluence/confluenceDCspaceConfig.groovy'),
     'both endpoints ship an identical export log')
 println 'EXPORT LOG ' + product + ': ' + checks + ' checks passed'

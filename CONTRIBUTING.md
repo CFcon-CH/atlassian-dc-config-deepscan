@@ -50,10 +50,36 @@ block out of the endpoint and compiles it together with the test suite, so the s
 exercises the shipped source. Anything you add there is testable offline; anything below it
 is not.
 
+## Shared sources
+
+The project configuration and the space configuration endpoint, the space information
+endpoint and the reachability probe are each deployed as one file, but much of their code is
+the same. That code is kept once, under `shared/configscan/`, and
+`tools/build-config-endpoints.mjs` inlines it into each endpoint:
+
+- `jira/jiraDCprojectConfig.groovy`, `confluence/confluenceDCspaceConfig.groovy`,
+  `confluence/confluenceDCspaceInfo.groovy` and
+  `confluence/tools/spaceConfigReachabilityProbe.groovy` are **templates**. A line
+  `// @include shared/configscan/X.groovy` takes the classes of that file; a line
+  `// @include-members shared/configscan/X.members.groovy` inside a class takes the members
+  of the class that file declares.
+- The deployable files are generated under `dist/`. Never edit them by hand.
+- What differs between the products stays in the template, as a small method the shared code
+  calls (for example `Render.productVersion` or `Cx.sectionHeading`), or as the constants
+  `Pc.PRODUCT`, `Pc.SUBJECT` and `Pc.SUBJECT_TITLE`.
+
+After changing a template or a shared file:
+
+    node tools/build-config-endpoints.mjs          # regenerate dist/
+    node tools/build-config-endpoints.mjs --check  # what CI runs: fails when dist/ is stale
+
+The suites, the parse, scope and type checks and `tools/shared-renderer-drift.py` all run
+against the generated files under `dist/`.
+
 ## Before opening a pull request
 
     # parse check
-    java -cp "$GROOVY_CP" groovy.ui.GroovyMain tools/parsecheck.groovy jira/jiraDCprojectConfig.groovy
+    java -cp "$GROOVY_CP" groovy.ui.GroovyMain tools/parsecheck.groovy dist/jira/jiraDCprojectConfig.groovy
 
 Run `python3 tools/run-config-tests.py` for both configuration endpoints. It runs the
 Overview helper static typecheck, the source-derived functional suites and the endpoint

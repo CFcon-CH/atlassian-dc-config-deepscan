@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -162,6 +163,24 @@ test('lists shared sources in code-unit order and ignores other files', () => {
   }, root => {
     assert.deepEqual(listShared(root), ['C', 'a', 'b'].map(name => `${SHARED_DIR}/${name}.groovy`))
   })
+})
+
+/* The order a directory lists its files in is the file system's: sorted on
+ * one, hashed on another. The list is the same whatever order it comes in. */
+test('lists shared sources in code-unit order whatever order the directory lists them in', t => {
+  const listings = []
+  t.mock.method(fs, 'readdirSync', path => {
+    listings.push(path)
+    return ['notes.md', 'b.groovy', 'a.groovy', 'C.groovy', 'B.groovy']
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.deepEqual(listShared('/repo'), ['B', 'C', 'a', 'b'].map(name => `${SHARED_DIR}/${name}.groovy`))
+    assert.deepEqual(listings, [join('/repo', SHARED_DIR)])
+  } finally {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  }
 })
 
 test('writes, then checks, then detects drift and a missing output', () => {

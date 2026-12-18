@@ -40,7 +40,7 @@
  * INPUT jira/structuredoctor/LiveJiraGateway.groovy
  * INPUT jira/structuredoctor/LiveRepairInfrastructure.groovy
  * INPUT jira/structuredoctor/LiveStructureGateway.groovy
- * INPUT_SHA256 0aaa8419cecedce62713150a1474a2987ec7fee617ef7e1df95b76bfc8144ba6
+ * INPUT_SHA256 8312c325aa72d616d6ad4336a5514d9e44755b16c85c58987ebb0d4edaa097e0
  */
 
 import com.almworks.jira.structure.api.StructureComponents
@@ -82,6 +82,7 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import java.util.function.Supplier
 import org.codehaus.groovy.runtime.InvokerHelper
 import static CoreRepairPolicy.confirmationBlockers
 import static CoreRepairPolicy.freshnessBlockers
@@ -3301,9 +3302,34 @@ class DoctorHttpDecision {
     String error
 }
 
+/* The POST routes and the largest JSON body each accepts. Analyze carries
+ * Automation exports and has its own, larger limit. */
+enum DoctorPostRoute {
+    ANALYZE(DoctorHttpGuard.MAX_ANALYZE_JSON_BYTES),
+    PLAN(DoctorHttpGuard.MAX_JSON_BYTES),
+    APPLY(DoctorHttpGuard.MAX_JSON_BYTES),
+    FIX(DoctorHttpGuard.MAX_JSON_BYTES)
+
+    final int maxJsonBytes
+
+    DoctorPostRoute(int maxJsonBytes) {
+        this.maxJsonBytes = maxJsonBytes
+    }
+}
+
 final class DoctorHttpGuard {
     static final int MAX_JSON_BYTES = 65_536
     static final int MAX_ANALYZE_JSON_BYTES = 23_068_672
+
+    /* The boundary every POST route checks before it reads its body: no
+     * query-string configuration, then a JSON request within the route's
+     * limit. The first rejection wins; the request's content type is only
+     * asked for once the query passed. */
+    static DoctorHttpDecision requirePost(DoctorPostRoute route, Collection<?> queryKeys,
+                                          Supplier<String> contentType, String body) {
+        DoctorHttpDecision query = requireQueryKeys(queryKeys, [])
+        query.allowed ? requireJson(contentType.get(), body, route.maxJsonBytes) : query
+    }
 
     static DoctorHttpDecision requireJson(String contentType, String body) {
         requireJson(contentType, body, MAX_JSON_BYTES)
@@ -5104,31 +5130,23 @@ Closure<Object> respondJson = { int status, Object payload ->
     respond.call(status, JsonOutput.prettyPrint(JsonOutput.toJson(payload)), 'application/json;charset=UTF-8')
 }
 
-Closure<Object> requireJsonRequest = {
-        Object httpRequest, String body, Integer maxBytes = null ->
-    DoctorHttpDecision decision = maxBytes == null ?
-        DoctorHttpGuard.requireJson(httpRequest?.getContentType(), body) :
-        DoctorHttpGuard.requireJson(httpRequest?.getContentType(), body, maxBytes)
+/* A rejected request as its JSON answer; null when the request may go on. */
+Closure<Object> rejection = { DoctorHttpDecision decision ->
     decision.isAllowed() ? null : respondJson.call(
         decision.getStatus(), [ok: false, error: decision.getError()])
 }
 
 Closure<Object> requireQueryKeys = { Object queryParams, Collection<String> allowed ->
-    DoctorHttpDecision decision = DoctorHttpGuard.requireQueryKeys(
-        queryParams?.keySet(), allowed)
-    decision.isAllowed() ? null : respondJson.call(
-        decision.getStatus(), [ok: false, error: decision.getError()])
+    rejection.call(DoctorHttpGuard.requireQueryKeys(queryParams?.keySet(), allowed))
 }
 
-/* The boundary every POST route checks before it reads a byte of its body:
- * no query-string configuration, then a JSON request within the size limit.
- * The first rejection wins and is the answer; null means the request may be
- * read. */
+/* The boundary every POST route checks before it reads a byte of its body,
+ * DoctorHttpGuard.requirePost: no query-string configuration, then a JSON
+ * request within the route's size limit. */
 Closure<Object> rejectJsonPost = {
-        Object queryParams, Object httpRequest, String body, Integer maxBytes = null ->
-    Object queryRejection = requireQueryKeys.call(queryParams, [])
-    if (queryRejection != null) return queryRejection
-    requireJsonRequest.call(httpRequest, body, maxBytes)
+        DoctorPostRoute route, Object queryParams, Object httpRequest, String body ->
+    rejection.call(DoctorHttpGuard.requirePost(route, queryParams?.keySet(),
+        { -> httpRequest?.getContentType() } as Supplier<String>, body))
 }
 
 Closure<String> html = { Object value ->
@@ -5965,9 +5983,8 @@ structureIssueDoctor(httpMethod: 'GET', groups: ["jira-administrators"]) { Objec
 structureIssueDoctorAnalyze(httpMethod: 'POST', groups: ["jira-administrators"]) { Object queryParams, String body, Object httpRequest ->
     ApplicationUser user = authenticationContext.getLoggedInUser()
     if (user == null) return respondJson.call(401, [ok: false, error: 'AUTHENTICATION_REQUIRED'])
-    Object rejection = rejectJsonPost.call(
-        queryParams, httpRequest, body, DoctorHttpGuard.MAX_ANALYZE_JSON_BYTES)
-    if (rejection != null) return rejection
+    Object rejected = rejectJsonPost.call(DoctorPostRoute.ANALYZE, queryParams, httpRequest, body)
+    if (rejected != null) return rejected
     try {
         AnalyzeRequest request = DoctorApplication.parseAnalyzeRequest(
             DoctorHttpGuard.parseJsonObject(body))
@@ -5985,8 +6002,8 @@ structureIssueDoctorAnalyze(httpMethod: 'POST', groups: ["jira-administrators"])
 structureIssueDoctorPlan(httpMethod: 'POST', groups: ["jira-administrators"]) { Object queryParams, String body, Object httpRequest ->
     ApplicationUser user = authenticationContext.getLoggedInUser()
     if (user == null) return respondJson.call(401, [ok: false, error: 'AUTHENTICATION_REQUIRED'])
-    Object rejection = rejectJsonPost.call(queryParams, httpRequest, body)
-    if (rejection != null) return rejection
+    Object rejected = rejectJsonPost.call(DoctorPostRoute.PLAN, queryParams, httpRequest, body)
+    if (rejected != null) return rejected
     try {
         PlanRequest request = DoctorApplication.parsePlanRequest(
             DoctorHttpGuard.parseJsonObject(body))
@@ -6021,8 +6038,8 @@ Closure<Map<String, Object>> repairResultPayload = { RepairCoordinatorResult res
 structureIssueDoctorApply(httpMethod: 'POST', groups: ["jira-administrators"]) { Object queryParams, String body, Object httpRequest ->
     ApplicationUser user = authenticationContext.getLoggedInUser()
     if (user == null) return respondJson.call(401, [ok: false, error: 'AUTHENTICATION_REQUIRED'])
-    Object rejection = rejectJsonPost.call(queryParams, httpRequest, body)
-    if (rejection != null) return rejection
+    Object rejected = rejectJsonPost.call(DoctorPostRoute.APPLY, queryParams, httpRequest, body)
+    if (rejected != null) return rejected
     try {
         RepairCoordinatorResult result = doctorRepairApplication.apply(
             DoctorHttpGuard.parseJsonObject(body), user.getKey())
@@ -6052,8 +6069,8 @@ structureIssueDoctorStatus(httpMethod: 'GET', groups: ["jira-administrators"]) {
 structureIssueDoctorFix(httpMethod: 'POST', groups: ["jira-administrators"]) { Object queryParams, String body, Object httpRequest ->
     ApplicationUser user = authenticationContext.getLoggedInUser()
     if (user == null) return respondJson.call(401, [ok: false, error: 'AUTHENTICATION_REQUIRED'])
-    Object rejection = rejectJsonPost.call(queryParams, httpRequest, body)
-    if (rejection != null) return rejection
+    Object rejected = rejectJsonPost.call(DoctorPostRoute.FIX, queryParams, httpRequest, body)
+    if (rejected != null) return rejected
 
     Map<String, Object> request
     try {

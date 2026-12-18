@@ -1,9 +1,28 @@
 import org.codehaus.groovy.control.MultipleCompilationErrorsException
 
-// Exercise the gate's refusal path as well as the clean endpoint checks in CI.
+// Exercise the gate on the shipped endpoints, its refusal paths and its usage.
 File repo = new File(System.getProperty('repoRoot', '.'))
 File checker = new File(repo, 'tools/config-overview-typecheck.groovy')
 String source = new File(repo, 'dist/confluence/confluenceDCspaceConfig.groovy').getText('UTF-8')
+
+/* Compiled once and run once per call, so the coverage run sees its class
+ * once. Returns what the gate printed. */
+Script gate = new GroovyShell().parse(checker)
+Closure<String> check = { List<String> arguments ->
+    StringWriter printed = new StringWriter()
+    Binding binding = new Binding(arguments as String[])
+    binding.setVariable('out', new PrintWriter(printed))
+    gate.setBinding(binding)
+    gate.run()
+    return printed.toString().trim()
+}
+
+for (String endpoint : ['dist/jira/jiraDCprojectConfig.groovy', 'dist/confluence/confluenceDCspaceConfig.groovy']) {
+    File shipped = new File(repo, endpoint)
+    String printed = check([shipped.path])
+    assert printed == 'OVERVIEW TYPECHECK CLEAN  ' + shipped.path : printed
+}
+
 File broken = File.createTempFile('overview-typecheck-', '.groovy')
 try {
     String original = 'String name = (String) marks.get(0).name'
@@ -13,7 +32,7 @@ try {
         .replace('byte[] decoded =', 'def decoded ='), 'UTF-8')
     boolean refused = false
     try {
-        new GroovyShell(new Binding([args: [broken.absolutePath] as String[]])).evaluate(checker)
+        check([broken.absolutePath])
     } catch (MultipleCompilationErrorsException error) {
         assert error.message.contains('[Static type checking]') : error.message
         assert error.message.contains('java.lang.String#<init>(java.lang.Object, java.lang.String)') : error.message
@@ -23,13 +42,23 @@ try {
     broken.setText(source.replace('class ConfigOverview {', 'class RenamedOverview {'), 'UTF-8')
     boolean missingRefused = false
     try {
-        new GroovyShell(new Binding([args: [broken.absolutePath] as String[]])).evaluate(checker)
+        check([broken.absolutePath])
     } catch (IllegalArgumentException error) {
         assert error.message.contains('extraction markers') : error.message
         missingRefused = true
     }
     assert missingRefused : 'The gate silently skipped missing overview helpers'
-    println 'OVERVIEW TYPECHECK GATE: regression and missing helpers refused'
+    for (List<String> arguments : [[], [broken.absolutePath, broken.absolutePath]]) {
+        boolean usageRefused = false
+        try {
+            check(arguments)
+        } catch (IllegalArgumentException error) {
+            assert error.message == 'Usage: config-overview-typecheck.groovy <configuration-endpoint>' : error.message
+            usageRefused = true
+        }
+        assert usageRefused : 'The gate ran on ' + arguments.size() + ' endpoints'
+    }
+    println 'OVERVIEW TYPECHECK GATE: shipped endpoints clean, regression, missing helpers and bad usage refused'
 } finally {
     assert broken.delete() : 'Could not remove temporary regression source'
 }

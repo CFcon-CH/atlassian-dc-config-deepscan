@@ -2,6 +2,7 @@ import structuredoctor.DoctorBoundaryException
 import structuredoctor.DoctorAutomationEvidence
 import structuredoctor.DoctorHttpDecision
 import structuredoctor.DoctorHttpGuard
+import structuredoctor.DoctorPostRoute
 
 int passed = 0
 int failed = 0
@@ -111,19 +112,59 @@ endpoints.each { Map<String, String> endpoint ->
     String body = section(endpoint)
     ok(endpoint + ' accepts the request object for media-type enforcement',
         body.substring(0, Math.min(body.length(), 300)).contains('Object httpRequest'))
-    ok(endpoint + ' enforces the query and JSON request boundary',
-        body.contains('rejectJsonPost.call(') && body.contains('if (rejection != null) return rejection'))
 }
 
-/* The shared boundary itself: query keys first, then the JSON request. */
-String postBoundary = controller.substring(controller.indexOf('Closure<Object> rejectJsonPost = {'))
-postBoundary = postBoundary.substring(0, postBoundary.indexOf('\n}\n'))
-ok('the POST boundary rejects query-string configuration',
-    postBoundary.contains('requireQueryKeys.call(queryParams, [])'))
-ok('the POST boundary enforces the JSON request boundary',
-    postBoundary.contains('requireJsonRequest.call(httpRequest, body, maxBytes)'))
-ok('the POST boundary checks the query before the body',
-    postBoundary.indexOf('requireQueryKeys') < postBoundary.indexOf('requireJsonRequest'))
+/* Wiring only: each POST route hands its own route to the boundary and returns
+ * the rejection. What the boundary decides is exercised below. */
+[structureIssueDoctorAnalyze: 'ANALYZE', structureIssueDoctorPlan: 'PLAN',
+ structureIssueDoctorApply: 'APPLY', structureIssueDoctorFix: 'FIX'].each { String endpoint, String route ->
+    String body = section(endpoint)
+    String call = "rejectJsonPost.call(DoctorPostRoute.${route}, queryParams, httpRequest, body)"
+    int checked = body.indexOf(call)
+    int read = body.indexOf('parseJsonObject(body)')
+    ok(endpoint + ' checks the POST boundary of its own route before it reads the body',
+        checked > 0 && body.indexOf('if (rejected != null) return rejected') > checked && (read < 0 || read > checked))
+}
+check('the controller has no POST route that skips the boundary',
+    controller.count("httpMethod: 'POST'"), controller.count('rejectJsonPost.call(DoctorPostRoute.'))
+
+/* The POST boundary itself, run with a request double that records whether
+ * the JSON check asked it for its content type. */
+class RequestDouble implements java.util.function.Supplier<String> {
+    final String contentType
+    int asked = 0
+    RequestDouble(String contentType) { this.contentType = contentType }
+    String get() { asked++; contentType }
+}
+
+RequestDouble queried = new RequestDouble('text/plain')
+DoctorHttpDecision queryWins = DoctorHttpGuard.requirePost(
+    DoctorPostRoute.PLAN, ['structureId'], queried, 'x' * (DoctorHttpGuard.MAX_JSON_BYTES + 1))
+check('a query string is rejected before the body is looked at', queryWins.status, 400)
+check('the query rejection is the answer', queryWins.error, 'UNSUPPORTED_QUERY_PARAMETER')
+check('the JSON check is not run once the query is rejected', queried.asked, 0)
+
+DoctorPostRoute.values().each { DoctorPostRoute route ->
+    RequestDouble valid = new RequestDouble('application/json; charset=UTF-8')
+    DoctorHttpDecision proceeds = DoctorHttpGuard.requirePost(route, [], valid, '{"structureId":9}')
+    check(route.name() + ' lets a valid JSON request proceed', proceeds.allowed, true)
+    check(route.name() + ' asked for the content type once', valid.asked, 1)
+    check(route.name() + ' still rejects a form post',
+        DoctorHttpGuard.requirePost(route, null, new RequestDouble('application/x-www-form-urlencoded'), 'a=b').status, 415)
+}
+
+String aboveNormal = 'x' * (DoctorHttpGuard.MAX_JSON_BYTES + 1)
+check('Analyze accepts an export above the limit of the other routes',
+    DoctorHttpGuard.requirePost(DoctorPostRoute.ANALYZE, [], new RequestDouble('application/json'), aboveNormal).allowed, true)
+[DoctorPostRoute.PLAN, DoctorPostRoute.APPLY, DoctorPostRoute.FIX].each { DoctorPostRoute route ->
+    check(route.name() + ' keeps the normal limit',
+        DoctorHttpGuard.requirePost(route, [], new RequestDouble('application/json'), aboveNormal).status, 413)
+}
+check('Analyze keeps a limit of its own',
+    DoctorHttpGuard.requirePost(DoctorPostRoute.ANALYZE, [], new RequestDouble('application/json'),
+        'x' * (DoctorHttpGuard.MAX_ANALYZE_JSON_BYTES + 1)).status, 413)
+check('only Analyze has the larger limit',
+    DoctorPostRoute.values().findAll { it.maxJsonBytes == DoctorHttpGuard.MAX_ANALYZE_JSON_BYTES }, [DoctorPostRoute.ANALYZE])
 
 ['structureIssueDoctor', 'structureIssueDoctorStatus'].each { String endpoint ->
     String body = section(endpoint)

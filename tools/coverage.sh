@@ -72,6 +72,11 @@ done
 # The tool that finds those lines has its own suite.
 covered executable-lines "*" "" tools/tests/executable-lines.tests.groovy
 
+# The checks CI runs on every endpoint, each run in process by its suite.
+for tool in parsecheck scopecheck config-overview-typecheck; do
+  covered "$tool" "*" "" "tools/tests/$tool.tests.groovy"
+done
+
 # The Structure Doctor modules, compiled the way CI compiles them.
 mkdir -p "$OUT/doctor-classes"
 mapfile -t SOURCES < <(find jira/structuredoctor -maxdepth 1 -name '*.groovy' -print | sort)

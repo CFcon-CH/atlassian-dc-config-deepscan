@@ -7,7 +7,8 @@ import test from 'node:test'
 
 import { ENDPOINTS, buildAll, repoRoot } from '../build-config-endpoints.mjs'
 import {
-  CUTS, CUT_IMPORTS, CoverageError, blockRange, cutText, genericXml, main, merge, parseJacoco, run, summary, syntaxOnly,
+  CUTS, CUT_IMPORTS, CoverageError, SCRIPT_PATHS, blockRange, cutText, genericXml, initialiserRan, main, merge, parseJacoco,
+  run, summary, syntaxOnly,
 } from '../config-coverage.mjs'
 
 const tool = join(repoRoot, 'tools', 'config-coverage.mjs')
@@ -134,6 +135,41 @@ test('maps JaCoCo lines of the block to the file and line they came from', () =>
   // The header line 2 and line 999999 have no source; nothing else was added.
   const reported = [...sources.values()].reduce((sum, file) => sum + file.size, 0)
   assert.equal(reported, 4 + 2 + 1 + 3)
+})
+
+test('the command-line tools with a suite are reported under their own paths', () => {
+  const tools = ['config-overview-typecheck', 'executable-lines', 'parsecheck', 'scopecheck']
+  assert.deepEqual(Object.keys(SCRIPT_PATHS).filter(name => !name.startsWith('userMacro')),
+    tools.map(name => `${name}.groovy`))
+  const line = name => readFileSync(join(repoRoot, `tools/${name}.groovy`), 'utf8').split('\n')
+    .findIndex(text => text.trim().startsWith('println')) + 1
+  const reports = tools.map(name => ({ pkg: '', name: `${name}.groovy`, lines: [{ nr: line(name), covered: true }] }))
+  const sources = merge(repoRoot, [], reports, {}, () => '')
+  assert.deepEqual([...sources.keys()].sort(), tools.map(name => `tools/${name}.groovy`))
+  for (const name of tools) assert.deepEqual([...sources.get(`tools/${name}.groovy`)], [[line(name), true]], name)
+})
+
+test('a line JaCoCo places past the end of the source is no line to cover', () => {
+  const toolLines = readFileSync(join(repoRoot, 'tools/executable-lines.groovy'), 'utf8').split('\n')
+  const statement = toolLines.findIndex(text => text.trim() === 'return null') + 1
+  const sources = merge(repoRoot, [], [{
+    pkg: '', name: 'executable-lines.groovy',
+    lines: [{ nr: statement, covered: false }, { nr: toolLines.length + 10, covered: true }],
+  }], {}, () => '')
+  assert.deepEqual([...sources.get('tools/executable-lines.groovy')], [[statement, false]])
+})
+
+test('a method without an instruction counter did not run, and only an initialiser runs with its class', () => {
+  const [file] = parseJacoco(`<report><package name=""><class name="Cx" sourcefilename="x.groovy">
+<method name="render" desc="()V" line="3"></method>
+<method name="&lt;init&gt;" desc="()V"><counter type="INSTRUCTION" missed="0" covered="2"/></method></class>
+<sourcefile name="x.groovy"></sourcefile></package></report>`)
+  assert.deepEqual(file.classes, [{ name: 'Cx', ran: ['<init>'] }])
+  const ran = new Set(['<clinit>', '<init>', 'render'])
+  assert.equal(initialiserRan({ kind: 'instance', statics: [] }, ran), true)
+  for (const kind of [undefined, 'statement', 'Static']) {
+    assert.equal(initialiserRan({ kind, statics: [] }, ran), false, `kind ${kind}`)
+  }
 })
 
 test('only a line of nothing but syntax is filtered', () => {

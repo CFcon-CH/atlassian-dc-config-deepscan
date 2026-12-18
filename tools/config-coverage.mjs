@@ -18,16 +18,25 @@
 //
 //   report <out.xml> <input>...
 //       Writes SonarQube generic test coverage. An input is a JaCoCo XML report,
-//       or <file>=<lines> with the statement lines tools/executable-lines.groovy
+//       or <file>=<lines> with the executable lines tools/executable-lines.groovy
 //       printed for a generated endpoint or a Groovy source.
 //
 // What counts as a line to cover, so the number cannot flatter:
-// - A line that starts a statement, as SonarQube's own Java analysis counts
-//   executable lines. Where the statement lines of a file are given, those are
-//   the lines to cover, covered when JaCoCo saw an instruction on them run.
-//   Without them every line JaCoCo reports is a line to cover. JaCoCo alone
-//   would also count a closing brace that holds nothing but the jump Groovy
-//   emits after a return, which no test can ever reach.
+// - Every line JaCoCo saw an instruction on, covered when one of them ran,
+//   and every line tools/executable-lines.groovy names for a file: where a
+//   statement or a field initialiser that runs code starts. The syntax tree is
+//   what names the lines of code no suite compiles, above all the product half
+//   of each endpoint; JaCoCo's lines are never dropped for it.
+// - Not a line that holds nothing but syntax - closing brackets, `try {`,
+//   `} else {`, `} finally {`. Groovy puts the jump after a return or the end
+//   of a catch on such a line, an instruction no test can ever reach that has
+//   no statement in the source.
+// - Groovy gives a static initialiser that is not final, and every instance
+//   initialiser, no line in the bytecode. Such an initialiser is covered when
+//   its class, in the block a suite compiled, ran what shows the initialiser
+//   ran (initialiserRan): the class initialiser, a constructor, or - where the
+//   constructor is the one Groovy generates, which JaCoCo leaves out - a
+//   method that runs on an instance. Otherwise it is not covered.
 // - The product half of an endpoint, which no offline suite can compile, is
 //   in that count and reported as not covered.
 // - A line that two endpoints share (shared/configscan) is covered when the run
@@ -106,17 +115,38 @@ export function cutText(endpointText, cut, suiteText) {
   return `${[...head, ...lines.slice(start - 1, end)].join('\n')}\n${suiteText}`
 }
 
-/* JaCoCo XML: per package and source file, which lines ran. */
+const ranInstructions = body => Number(/<counter type="INSTRUCTION" missed="\d+" covered="(\d+)"\/>/.exec(body)?.[1] ?? 0) > 0
+
+/* The methods of a class that ran an instruction, <clinit> and <init>
+ * included. JaCoCo leaves out what it filters, such as a constructor Groovy
+ * generated. */
+const ranMethods = body => [...body.matchAll(/<method name="([^"]+)"[^>]*>([\s\S]*?)<\/method>/g)]
+  .filter(method => ranInstructions(method[2]))
+  .map(method => method[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>'))
+
+/* JaCoCo XML: per package and source file, which lines ran and which methods
+ * of the file's classes ran. */
 export function parseJacoco(xml) {
   const files = []
   for (const pkg of xml.matchAll(/<package name="([^"]*)">([\s\S]*?)<\/package>/g)) {
+    const classes = [...pkg[2].matchAll(/<class name="([^"]+)" sourcefilename="([^"]+)"(?:\/>|>([\s\S]*?)<\/class>)/g)]
     for (const source of pkg[2].matchAll(/<sourcefile name="([^"]+)">([\s\S]*?)<\/sourcefile>/g)) {
       const lines = [...source[2].matchAll(/<line nr="(\d+)" mi="\d+" ci="(\d+)"/g)]
         .map(line => ({ nr: Number(line[1]), covered: Number(line[2]) > 0 }))
-      files.push({ pkg: pkg[1], name: source[1], lines })
+      const ran = classes.filter(cls => cls[2] === source[1]).map(cls => ({ name: cls[1], ran: ranMethods(cls[3] ?? '') }))
+      files.push({ pkg: pkg[1], name: source[1], lines, classes: ran })
     }
   }
   return files
+}
+
+/* Whether a field initialiser ran, by what tools/executable-lines.groovy says
+ * shows it, from the methods of its class that ran. */
+export function initialiserRan(line, ran) {
+  if (line.kind === 'static') return ran.has('<clinit>')
+  if (line.kind === 'instance') return ran.has('<init>')
+  if (line.kind === 'object') return [...ran].some(name => name !== '<clinit>' && !line.statics.includes(name))
+  return false
 }
 
 function record(sources, origin, covered) {
@@ -125,9 +155,14 @@ function record(sources, origin, covered) {
   lines.set(origin.line, lines.get(origin.line) === true || covered)
 }
 
+/* A line that holds nothing but syntax: closing brackets, `try {`,
+ * `} else {`, `} finally {`. */
+export const syntaxOnly = text => /^(?:[)\]}][)\]};,\s]*|(?:\}\s*)?(?:try|else|finally)\s*\{)?$/.test(text.trim())
+
 /* What JaCoCo saw, per file as it ran: a generated endpoint under its output
  * path and only inside its product-free block, anything else under the source
- * path its package names. Test code and runtime-only classes are dropped. */
+ * path its package names. Test code and runtime-only classes are dropped.
+ * Returns path -> { block, lines: line -> covered, classes: name -> ran }. */
 function measured(root, built, reports) {
   const blocks = new Map(built.map(result => [result.output, { start: 0, end: -1 }]))
   for (const cut of CUTS) {
@@ -140,34 +175,63 @@ function measured(root, built, reports) {
     const path = generated?.output ?? (dir ? `${dir}/${file.name}` : SCRIPT_PATHS[file.name] ?? file.name)
     if (!generated && (path.includes('/tests/') || !existsSync(join(root, path)))) continue
     const block = blocks.get(path) ?? { start: 1, end: Infinity }
-    const lines = runs.get(path) ?? new Map()
-    runs.set(path, lines)
+    const run = runs.get(path) ?? { block, lines: new Map(), classes: new Map() }
+    runs.set(path, run)
     for (const line of file.lines) {
-      if (line.nr >= block.start && line.nr <= block.end) lines.set(line.nr, lines.get(line.nr) === true || line.covered)
+      if (line.nr >= block.start && line.nr <= block.end) run.lines.set(line.nr, run.lines.get(line.nr) === true || line.covered)
+    }
+    for (const cls of file.classes ?? []) {
+      const ran = run.classes.get(cls.name) ?? new Set()
+      run.classes.set(cls.name, new Set([...ran, ...cls.ran]))
     }
   }
   return runs
 }
 
+/* One line of tools/executable-lines.groovy: a statement, or an initialiser
+ * with what shows it ran. */
+function parseExecutable(text) {
+  const [nr, kind, owner, statics] = text.trim().split(/\s+/)
+  return { nr: Number(nr), kind, owner, statics: statics ? statics.split(',') : [] }
+}
+
 /* Coverage per maintained source file: path -> (line -> covered). */
-export function merge(root, built, reports, statementLines, read) {
+export function merge(root, built, reports, executableLines, read) {
   const runs = measured(root, built, reports)
   const sources = new Map()
+  const texts = new Map()
   const place = (path, nr) => {
     const generated = built.find(result => result.output === path)
     return generated ? generated.origins[nr - 1] : { path, line: nr }
   }
-  for (const [path, file] of Object.entries(statementLines)) {
-    const ran = runs.get(path) ?? new Map()
+  const sourceLine = (path, nr) => {
+    if (!texts.has(path)) {
+      const generated = built.find(result => result.output === path)
+      texts.set(path, linesOf(generated ? generated.text : readFileSync(join(root, path), 'utf8')))
+    }
+    return texts.get(path)[nr - 1] ?? ''
+  }
+  const empty = { block: { start: 0, end: -1 }, lines: new Map(), classes: new Map() }
+  for (const [path, file] of Object.entries(executableLines)) {
+    const run = runs.get(path) ?? empty
     runs.delete(path)
-    for (const text of linesOf(read(file))) {
-      const origin = text.trim() ? place(path, Number(text)) : null
-      if (origin) record(sources, origin, ran.get(Number(text)) === true)
+    const named = new Set()
+    for (const line of linesOf(read(file)).filter(text => text.trim()).map(parseExecutable)) {
+      const origin = place(path, line.nr)
+      if (!origin) continue
+      named.add(line.nr)
+      const compiled = line.nr >= run.block.start && line.nr <= run.block.end
+      const initialiser = compiled && run.classes.has(line.owner) && initialiserRan(line, run.classes.get(line.owner))
+      record(sources, origin, run.lines.get(line.nr) === true || initialiser)
+    }
+    for (const [nr, covered] of run.lines) {
+      const origin = named.has(nr) || syntaxOnly(sourceLine(path, nr)) ? null : place(path, nr)
+      if (origin) record(sources, origin, covered)
     }
   }
-  for (const [path, lines] of runs) {
-    for (const [nr, covered] of lines) {
-      const origin = place(path, nr)
+  for (const [path, run] of runs) {
+    for (const [nr, covered] of run.lines) {
+      const origin = syntaxOnly(sourceLine(path, nr)) ? null : place(path, nr)
       if (origin) record(sources, origin, covered)
     }
   }

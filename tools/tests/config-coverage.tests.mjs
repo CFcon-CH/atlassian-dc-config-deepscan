@@ -7,7 +7,7 @@ import test from 'node:test'
 
 import { ENDPOINTS, buildAll, repoRoot } from '../build-config-endpoints.mjs'
 import {
-  CUTS, CUT_IMPORTS, CoverageError, blockRange, cutText, genericXml, main, merge, parseJacoco, run, summary,
+  CUTS, CUT_IMPORTS, CoverageError, blockRange, cutText, genericXml, main, merge, parseJacoco, run, summary, syntaxOnly,
 } from '../config-coverage.mjs'
 
 const tool = join(repoRoot, 'tools', 'config-coverage.mjs')
@@ -65,56 +65,136 @@ const JACOCO = `<?xml version="1.0"?><report name="x">
 </sourcefile>
 <sourcefile name="Script1.groovy"><line nr="1" mi="0" ci="1" mb="0" cb="0"/></sourcefile>
 <sourcefile name="export-log.tests.groovy"><line nr="1" mi="0" ci="1" mb="0" cb="0"/></sourcefile>
-<sourcefile name="executable-lines.groovy"><line nr="40" mi="0" ci="1" mb="0" cb="0"/></sourcefile>
+<sourcefile name="executable-lines.groovy"><line nr="TOOL_LINE" mi="0" ci="1" mb="0" cb="0"/></sourcefile>
 </package>
-<package name="structuredoctor"><sourcefile name="CoreSupport.groovy"><line nr="5" mi="1" ci="0" mb="0" cb="0"/></sourcefile></package>
+<package name="structuredoctor"><sourcefile name="CoreSupport.groovy"><line nr="8" mi="1" ci="0" mb="0" cb="0"/></sourcefile></package>
 <package name="org/codehaus/groovy/runtime"><sourcefile name="InvokerHelper.java"><line nr="5" mi="0" ci="1" mb="0" cb="0"/></sourcefile></package>
 </report>`
+
+/* The first line of a generated block, from `from` on, whose text passes. */
+function lineWhere(result, from, to, predicate) {
+  const lines = result.text.split('\n')
+  for (let nr = from; nr <= to; nr += 1) {
+    if (result.origins[nr - 1] && predicate(lines[nr - 1].trim())) return nr
+  }
+  throw new Error(`no such line in ${result.output}`)
+}
 
 test('maps JaCoCo lines of the block to the file and line they came from', () => {
   const built = buildAll(repoRoot)
   const jira = built.find(result => result.output === JIRA.output)
   const lines = jira.text.split('\n')
   const { start, end } = blockRange(lines, JIRA)
-  const lineIn = start + 1
-  const lineMiss = start + 2
+  const lineIn = lineWhere(jira, start, end, text => text.startsWith('return '))
+  const lineMiss = lineWhere(jira, start, end, text => text.startsWith('static final '))
+  const lineBrace = lineWhere(jira, lineIn, end, text => text === '}')
   const lineOut = end + 5
-  const xml = JACOCO.replace('LINE_IN', lineIn).replace('LINE_MISS', lineMiss).replace('LINE_OUT', lineOut)
+  const xml = JACOCO.replace('LINE_IN', lineIn).replace('LINE_MISS', lineMiss).replace('LINE_OUT', lineOut).replace('TOOL_LINE', 40)
+    .replace('<line nr="1" mi="0" ci="1"', `<line nr="${lineBrace}" mi="0" ci="1"`)
   const reports = parseJacoco(xml)
   assert.deepEqual(reports.map(file => `${file.pkg}|${file.name}`), [
     '|jiraDCprojectConfig.groovy', '|Script1.groovy', '|export-log.tests.groovy', '|executable-lines.groovy',
     'structuredoctor|CoreSupport.groovy', 'org/codehaus/groovy/runtime|InvokerHelper.java',
   ])
-  // Where statement lines are given, they are the lines to cover and JaCoCo
-  // only says which of them ran; a statement past the block never runs here.
-  const statements = {
+  // The executable lines name what JaCoCo cannot see; a statement past the
+  // block never runs here. JaCoCo's own lines are kept beside them.
+  const executable = {
     [JIRA.output]: `${lineIn}\n${lineOut}\n${end + 1}\n\n2\n999999\n`,
     'tools/executable-lines.groovy': '40\n41\n',
     'jira/dashboardFilterEditor.groovy': '3\n',
   }
-  const extra = [
-    { pkg: 'structuredoctor', name: 'CoreSupport.groovy', lines: [{ nr: 5, covered: true }, { nr: 6, covered: false }] },
-  ]
-  const sources = merge(repoRoot, built, [...reports, ...extra], statements, text => text)
+  const support = readFileSync(join(repoRoot, 'jira/structuredoctor/CoreSupport.groovy'), 'utf8').split('\n')
+  const code = support.map((text, index) => (syntaxOnly(text) || text.trim().startsWith('@') ? 0 : index + 1)).filter(Boolean)
+  const brace = support.findIndex(text => text.trim() === '}') + 1
+  const extra = [{
+    pkg: 'structuredoctor', name: 'CoreSupport.groovy',
+    lines: [{ nr: code[0], covered: true }, { nr: code[1], covered: false }, { nr: brace, covered: false }],
+  }]
+  const sources = merge(repoRoot, built, [...reports, ...extra], executable, text => text)
   const origin = nr => jira.origins[nr - 1]
   const at = nr => sources.get(origin(nr).path).get(origin(nr).line)
   assert.equal(at(lineIn), true)
-  assert.equal(sources.get(origin(lineMiss).path)?.get(origin(lineMiss).line), undefined,
-    'a line JaCoCo reports but no statement starts on is not a line to cover')
+  assert.equal(at(lineMiss), false, 'a line JaCoCo reports is a line to cover even where the syntax tree names none')
+  assert.equal(sources.get(origin(lineBrace).path)?.get(origin(lineBrace).line), undefined,
+    'a line of nothing but syntax is not a line to cover, even where Groovy put an instruction on it')
   assert.equal(at(lineOut), false, 'the product half is reported, as not covered, even where a suite ran past it')
   assert.equal(at(end + 1), false)
   assert.equal(sources.get('tools/executable-lines.groovy').get(40), true)
   assert.equal(sources.get('tools/executable-lines.groovy').get(41), false)
   assert.equal(sources.get('jira/dashboardFilterEditor.groovy').get(3), false, 'a file no suite ran is reported')
-  // Without statement lines every line JaCoCo reports counts; two runs of one file merge.
-  assert.deepEqual([...sources.get('jira/structuredoctor/CoreSupport.groovy')], [[5, true], [6, false]])
+  // Without executable lines every line JaCoCo reports counts but syntax;
+  // two runs of one file merge.
+  const byLine = (left, right) => left[0] - right[0]
+  assert.deepEqual([...sources.get('jira/structuredoctor/CoreSupport.groovy')].sort(byLine),
+    [[8, false], [code[0], true], [code[1], false]].sort(byLine))
   for (const path of sources.keys()) {
     assert.ok(!path.includes('/tests/') && !path.startsWith('dist/'), path)
     assert.ok(!['Script1.groovy', 'InvokerHelper.java', 'export-log.tests.groovy'].includes(path), path)
   }
   // The header line 2 and line 999999 have no source; nothing else was added.
   const reported = [...sources.values()].reduce((sum, file) => sum + file.size, 0)
-  assert.equal(reported, 3 + 2 + 1 + 2)
+  assert.equal(reported, 4 + 2 + 1 + 3)
+})
+
+test('only a line of nothing but syntax is filtered', () => {
+  for (const text of ['', '   ', '}', '    })', '  ]', '),', '}]);', 'try {', '} else {', '}else{', '} finally {', '  else {']) {
+    assert.equal(syntaxOnly(text), true, JSON.stringify(text))
+  }
+  for (const text of ['} catch (Exception e) {', '} else if (x) {', '}.join()', '} as Set', 'return x', 'x)',
+    'static final Pattern P = Pattern.compile("}")', 'default:', 'try { run() }']) {
+    assert.equal(syntaxOnly(text), false, JSON.stringify(text))
+  }
+})
+
+/* Cx.members.groovy:168, `static final Pattern TBODY = Pattern.compile(...)`,
+ * runs in <clinit>. JaCoCo sees it run; the syntax tree once did not name it,
+ * and the line fell out of the generic report and so out of Sonar's count. */
+test('an initialiser JaCoCo saw run is in the generic report, covered', () => {
+  const built = buildAll(repoRoot)
+  const jira = built.find(result => result.output === JIRA.output)
+  const { start, end } = blockRange(jira.text.split('\n'), JIRA)
+  const tbody = jira.origins.findIndex(origin => origin?.path === 'shared/configscan/Cx.members.groovy' && origin.line === 168) + 1
+  assert.ok(tbody >= start && tbody <= end, 'TBODY is in the block a suite compiles')
+  assert.match(jira.text.split('\n')[tbody - 1], /static final java\.util\.regex\.Pattern TBODY = /)
+  const jacoco = cls => parseJacoco(`<report><package name=""><class name="Cx" sourcefilename="jiraDCprojectConfig.groovy">
+<method name="&lt;clinit&gt;" desc="()V" line="${tbody}"><counter type="INSTRUCTION" missed="0" covered="${cls}"/></method>
+<method name="&lt;init&gt;" desc="()V"><counter type="INSTRUCTION" missed="3" covered="0"/></method></class>
+<sourcefile name="jiraDCprojectConfig.groovy">${cls ? `<line nr="${tbody}" mi="0" ci="15" mb="0" cb="0"/>` : ''}</sourcefile></package></report>`)
+  const report = (reports, lines) => genericXml(merge(repoRoot, built, reports, { [JIRA.output]: lines }, text => text))
+  const tbodyLine = covered => `    <lineToCover lineNumber="168" covered="${covered}"/>`
+  const cxFile = xml => xml.split('  <file path="shared/configscan/Cx.members.groovy">')[1]?.split('  </file>')[0] ?? ''
+
+  // The syntax tree names only another line: JaCoCo's line stays in the count.
+  const statementOnly = report(jacoco(15), `${start + 1}\n`)
+  assert.ok(cxFile(statementOnly).includes(tbodyLine(true)), statementOnly)
+  // The syntax tree names the initialiser: covered by JaCoCo's line or by
+  // <clinit> having run, not covered when neither ran.
+  assert.ok(cxFile(report(jacoco(15), `${tbody} static Cx\n`)).includes(tbodyLine(true)))
+  assert.ok(cxFile(report(jacoco(0), `${tbody} static Cx\n`)).includes(tbodyLine(false)))
+  const classOnly = parseJacoco(`<report><package name=""><class name="Cx" sourcefilename="jiraDCprojectConfig.groovy">
+<method name="&lt;clinit&gt;" desc="()V"><counter type="INSTRUCTION" missed="0" covered="4"/></method></class>
+<sourcefile name="jiraDCprojectConfig.groovy"></sourcefile></package></report>`)
+  assert.deepEqual(classOnly[0].classes, [{ name: 'Cx', ran: ['<clinit>'] }])
+  assert.ok(cxFile(report(classOnly, `${tbody} static Cx\n`)).includes(tbodyLine(true)),
+    'an initialiser Groovy gave no line is covered when its class initialiser ran')
+  assert.ok(cxFile(report(classOnly, `${tbody} instance Cx\n`)).includes(tbodyLine(false)),
+    'an instance initialiser needs a constructor to have run')
+  // Groovy's generated constructor is not in the report: a method that runs
+  // on an instance stands in for it, a static one does not.
+  const methods = (...ran) => [{ pkg: '', name: 'jiraDCprojectConfig.groovy', lines: [], classes: [{ name: 'Cx', ran }] }]
+  assert.ok(cxFile(report(methods('<clinit>', 'render'), `${tbody} object Cx\n`)).includes(tbodyLine(true)))
+  assert.ok(cxFile(report(methods('<clinit>', 'render'), `${tbody} object Cx parse,render\n`)).includes(tbodyLine(false)))
+  assert.ok(cxFile(report(methods('<init>'), `${tbody} object Cx render\n`)).includes(tbodyLine(true)))
+  assert.ok(cxFile(report(methods('<clinit>'), `${tbody} object Cx\n`)).includes(tbodyLine(false)))
+  assert.ok(cxFile(report(methods('render'), `${tbody} object Other\n`)).includes(tbodyLine(false)), 'another class ran')
+  // In code no suite compiles, the class having run elsewhere does not count.
+  const confluence = built.find(result => result.output === CUTS[1].output)
+  const product = lineWhere(confluence, blockRange(confluence.text.split('\n'), CUTS[1]).end + 1, Infinity,
+    text => text.startsWith('static final '))
+  const outside = merge(repoRoot, built, [{ pkg: '', name: 'confluenceDCspaceConfig.groovy', lines: [],
+    classes: [{ name: 'Cx', ran: ['<clinit>', '<init>'] }] }], { [CUTS[1].output]: `${product} static Cx\n` }, text => text)
+  const productOrigin = confluence.origins[product - 1]
+  assert.equal(outside.get(productOrigin.path).get(productOrigin.line), false)
 })
 
 test('a shared line is covered when either endpoint covered it', () => {
@@ -201,7 +281,9 @@ test('cut and report from the command line', () => {
     assert.ok(readFileSync(out, 'utf8').endsWith(readFileSync(join(repoRoot, JIRA.suite), 'utf8')))
 
     const jacoco = join(dir, 'jacoco.xml')
-    writeFileSync(jacoco, JACOCO.replace(/LINE_\w+/g, '1'))
+    const toolLine = readFileSync(join(repoRoot, 'tools/executable-lines.groovy'), 'utf8').split('\n')
+      .findIndex(text => text.trim() === 'return null') + 1
+    writeFileSync(jacoco, JACOCO.replace(/LINE_\w+/g, '1').replace('TOOL_LINE', toolLine))
     const statements = join(dir, 'statements.txt')
     writeFileSync(statements, '')
     const report = join(dir, 'report', 'groovy.xml')

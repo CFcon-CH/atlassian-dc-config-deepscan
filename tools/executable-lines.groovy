@@ -1,5 +1,5 @@
 /*
- * Prints the line of every statement in a Groovy file, one number per line.
+ * Prints the executable lines of a Groovy file, one per line, in order.
  *
  * tools/config-coverage.mjs needs to know which lines of a generated endpoint
  * the offline suites could have run but did not. The product half of an
@@ -7,10 +7,32 @@
  * reads them off the syntax tree instead. The file is only taken to the
  * CONVERSION phase, which needs no Jira or Confluence class on the classpath.
  *
+ * A line is printed as
+ *   <line>                         the line starts a statement
+ *   <line> <kind> <class> [<names>] the line starts a field initialiser that
+ *                                  runs code; <class> is JaCoCo's name for its
+ *                                  class, with '/'
+ * Groovy does not give every initialiser a line in the bytecode, so the
+ * coverage report falls back to what shows the initialiser ran, by <kind>:
+ *   static    the class initialiser ran
+ *   instance  a constructor ran; the class declares one
+ *   object    a method of the class ran that is not one of the static methods
+ *             <names> (comma-separated): the class declares no constructor,
+ *             and JaCoCo leaves out the one Groovy generates for it, but a
+ *             method that runs on an instance shows the instance was made.
+ *             A class with fields only has no such method; its initialisers
+ *             are reported as not covered, as nothing shows they ran.
+ * An initialiser that is a plain constant runs no code of its own and is not
+ * printed.
+ *
  * Usage: groovy tools/executable-lines.groovy <file.groovy>
  */
 import org.codehaus.groovy.ast.ClassCodeVisitorSupport
 import org.codehaus.groovy.ast.ClassNode
+import org.codehaus.groovy.ast.FieldNode
+import org.codehaus.groovy.ast.MethodNode
+import org.codehaus.groovy.ast.expr.ConstantExpression
+import org.codehaus.groovy.ast.expr.Expression
 import org.codehaus.groovy.ast.stmt.BlockStatement
 import org.codehaus.groovy.ast.stmt.Statement
 import org.codehaus.groovy.ast.stmt.TryCatchStatement
@@ -20,7 +42,8 @@ import org.codehaus.groovy.control.SourceUnit
 
 class StatementLines extends ClassCodeVisitorSupport {
 
-    final SortedSet<Integer> lines = new TreeSet<Integer>()
+    /* line -> what to print for it; a statement wins over an initialiser. */
+    final SortedMap<Integer, String> lines = new TreeMap<Integer, String>()
 
     /* Only consulted to report errors, and this visitor reports none. */
     protected SourceUnit getSourceUnit() {
@@ -32,11 +55,33 @@ class StatementLines extends ClassCodeVisitorSupport {
      * up carries line -1 and is dropped in `of`. */
     protected void visitStatement(Statement statement) {
         boolean wrapper = statement instanceof BlockStatement || statement instanceof TryCatchStatement
-        lines.add(Integer.valueOf(wrapper ? -1 : statement.getLineNumber()))
+        Integer line = Integer.valueOf(wrapper ? -1 : statement.getLineNumber())
+        lines.put(line, line.toString())
         super.visitStatement(statement)
     }
 
-    static SortedSet<Integer> of(File file) {
+    /* The initialiser of a field or property, which the compiler moves into
+     * the class initialiser (static) or every constructor (instance). */
+    void visitField(FieldNode field) {
+        Expression initial = field.getInitialExpression()
+        if (initial != null && !(initial instanceof ConstantExpression)) {
+            Integer line = Integer.valueOf(initial.getLineNumber())
+            ClassNode owner = field.getOwner()
+            List<String> parts = [line.toString(), kind(field, owner), owner.getName().replace('.', '/')]
+            List<String> statics = owner.getMethods().findAll { MethodNode method -> method.isStatic() }
+                .collect { MethodNode method -> method.getName() }.unique().sort()
+            if (parts[1] == 'object' && !statics.isEmpty()) parts << statics.join(',')
+            lines.putIfAbsent(line, parts.join(' '))
+        }
+        super.visitField(field)
+    }
+
+    private static String kind(FieldNode field, ClassNode owner) {
+        if (field.isStatic()) return 'static'
+        owner.getDeclaredConstructors().isEmpty() ? 'object' : 'instance'
+    }
+
+    static Collection<String> of(File file) {
         CompilationUnit unit = new CompilationUnit()
         unit.addSource(file)
         unit.compile(Phases.CONVERSION)
@@ -44,13 +89,13 @@ class StatementLines extends ClassCodeVisitorSupport {
         for (ClassNode node : unit.getAST().getClasses()) {
             visitor.visitClass(node)
         }
-        return visitor.lines.tailSet(Integer.valueOf(1))
+        return visitor.lines.tailMap(Integer.valueOf(1)).values()
     }
 }
 
 if (args.length != 1) {
     throw new IllegalArgumentException('usage: executable-lines.groovy <file.groovy>')
 }
-for (Integer line : StatementLines.of(new File(args[0]))) {
+for (String line : StatementLines.of(new File(args[0]))) {
     println line
 }

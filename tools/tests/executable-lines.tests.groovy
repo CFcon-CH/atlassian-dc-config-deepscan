@@ -1,4 +1,4 @@
-/* tools/executable-lines.groovy: the statement lines of a Groovy file, which
+/* tools/executable-lines.groovy: the executable lines of a Groovy file, which
  * tools/config-coverage.mjs reports as lines to cover where no suite runs. */
 File repo = new File(System.getProperty('repoRoot', '.'))
 File tool = new File(repo, 'tools/executable-lines.groovy')
@@ -11,10 +11,10 @@ def verify = { boolean condition, String description ->
 File sample = File.createTempFile('executable-lines-', '.groovy')
 sample.deleteOnExit()
 sample.setText([
-    'import com.atlassian.jira.component.ComponentAccessor',   // 1: an import is no statement
-    '',                                                        // 2
+    'package sample',                                          // 1
+    'import com.atlassian.jira.component.ComponentAccessor',   // 2: an import is no statement
     'class Sample {',                                          // 3
-    '    static int field = 1',                                // 4: a field initialiser is not a statement here
+    '    static int field = 1',                                // 4: a constant runs no code of its own
     '    static int twice(int value) {',                       // 5
     '        int doubled = value * 2',                         // 6
     '        try {',                                           // 7: try compiles to nothing of its own
@@ -24,11 +24,24 @@ sample.setText([
     '        }',                                               // 11
     '        return doubled',                                  // 12
     '    }',                                                   // 13
-    '}',                                                       // 14
-    '',                                                        // 15
-    'def closure = { String name ->',                          // 16: a script statement
-    '    println ComponentAccessor.getName()',                 // 17: unresolved product types are fine
-    '}',                                                       // 18
+    '    static final java.util.regex.Pattern TOKEN =',        // 14
+    '        java.util.regex.Pattern.compile("[a-z]+")',       // 15: a static initialiser runs in <clinit>
+    '    List<String> names = [\'a\', \'b\']',                 // 16: no constructor declared: any method but the static twice shows it ran
+    '    String label = "x"',                                  // 17: a constant
+    '    Closure<Integer> one = { -> 1 }',                     // 18: the closure body is the statement
+    '    static class Inner {',                                // 19
+    '        static Map<String, Integer> M = [a: 1]',          // 20: named by its JaCoCo class name
+    '    }',                                                   // 21
+    '}',                                                       // 22
+    '',                                                        // 23
+    'def closure = { String name ->',                          // 24: a script statement
+    '    println ComponentAccessor.getName()',                 // 25: unresolved product types are fine
+    '}',                                                       // 26
+    'class Built {',                                           // 27
+    '    List<String> items = new ArrayList<String>()',        // 28: its class declares a constructor
+    '    Built() {',                                           // 29
+    '    }',                                                   // 30
+    '}',                                                       // 31
 ].join('\n'), 'UTF-8')
 
 /* Compiled once and run twice, so its classes exist once: the coverage run
@@ -39,8 +52,10 @@ Binding binding = new Binding([sample.getPath()] as String[])
 binding.setVariable('out', new PrintWriter(printed))
 script.setBinding(binding)
 script.run()
-List<Integer> lines = printed.toString().readLines().collect { Integer.valueOf(it.trim()) }
-verify(lines == [6, 8, 9, 10, 12, 16, 17], 'every statement line once, in order, and nothing else: ' + lines)
+List<String> lines = printed.toString().readLines()*.trim()
+verify(lines == ['6', '8', '9', '10', '12', '15 static sample/Sample', '16 object sample/Sample twice', '18',
+                 '20 static sample/Sample$Inner', '24', '25', '28 instance sample/Built'],
+    'every statement and initialiser line once, in order, and nothing else: ' + lines)
 
 Object visitor = script.getClass().getClassLoader().loadClass('StatementLines').getDeclaredConstructor().newInstance()
 verify(visitor.getSourceUnit() == null, 'the visitor has no source unit to report errors against')

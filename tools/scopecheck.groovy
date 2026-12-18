@@ -9,11 +9,12 @@ import org.codehaus.groovy.control.messages.SyntaxErrorMessage
 // closure's own (queryParams, body) parses cleanly and is refused by ScriptRunner. This
 // runs semantic analysis without the platform classpath, so an unresolved Jira or
 // Confluence class is expected and ignored; every other error fails the check.
-if (args.length == 0) {
+String[] paths = (String[]) binding.getVariable('args')
+if (paths.length == 0) {
     throw new IllegalArgumentException('Usage: scopecheck.groovy <script> [<script> ...]')
 }
 int failures = 0
-for (String path : args) {
+for (String path : paths) {
     CompilerConfiguration config = new CompilerConfiguration()
     config.sourceEncoding = 'UTF-8'
     config.tolerance = 100000
@@ -39,6 +40,8 @@ for (String path : args) {
         problems.each { println '  ' + it }
     }
 }
+// Thrown rather than System.exit(1), so a suite can run the check in process;
+// groovy.ui.GroovyMain reports the exception and still exits with 1.
 if (failures > 0) {
-    System.exit(1)
+    throw new IllegalStateException('Scope check failed: ' + failures + ' error(s), listed above')
 }

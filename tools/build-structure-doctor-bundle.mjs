@@ -10,12 +10,11 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const defaultOutput = join(repoRoot, 'dist', 'structuredoctor', 'structureIssueDoctor.groovy')
+export const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   let check = false
   let output = null
   for (let index = 0; index < argv.length; index += 1) {
@@ -40,9 +39,9 @@ function byCodeUnit(left, right) {
   return Number(left > right) - Number(left < right)
 }
 
-function discoverSources() {
-  const controllerPath = join(repoRoot, 'jira', 'structureIssueDoctor.groovy')
-  const moduleDir = join(repoRoot, 'jira', 'structuredoctor')
+export function discoverSources(root) {
+  const controllerPath = join(root, 'jira', 'structureIssueDoctor.groovy')
+  const moduleDir = join(root, 'jira', 'structuredoctor')
   const modulePaths = readdirSync(moduleDir, { withFileTypes: true })
     .filter(entry => entry.isFile() && entry.name.endsWith('.groovy'))
     .map(entry => join(moduleDir, entry.name))
@@ -55,12 +54,12 @@ function discoverSources() {
   return { controllerPath, modulePaths }
 }
 
-function repoPath(file) {
-  return relative(repoRoot, file).split(sep).join('/')
+function repoPath(root, file) {
+  return relative(root, file).split(sep).join('/')
 }
 
-function parseGroovySource(file, isController) {
-  const relativePath = repoPath(file)
+export function parseGroovySource(root, file, isController) {
+  const relativePath = repoPath(root, file)
   const normalized = readFileSync(file, 'utf8').replace(/\r\n?/g, '\n')
   if (!normalized.trim()) throw new Error(`Blank input: ${relativePath}`)
 
@@ -96,7 +95,7 @@ function fingerprint(sources) {
   return hash.digest('hex')
 }
 
-function renderBundle(controller, modules) {
+export function renderBundle(controller, modules) {
   const manifestOrder = [controller, ...modules]
   const bodyOrder = [...modules, controller]
   const imports = [...new Set(manifestOrder.flatMap(source => source.imports))]
@@ -119,9 +118,11 @@ function renderBundle(controller, modules) {
     .join('\n\n') + '\n'
 }
 
-function resolveOutput(value) {
-  if (!value) return defaultOutput
-  return isAbsolute(value) ? value : resolve(process.cwd(), value)
+/* The committed artifact under root by default; a relative --output is taken
+ * from cwd. */
+export function resolveOutput(root, cwd, value) {
+  if (!value) return join(root, 'dist', 'structuredoctor', 'structureIssueDoctor.groovy')
+  return isAbsolute(value) ? value : resolve(cwd, value)
 }
 
 function writeAtomically(target, bytes) {
@@ -135,13 +136,15 @@ function writeAtomically(target, bytes) {
   }
 }
 
-function main() {
-  const args = parseArgs(process.argv.slice(2))
-  const { controllerPath, modulePaths } = discoverSources()
-  const controller = parseGroovySource(controllerPath, true)
-  const modules = modulePaths.map(file => parseGroovySource(file, false))
+/* Bundles the Structure Doctor sources under root, or with --check verifies
+ * that the artifact is current without touching it. */
+export function run(argv, root, cwd, log = message => process.stdout.write(`${message}\n`)) {
+  const args = parseArgs(argv)
+  const { controllerPath, modulePaths } = discoverSources(root)
+  const controller = parseGroovySource(root, controllerPath, true)
+  const modules = modulePaths.map(file => parseGroovySource(root, file, false))
   const bytes = Buffer.from(renderBundle(controller, modules), 'utf8')
-  const output = resolveOutput(args.output)
+  const output = resolveOutput(root, cwd, args.output)
 
   if (args.check) {
     let current = null
@@ -149,17 +152,24 @@ function main() {
       current = readFileSync(output)
     } catch {}
     if (!current || !current.equals(bytes)) throw new Error(`Bundle is stale: ${output}`)
-    process.stdout.write(`CURRENT ${output}\n`)
+    log(`CURRENT ${output}`)
     return
   }
 
   writeAtomically(output, bytes)
-  process.stdout.write(`WROTE ${output}\n`)
+  log(`WROTE ${output}`)
 }
 
-try {
-  main()
-} catch (error) {
-  process.stderr.write(`structure-doctor bundle failed: ${error.message}\n`)
-  process.exitCode = 1
+export function main(argv, root, cwd, log, error = message => process.stderr.write(`${message}\n`)) {
+  try {
+    run(argv, root, cwd, log)
+    return 0
+  } catch (problem) {
+    error(`structure-doctor bundle failed: ${problem.message}`)
+    return 1
+  }
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exitCode = main(process.argv.slice(2), repoRoot, process.cwd())
 }

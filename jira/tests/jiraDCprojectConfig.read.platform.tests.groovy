@@ -35,9 +35,12 @@ import com.atlassian.jira.project.version.VersionManager
 import com.atlassian.jira.scheme.Scheme
 import com.atlassian.jira.scheme.SchemeEntity
 import com.atlassian.jira.security.JiraAuthenticationContext
+import com.atlassian.jira.security.groups.GroupManager
 import com.atlassian.jira.security.roles.ProjectRoleManager
 import com.atlassian.jira.user.ApplicationUser
 import com.atlassian.jira.util.BuildUtilsInfo
+import com.atlassian.jira.util.Page
+import com.atlassian.jira.util.PageRequest
 import com.atlassian.jira.workflow.AssignableWorkflowScheme
 import com.atlassian.jira.workflow.JiraWorkflow
 import com.atlassian.jira.workflow.WorkflowManager
@@ -453,7 +456,7 @@ final class ProjectConfigPlatformSuite {
     }
 
     private static void assertIssueSecurity(RestFixture rest, CustomEndpointDelegate script) {
-        Map configured = issueSecurity(rest, script, 31L, false)
+        Map configured = issueSecurity(rest, script, 31L, false, true)
         assert configured.get('id') == '71' && configured.get('label') == 'Issue security: Confidentiality'
         assert configured.get('value') == 'Internal visibility'
         List<Map> children = (List<Map>) configured.get('children')
@@ -461,10 +464,11 @@ final class ProjectConfigPlatformSuite {
         assert children[0].get('id') == '31' && children[0].get('value') == 'Internal'
         assert children[1].get('id') == '31' && children[1].get('value') == 'default for new issues - Restricted to delivery'
         List<Map> grants = (List<Map>) children[1].get('children')
-        assert grants.collect { Map node -> node.get('label') } == ['reporter', 'custom-holder']
+        assert grants.collect { Map node -> node.get('label') } == ['reporter', 'custom-holder', 'group', 'group', 'group']
         assert !grants[0].containsKey('value')
         assert grants[1].get('value') == 'External approvers'
         assert ((List<String>) grants[1].get('notes')).first().contains('raw type and parameter are shown')
+        assertGroupGrants(grants.drop(2))
         assert children[2].get('id') == '32'
         assert ((List<Map>) children[2].get('children')).first().get('state') == 'absent'
 
@@ -483,9 +487,13 @@ final class ProjectConfigPlatformSuite {
         return ((List<Map>) scheme.get('children')).first()
     }
 
-    private static Map issueSecurity(RestFixture rest, CustomEndpointDelegate script, Object defaultResult, boolean levelsFail) {
-        Scheme scheme = new Scheme(71L, 'IssueSecurityScheme', 'Confidentiality', 'Internal visibility',
-            [new SchemeEntity('reporter', null, 31L), new SchemeEntity('custom-holder', 'External approvers', 31L)])
+    private static Map issueSecurity(RestFixture rest, CustomEndpointDelegate script, Object defaultResult, boolean levelsFail,
+                                     boolean includeGroups = false) {
+        List<SchemeEntity> grants = [new SchemeEntity('reporter', null, 31L), new SchemeEntity('custom-holder', 'External approvers', 31L)]
+        if (includeGroups) {
+            grants.addAll(['operators', 'empty-group', 'listing-failed'].collect { String group -> new SchemeEntity('group', group, 31L) })
+        }
+        Scheme scheme = new Scheme(71L, 'IssueSecurityScheme', 'Confidentiality', 'Internal visibility', grants)
         List<IssueSecurityLevel> levels = [
             getters(IssueSecurityLevel, [getId: 31L, getName: 'Internal', getDescription: 'Restricted to delivery']),
             getters(IssueSecurityLevel, [getId: 32L, getName: 'Executive', getDescription: null])]
@@ -497,7 +505,38 @@ final class ProjectConfigPlatformSuite {
             fixture.expect('IssueSecurityLevelManager.getIssueSecurityLevels', [71L],
                 levelsFail ? new IllegalStateException('levels inaccessible') : levels)
             if (!levelsFail) fixture.expect('IssueSecurityLevelManager.getDefaultSecurityLevel', [project], defaultResult)
+            if (includeGroups) expectGroupReads(fixture)
         }).get('issueSecurityScheme')
+    }
+
+    private static void expectGroupReads(JiraProjectRead fixture) {
+        GroupManager manager = fixture.proxy(GroupManager)
+        List<ApplicationUser> members = (1..25).collect { int n ->
+            getters(ApplicationUser, [getDisplayName: "Operator ${n}".toString(), getName: "operator${n}".toString(), isActive: n != 2])
+        }
+        Page page = getters(Page, [getValues: members])
+        for (String group : ['operators', 'empty-group', 'listing-failed']) {
+            fixture.expect('Worker.getComponent', [GroupManager], manager)
+            fixture.expect('GroupManager.getUsersInGroupCount', [group], group == 'empty-group' ? 0 : 80)
+            if (group == 'empty-group') continue
+            String expectedGroup = group
+            fixture.expectMatching('GroupManager.getUsersInGroup', { List<?> args ->
+                args.size() == 3 && args[0] == expectedGroup && args[1] == true && args[2] instanceof PageRequest &&
+                    ((PageRequest) args[2]).getStart() == 0L && ((PageRequest) args[2]).getLimit() == 25
+            }, group == 'operators' ? page : null)
+        }
+    }
+
+    private static void assertGroupGrants(List<Map> grants) {
+        assert grants.collect { Map row -> row.get('value') } == ['operators', 'empty-group', 'listing-failed']
+        List<Map> groups = grants.collect { Map row -> ((List<Map>) row.get('children')).first() }
+        assert groups.collect { Map row -> row.get('state') } == ['truncated', 'absent', 'unreadable']
+        assert groups[0].get('value') == '80 members'
+        assert ((List<String>) groups[0].get('notes')).first().contains('Only the first 25 of 80 members are listed')
+        List<Map> people = (List<Map>) groups[0].get('children')
+        assert people.size() == 25
+        assert people[0].get('label') == 'Operator 1 (operator1)' && people[0].get('value') == 'active'
+        assert people[1].get('label') == 'Operator 2 (operator2)' && people[1].get('value') == 'inactive'
     }
 
     private static Map<String, Map> sections(RestFixture rest, CustomEndpointDelegate script, boolean includeInactive,

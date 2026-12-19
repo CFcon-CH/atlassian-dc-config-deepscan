@@ -168,6 +168,7 @@ final class SpaceConfigPlatformSuite {
         postInventoryDistinguishesInfrastructureFailures(endpoint, fixture)
         minimalReportDistinguishesAbsentAndUnmeasured(endpoint, fixture)
         parentPickerUsesCurrentPages(endpoint, fixture)
+        parentPickerDistinguishesExactLookupAndIndexFailures(endpoint, fixture)
         propertyValuesRespectAttributionAndRedaction(endpoint, fixture)
         csvKeepsPartialReadsExplicit(endpoint, fixture)
         minimalExportSavesOnlyItsOverview(endpoint, fixture)
@@ -374,6 +375,52 @@ final class SpaceConfigPlatformSuite {
         assert exactTitles == ['Design Guide']
         assert readIds == [11L, 12L, 10L, 13L, 14L, 13L]
         assert components.requested == [PageService, SearchManager]
+    }
+
+    enum PagePickerOutcome { EXACT_LOOKUP_FAILED, INDEX_FAILED, PUNCTUATION_TITLE }
+
+    private static void parentPickerDistinguishesExactLookupAndIndexFailures(CustomEndpointDelegate endpoint,
+                                                                              RestFixture fixture) {
+        for (PagePickerOutcome outcome : PagePickerOutcome.values()) {
+            Components components = new Components()
+            String title = outcome == PagePickerOutcome.PUNCTUATION_TITLE ? '---' : 'Guide'
+            Page exact = page(21L, 'DOC', title)
+            List<String> lookups = new ArrayList<String>()
+            PageService pages = [getTitleAndSpaceKeyPageLocator: { String key, String query ->
+                assert key == 'DOC' && query == title
+                lookups.add('title')
+                if (outcome == PagePickerOutcome.EXACT_LOOKUP_FAILED) throw new IllegalStateException('fixture title store failed')
+                return { -> exact } as PageLocator
+            }, getIdPageLocator: { long id ->
+                throw new AssertionError('No index hits should be resolved in any of these cases')
+            }] as PageService
+            SearchManager search = [scan: { List<Index> indexes, SearchQuery query, Set<String> fields,
+                                             Consumer<Map<String, String[]>> hits ->
+                assert indexes == [Index.CONTENT]
+                lookups.add('index')
+                throw new IllegalStateException('fixture index failed')
+            }] as SearchManager
+            components.values.put(PageService, pages)
+            components.values.put(SearchManager, search)
+            String request = '{"action":"pages","spaceKey":"DOC","query":"' + title + '"}'
+            boolean literal = outcome == PagePickerOutcome.PUNCTUATION_TITLE
+            Map<?, ?> response = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), literal ? 200 : 500)
+            assert components.requested == [PageService, SearchManager]
+            if (literal) {
+                assert response.get('pages') == [[id: '21', title: '---']]
+                assert lookups == ['title'] && response.get('truncated') == false
+            } else {
+                assert response.get('stage') == 'pages' && !response.containsKey('pages')
+                String error = response.get('error').toString()
+                if (outcome == PagePickerOutcome.EXACT_LOOKUP_FAILED) {
+                    assert lookups == ['title'] && error.contains('fixture title store failed')
+                    assert error.contains('That is a failed read, not a space without that page.')
+                } else {
+                    assert lookups == ['title', 'index'] && error.contains('fixture index failed')
+                    assert error.contains('That is a failed search, not a space without a matching page.')
+                }
+            }
+        }
     }
 
     private static void propertyValuesRespectAttributionAndRedaction(CustomEndpointDelegate endpoint, RestFixture fixture) {

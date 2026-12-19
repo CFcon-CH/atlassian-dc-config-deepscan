@@ -38,8 +38,14 @@ import com.atlassian.plugin.PluginAccessor
 import com.atlassian.sal.api.pluginsettings.PluginSettingsFactory
 import com.onresolve.scriptrunner.runner.rest.common.CustomEndpointDelegate
 import com.opensymphony.workflow.loader.ActionDescriptor
+import com.opensymphony.workflow.loader.ConditionDescriptor
+import com.opensymphony.workflow.loader.ConditionsDescriptor
 import com.opensymphony.workflow.loader.DescriptorFactory
+import com.opensymphony.workflow.loader.FunctionDescriptor
+import com.opensymphony.workflow.loader.RestrictionDescriptor
+import com.opensymphony.workflow.loader.ResultDescriptor
 import com.opensymphony.workflow.loader.StepDescriptor
+import com.opensymphony.workflow.loader.ValidatorDescriptor
 import com.opensymphony.workflow.loader.WorkflowDescriptor
 import groovy.json.JsonSlurper
 import groovy.transform.TypeChecked
@@ -486,6 +492,8 @@ final class ProjectConfigPlatformSuite {
         action.setUnconditionalResult(factory.createResultDescriptor())
         WorkflowDescriptor descriptor = factory.createWorkflowDescriptor()
         descriptor.getGlobalActions().add(action)
+        descriptor.addStep(step)
+        descriptor.addInitialAction(initialTransition(factory))
 
         fixture.expect('Worker.getComponent', [WorkflowSchemeManager], fixture.proxy(WorkflowSchemeManager))
         fixture.expect('Worker.getComponent', [WorkflowManager], fixture.proxy(WorkflowManager))
@@ -502,7 +510,50 @@ final class ProjectConfigPlatformSuite {
         fixture.expect('JiraWorkflow.getLinkedStep', [status], step)
         fixture.expect('JiraWorkflow.getDescriptor', [], descriptor)
         fixture.expect('JiraWorkflow.getDescriptor', [], descriptor)
+        fixture.expect('JiraWorkflow.getDescriptor', [], descriptor)
+        fixture.expect('JiraWorkflow.getLinkedStatus', [step], status)
         fixture.expect('WorkflowManager.getWorkflow', ['Old flow'], null)
+    }
+
+    private static ActionDescriptor initialTransition(DescriptorFactory factory) {
+        ActionDescriptor action = factory.createActionDescriptor()
+        action.setId(28)
+        action.setName('Submit')
+        action.getMetaAttributes().put(JiraWorkflow.ACTION_SCREEN_ATTRIBUTE, '42')
+        action.getMetaAttributes().put('jira.description', 'Intake transition')
+        action.getMetaAttributes().put('fixture.property', 'tracked')
+        ConditionsDescriptor root = factory.createConditionsDescriptor()
+        ConditionDescriptor named = factory.createConditionDescriptor()
+        named.setType('class')
+        named.getArgs().put('class.name', 'fixtures.CheckRole')
+        ConditionsDescriptor nested = factory.createConditionsDescriptor()
+        ConditionDescriptor module = factory.createConditionDescriptor()
+        module.setType('class')
+        module.getArgs().put('full.module.key', 'fixture.workflow:checkAccess')
+        nested.setConditions([module])
+        root.setConditions([named, nested])
+        RestrictionDescriptor restriction = new RestrictionDescriptor()
+        restriction.setConditionsDescriptor(root)
+        action.setRestriction(restriction)
+        ValidatorDescriptor validator = factory.createValidatorDescriptor()
+        validator.setType('class')
+        validator.getArgs().put('class.name', 'EnsureSummary')
+        action.getValidators().add(validator)
+        action.getPreFunctions().add(function(factory, 'fixtures.PrepareIntake'))
+        action.getPostFunctions().add(function(factory, 'fixtures.CaptureRoute'))
+        ResultDescriptor result = factory.createResultDescriptor()
+        result.setStep(14)
+        result.getPreFunctions().add(function(factory, 'fixtures.BeforeStep'))
+        result.getPostFunctions().add(function(factory, 'fixtures.AfterStep'))
+        action.setUnconditionalResult(result)
+        return action
+    }
+
+    private static FunctionDescriptor function(DescriptorFactory factory, String name) {
+        FunctionDescriptor value = factory.createFunctionDescriptor()
+        value.setType('class')
+        value.getArgs().put('class.name', name)
+        return value
     }
 
     private static void assertWorkflow(Map scheme) {
@@ -519,12 +570,31 @@ final class ProjectConfigPlatformSuite {
         List<Map> statusChildren = (List<Map>) status.get('children')
         assert statusChildren.first().get('value') == 'jira.status.id = work'
         assert statusChildren.last().get('state') == 'read'
-        assert statusChildren.last().get('value').toString().contains('1 global or initial transition')
-        Map action = ((List<Map>) nodes.last().get('children')).first()
+        assert statusChildren.last().get('value').toString().contains('2 global or initial transitions')
+        List<Map> transitions = (List<Map>) nodes.last().get('children')
+        Map action = transitions.first()
         assert action.get('label') == 'Transition: Refresh'
         assert action.get('value') == 'stays in the status it started from'
+        assertInitialTransition(transitions.last())
         assert ((List<String>) layers.last().get('notes')).first().contains('not in the issue type scheme')
         assert ((List<Map>) layers.last().get('children')).first().get('state') == 'unreadable'
+    }
+
+    private static void assertInitialTransition(Map action) {
+        assert action.get('id') == '28' && action.get('value') == 'to In progress'
+        List<Map> details = (List<Map>) action.get('children')
+        assert details.collect { Map node -> node.get('label') } == ['Conditions', 'Validators', 'Pre functions',
+            'Post functions', 'Transition screen', 'Transition properties']
+        assert descriptorNames(details[0]) == ['CheckRole', 'fixture.workflow:checkAccess']
+        assert descriptorNames(details[1]) == ['EnsureSummary']
+        assert descriptorNames(details[2]) == ['PrepareIntake', 'BeforeStep']
+        assert descriptorNames(details[3]) == ['CaptureRoute', 'AfterStep']
+        assert details[4].get('id') == '42'
+        assert descriptorNames(details[5]).toSet() == ['jira.description', 'fixture.property'] as Set
+    }
+
+    private static List<String> descriptorNames(Map group) {
+        return ((List<Map>) group.get('children')).collect { Map node -> (String) node.get('label') }
     }
 
     private static Version version(Long id, String name, boolean released, boolean archived, Long sequence, String description) {

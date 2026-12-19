@@ -81,6 +81,7 @@ final class SpaceConfigPlatformSuite {
     static final class RecordingTransaction implements TransactionTemplate {
         final ReadOnly read
         boolean active
+        boolean failCommit
         int committed
         int rejected
         RecordingTransaction(ReadOnly read) { this.read = read }
@@ -90,6 +91,7 @@ final class SpaceConfigPlatformSuite {
             active = true
             try {
                 T result = callback.doInTransaction()
+                if (failCommit) throw new IllegalStateException('fixture rejected commit after callback')
                 committed++
                 return result
             } catch (RuntimeException failure) {
@@ -143,8 +145,7 @@ final class SpaceConfigPlatformSuite {
         minimalExportSavesOnlyItsOverview(endpoint, fixture)
         minimalExportCreatesOrRejectsOverview(endpoint, fixture, true)
         minimalExportCreatesOrRejectsOverview(endpoint, fixture, false)
-        fullExportRequiresReadback(endpoint, fixture, true)
-        fullExportRequiresReadback(endpoint, fixture, false)
+        for (FullExport result : FullExport.values()) fullExportRequiresReadbackAndCommit(endpoint, fixture, result)
         rebuildRejectsWrongSpaceOrUnreadableChildren(endpoint, fixture)
         macroUsagePreservesPartialLowerBounds(endpoint, fixture)
         permissionGrantsStayScopedAndAttributed(endpoint, fixture)
@@ -515,8 +516,12 @@ final class SpaceConfigPlatformSuite {
         assertFinished(read)
     }
 
-    private static void fullExportRequiresReadback(CustomEndpointDelegate endpoint, RestFixture fixture, boolean readable) {
+    enum FullExport { COMMITTED, NO_READBACK, COMMIT_FAILED }
+
+    private static void fullExportRequiresReadbackAndCommit(CustomEndpointDelegate endpoint, RestFixture fixture,
+                                                            FullExport outcome) {
         RecordingTransaction transaction = new RecordingTransaction(null)
+        transaction.failCommit = outcome == FullExport.COMMIT_FAILED
         Space space = new Space('DOC')
         List<Page> saves = new ArrayList<Page>()
         List<String> titles = new ArrayList<String>()
@@ -532,7 +537,7 @@ final class SpaceConfigPlatformSuite {
         PageService pages = [getTitleAndSpaceKeyPageLocator: { String key, String title ->
             assert key == 'DOC' && transaction.active
             titles.add(title)
-            return { -> readable && !saves.isEmpty() ? saves.first() : null } as PageLocator
+            return { -> outcome != FullExport.NO_READBACK && !saves.isEmpty() ? saves.first() : null } as PageLocator
         }] as PageService
         SpaceService spaces = [getKeySpaceLocator: { String key ->
             assert key == 'DOC' && transaction.active
@@ -546,18 +551,26 @@ final class SpaceConfigPlatformSuite {
         String request = '{"spaceKey":"DOC","title":"Snapshot","space":{"key":"DOC","name":"Docs"},' +
             '"sections":[{"kind":"details","label":"Details","children":[' +
             '{"kind":"field","label":"Status","value":"Selected status","children":[]}]}]}'
-        Map<?, ?> response = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), readable ? 200 : 500)
+        Map<?, ?> response = json(sendRequest(endpoint, fixture, 'POST', [:], request, components),
+            outcome == FullExport.COMMITTED ? 200 : 500)
         assert saves.size() == 1 && titles == ['Snapshot', 'Snapshot']
-        if (readable) {
+        if (outcome == FullExport.COMMITTED) {
             assert response.get('written') == true && response.get('action') == 'created'
             assert response.get('pageId') == '71' && response.get('pageVersion') == 1
             assert response.get('parentAction') == 'none' && response.get('parentPageId') == null
             assert ((Map<?, ?>) response.get('overview')).get('state') == 'skipped'
             assert transaction.committed == 1 && transaction.rejected == 0
             existingFullExportCanMoveWithoutLosingItsHistory(endpoint, fixture, space, saves.first(), request)
-        } else {
+        } else if (outcome == FullExport.NO_READBACK) {
             assert response.get('written') == false && response.get('stage') == 'write'
             assert response.get('error').toString().contains('not readable after the save')
+            assert transaction.committed == 0 && transaction.rejected == 1
+        } else {
+            assert response.get('written') == false && response.get('stage') == 'transaction'
+            assert response.get('error').toString().contains('fixture rejected commit after callback')
+            assert response.get('error').toString().contains('Check the destination pages before exporting again')
+            assert !response.containsKey('pageId') && !response.containsKey('exportLog')
+            assert !components.requested.any { Class<?> type -> type.name == 'com.atlassian.sal.api.pluginsettings.PluginSettingsFactory' }
             assert transaction.committed == 0 && transaction.rejected == 1
         }
     }

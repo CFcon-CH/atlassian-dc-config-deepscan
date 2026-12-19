@@ -40,6 +40,7 @@ import com.atlassian.jira.notification.NotificationSchemeManager
 import com.atlassian.jira.notification.NotificationType
 import com.atlassian.jira.notification.NotificationTypeManager
 import com.atlassian.jira.permission.PermissionSchemeManager
+import com.atlassian.jira.permission.PermissionTypeManager
 import com.atlassian.jira.project.Project
 import com.atlassian.jira.project.ProjectManager
 import com.atlassian.jira.project.type.ProjectTypeKey
@@ -50,6 +51,7 @@ import com.atlassian.jira.scheme.Scheme
 import com.atlassian.jira.scheme.SchemeEntity
 import com.atlassian.jira.security.JiraAuthenticationContext
 import com.atlassian.jira.security.groups.GroupManager
+import com.atlassian.jira.security.plugin.ProjectPermissionTypesManager
 import com.atlassian.jira.security.roles.ProjectRole
 import com.atlassian.jira.security.roles.ProjectRoleManager
 import com.atlassian.jira.user.ApplicationUser
@@ -295,6 +297,7 @@ final class ProjectConfigPlatformSuite {
         assertCustomFields(all.get('customFields'))
         assertPriorityOrder(all.get('priorityScheme'))
         assertNotificationEvents(all.get('notificationScheme'))
+        assertPermissionGroups(all.get('permissionScheme'))
         assert active.get('issueTypeScreenScheme').get('state') == 'unreadable'
         for (Map<String, Map> report : [all, active]) {
             Map components = report.get('components')
@@ -624,7 +627,7 @@ final class ProjectConfigPlatformSuite {
         expectCustomFields(fixture, project, task, hasFormConfiguration)
         expectPriorities(fixture, project, hasFormConfiguration)
         expectWorkflow(fixture, project, typeManager, task, hasFormConfiguration)
-        fixture.expect('Worker.getComponent', [PermissionSchemeManager], null)
+        expectPermissions(fixture, project, hasFormConfiguration)
         expectNotifications(fixture, project, hasFormConfiguration)
         if (issueSecurity == null) fixture.expect('Worker.getComponent', [IssueSecuritySchemeManager], null)
         else issueSecurity.call(fixture, project)
@@ -774,6 +777,32 @@ final class ProjectConfigPlatformSuite {
         assert priorities.collect { Map row -> row.get('label') } == ['Minor', 'priority 99', 'Major', 'Blocker']
         assert priorities.collect { Map row -> row.get('state') } == ['read', 'unreadable', 'read', 'read']
         assert priorities[2].get('value') == 'default for new issues - Standard work'
+    }
+
+    private static void expectPermissions(JiraProjectRead fixture, Project project, boolean available) {
+        PermissionSchemeManager manager = available ? fixture.proxy(PermissionSchemeManager) : null
+        fixture.expect('Worker.getComponent', [PermissionSchemeManager], manager)
+        if (!available) return
+        List<SchemeEntity> grants = [
+            new SchemeEntity(951L, 'assignee', null, 'EDIT_ISSUES', null, 950L),
+            new SchemeEntity(952L, 'lead', null, 'BROWSE_PROJECTS', null, 950L),
+            new SchemeEntity(953L, 'reporter', null, 'BROWSE_PROJECTS', null, 950L)]
+        Scheme scheme = new Scheme(950L, 'PermissionScheme', 'Delivery access', 'Project permissions', grants)
+        fixture.expect('SchemeManager.getSchemeFor', [project], scheme)
+        fixture.expect('Worker.getComponent', [PermissionTypeManager], null)
+        fixture.expect('Worker.getComponent', [ProjectPermissionTypesManager], null)
+        fixture.expect('Worker.getComponent', [ProjectPermissionTypesManager], null)
+    }
+
+    private static void assertPermissionGroups(Map section) {
+        assert section.get('label') == 'Permissions: Delivery access' && section.get('id') == '950'
+        assert section.get('value') == 'Project permissions'
+        List<Map> permissions = nodesOfKind(section, 'permission')
+        assert permissions.collect { Map permission -> permission.get('id') } == ['BROWSE_PROJECTS', 'EDIT_ISSUES']
+        assert permissions.collect { Map permission -> permission.get('label') } == ['BROWSE_PROJECTS', 'EDIT_ISSUES']
+        assert permissions.collect { Map permission -> permission.get('value') } == ['2 grants', '1 grant']
+        assert nodesOfKind(permissions[0], 'grant').collect { Map grant -> grant.get('label') } == ['lead', 'reporter']
+        assert nodesOfKind(permissions[1], 'grant').first().get('label') == 'assignee'
     }
 
     private static void expectNotifications(JiraProjectRead fixture, Project project, boolean available) {

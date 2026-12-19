@@ -25,14 +25,22 @@ mkdir -p "$1/endpoint"
 for profile in ${profiles}; do touch "$1/$profile.exec"; done
 `)
   suite('spaceinfo-platform', 'javax jakarta both no-sal')
+  suite('spaceconfig-platform', 'javax jakarta', `test -d "$CONFLUENCE_LIB_DIR"
+test -f "$H2_JAR"
+[[ $(command -v java) == "$JAVA_HOME_21_X64/bin/java" ]]`)
   suite('jira-project-read-platform', 'javax jakarta', `if [[ "$JIRA_LIB_DIR" != fixture ]]; then
   test -f "$JIRA_CORE_JAR"
   test -f "$JSM_API_JAR"
   test -d "$JIRA_LIB_DIR"
   [[ $(command -v java) == "$JAVA_HOME_21_X64/bin/java" ]]
 fi`)
+  writeFileSync(join(suites, 'confluence-coverage-abi.sh'), `set -eu
+if [[ "$RUN" == confluence-download-fails ]]; then exit 44; fi
+mkdir -p "$1/lib"
+touch "$1/h2-2.3.232.jar"
+`)
   writeFileSync(join(suites, 'jira-coverage-abi.sh'), `set -eu
-if [[ "$RUN" == download-fails ]]; then exit 43; fi
+if [[ "$RUN" == jira-download-fails ]]; then exit 43; fi
 mkdir -p "$1/lib"
 touch "$1/jira-core-11.3.1.jar" "$1/jira-servicedesk-api-11.3.8.jar"
 `)
@@ -89,7 +97,8 @@ touch "$1/jira-core-11.3.1.jar" "$1/jira-servicedesk-api-11.3.8.jar"
     const result = spawnSync('bash', [runner], {
       cwd: root, encoding: 'utf8',
       env: { ...process.env, GROOVY_CP: 'fixture', JACOCO_DIR: jars, PATH: `${bin}${delimiter}${process.env.PATH}`, RUN: run,
-        JIRA_LIB_DIR: jira, JIRA_CORE_JAR: jira, GITHUB_ACTIONS: github, JAVA_HOME_21_X64: java21 },
+        JIRA_LIB_DIR: jira, JIRA_CORE_JAR: jira, CONFLUENCE_LIB_DIR: '', H2_JAR: '',
+        GITHUB_ACTIONS: github, JAVA_HOME_21_X64: java21 },
     })
     return { result, read: path => readFileSync(join(root, path), 'utf8') }
   }
@@ -110,15 +119,27 @@ test('platform reports enter the same atomic publication with all profile probes
     ['javax.exec', 'jakarta.exec', 'both.exec', 'no-sal.exec', 'javax.exec', 'jakarta.exec', 'both.exec', 'no-sal.exec', 'javax.exec', 'jakarta.exec'])
 })
 
-test('GitHub runs the pinned Jira matrix on Java 21 and a provisioning failure cannot publish', posix, t => {
+test('GitHub runs the pinned Confluence and Jira matrices on Java 21; either provisioning failure prevents publication', posix, t => {
   const run = fixture(t)
   const github = { github: 'true' }
   const successful = run('first', github)
   assert.equal(successful.result.status, 0, successful.result.stderr)
-  assert.match(successful.read('whole-reports.txt'), /whole:dist\/jira\/jiraDCprojectConfig\.groovy/)
-  const failed = run('download-fails', github)
-  assert.equal(failed.result.status, 43, failed.result.stderr)
-  assert.equal(failed.read('build/coverage/groovy.xml'), 'first\n')
+  assert.deepEqual(successful.read('whole-reports.txt').trim().split('\n'), [
+    'whole:dist/confluence/confluenceDCspaceInfo.groovy',
+    'whole:dist/confluence/confluenceDCspaceConfig.groovy',
+    'whole:dist/jira/jiraDCprojectConfig.groovy',
+  ])
+  assert.deepEqual(successful.read('platform-probes.txt').trim().split('\n').map(path => path.split('/').slice(-2).join('/')), [
+    'spaceinfo-platform/javax.exec', 'spaceinfo-platform/jakarta.exec',
+    'spaceinfo-platform/both.exec', 'spaceinfo-platform/no-sal.exec',
+    'spaceconfig-platform/javax.exec', 'spaceconfig-platform/jakarta.exec',
+    'jira-project-read-platform/javax.exec', 'jira-project-read-platform/jakarta.exec',
+  ])
+  for (const [failure, code] of [['confluence-download-fails', 44], ['jira-download-fails', 43]]) {
+    const failed = run(failure, github)
+    assert.equal(failed.result.status, code, failed.result.stderr)
+    assert.equal(failed.read('build/coverage/groovy.xml'), 'first\n')
+  }
 })
 
 test('the ABI loader refuses corrupted downloads before exposing a JAR', posix, t => {

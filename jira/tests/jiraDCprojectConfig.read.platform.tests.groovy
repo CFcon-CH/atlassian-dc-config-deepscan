@@ -219,6 +219,7 @@ final class ProjectConfigPlatformSuite {
         assertMissing(rest, script, false)
         assertMissing(rest, script, true)
         assertMinimalProject(rest, script)
+        assertMinimalSharedInventory(rest, script)
         assertVersionFiltering(rest, script)
         assertIssueSecurity(rest, script)
         assertServiceDeskUnavailable(rest, script)
@@ -323,6 +324,87 @@ final class ProjectConfigPlatformSuite {
         for (String column : ['apps', 'appFields', 'workflowExtensions']) {
             assert row.get(column) == [state: 'notMeasured', note: 'the installed apps could not be listed']
         }
+    }
+
+    private static void assertMinimalSharedInventory(RestFixture rest, CustomEndpointDelegate script) {
+        JiraProjectRead jira = new JiraProjectRead()
+        jira.readHeader(false)
+        jira.expect('Worker.getComponent', [ProjectRoleManager], null)
+        jira.expect('Worker.getComponent', [IssueManager], null)
+        jira.expect('Worker.getComponent', [SearchService], null)
+        jira.expect('Worker.getComponent', [JiraAuthenticationContext], jira.proxy(JiraAuthenticationContext))
+        jira.expect('JiraAuthenticationContext.getLoggedInUser', [], null)
+        expectMinimalInstalledApps(jira)
+
+        Project first = getters(Project, [getKey: 'ALPHA', getName: 'Alpha', getProjectLead: null, getProjectCategoryObject: null])
+        Project last = getters(Project, [getKey: 'ZULU', getName: 'Zulu', getProjectLead: null, getProjectCategoryObject: null])
+        jira.expect('ProjectManager.getProjectObjects', [], [last, first])
+        FieldScreenLayoutItem custom = getters(FieldScreenLayoutItem, [getFieldId: 'customfield_401'])
+        FieldScreenLayoutItem system = getters(FieldScreenLayoutItem, [getFieldId: 'customfield_402'])
+        FieldScreenTab tab = getters(FieldScreenTab, [getFieldScreenLayoutItems: [custom, system, custom]])
+        FieldScreen screen = getters(FieldScreen, [getTabs: [tab]])
+        FieldScreenScheme screens = getters(FieldScreenScheme, [getFieldScreenSchemeItems: [getters(FieldScreenSchemeItem, [getFieldScreen: screen])]])
+        IssueTypeScreenScheme screenScheme = getters(IssueTypeScreenScheme, [getId: 77L,
+            getEntities: [getters(IssueTypeScreenSchemeEntity, [getFieldScreenScheme: screens])]])
+        IssueTypeScreenSchemeManager screenManager = jira.proxy(IssueTypeScreenSchemeManager)
+        WorkflowSchemeManager workflowSchemes = jira.proxy(WorkflowSchemeManager)
+        WorkflowManager workflows = jira.proxy(WorkflowManager)
+        AssignableWorkflowScheme scheme = getters(AssignableWorkflowScheme,
+            [getMappings: [task: 'Publish', story: 'Publish'], getActualDefaultWorkflow: 'Publish'])
+        for (Project project : [first, last]) {
+            jira.expect('Worker.getComponent', [IssueTypeScreenSchemeManager], screenManager)
+            jira.expect('IssueTypeScreenSchemeManager.getIssueTypeScreenScheme', [project], screenScheme)
+            if (project.is(first)) {
+                jira.expect('Worker.getComponent', [CustomFieldManager], jira.proxy(CustomFieldManager))
+                jira.expect('CustomFieldManager.getCustomFieldObject', ['customfield_401'], minimalField('org.example.delivery:selector'))
+                jira.expect('CustomFieldManager.getCustomFieldObject', ['customfield_402'], minimalField('com.example.system:selector'))
+            }
+            jira.expect('Worker.getComponent', [WorkflowSchemeManager], workflowSchemes)
+            jira.expect('WorkflowSchemeManager.getWorkflowSchemeObj', [project], scheme)
+            jira.expect('Worker.getComponent', [WorkflowManager], workflows)
+            if (project.is(first)) {
+                DescriptorFactory factory = DescriptorFactory.getFactory()
+                ActionDescriptor action = factory.createActionDescriptor()
+                FunctionDescriptor listener = function(factory, 'Publisher')
+                listener.getArgs().put('full.module.key', 'org.example.deliveryPublish')
+                action.getPostFunctions().add(listener)
+                JiraWorkflow workflow = getters(JiraWorkflow, [getAllActions: [action], getDescriptor: factory.createWorkflowDescriptor()])
+                jira.expect('WorkflowManager.getWorkflow', ['Publish'], workflow)
+            }
+        }
+
+        RestFixture.Reply reply = send(rest, script, jira, [report: 'minimal', format: 'json'])
+        assert reply.status() == 200
+        Map payload = (Map) new JsonSlurper().parseText(reply.entity().toString())
+        List<Map> rows = (List<Map>) payload.get('rows')
+        assert rows.collect { Map row -> ((Map) row.get('project')).get('key') } == ['ALPHA', 'ZULU']
+        for (Map row : rows) {
+            Map minimal = (Map) row.get('minimal')
+            assert minimal.get('appFields') == [value: '1']
+            assert minimal.get('workflowExtensions') == [value: '1']
+            assert minimal.get('apps') == [value: ['Delivery Tools'], state: 'read', note: null]
+        }
+    }
+
+    private static void expectMinimalInstalledApps(JiraProjectRead jira) {
+        PluginMetadataManager metadata = jira.proxy(PluginMetadataManager)
+        Plugin base = minimalPlugin('org.example', 'Base Tools')
+        Plugin delivery = minimalPlugin('org.example.delivery', 'Delivery Tools')
+        Plugin system = minimalPlugin('com.example.system', 'System tools')
+        jira.expect('Worker.getComponent', [PluginMetadataManager], metadata)
+        jira.expect('Worker.getComponent', [PluginAccessor], jira.proxy(PluginAccessor))
+        jira.expect('PluginAccessor.getPlugins', [], [base, delivery, system])
+        jira.expect('PluginMetadataManager.isSystemProvided', [base], false)
+        jira.expect('PluginMetadataManager.isSystemProvided', [delivery], false)
+        jira.expect('PluginMetadataManager.isSystemProvided', [system], true)
+    }
+
+    private static Plugin minimalPlugin(String key, String name) {
+        return getters(Plugin, [getKey: key, getName: name, getModuleDescriptors: Collections.emptyList()])
+    }
+
+    private static CustomField minimalField(String typeKey) {
+        return getters(CustomField, [getCustomFieldType: getters(CustomFieldType, [getKey: typeKey])])
     }
 
     private static void assertVersionFiltering(RestFixture rest, CustomEndpointDelegate script) {

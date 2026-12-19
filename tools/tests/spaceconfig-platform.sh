@@ -14,8 +14,15 @@ if (( ${#core[@]} != 1 )); then
 fi
 mkdir -- "$OUT"
 fixtures=shared/tests/platform
-endpoint=dist/confluence/confluenceDCspaceConfig.groovy
-suite=confluence/tests/confluenceDCspaceConfig.platform.tests.groovy
+case ${2:-config} in
+  config) endpoint=dist/confluence/confluenceDCspaceConfig.groovy
+          suite=confluence/tests/confluenceDCspaceConfig.platform.tests.groovy
+          main=SpaceConfigPlatformSuite ;;
+  probe)  endpoint=dist/confluence/tools/spaceConfigReachabilityProbe.groovy
+          suite=confluence/tests/spaceConfigReachabilityProbe.platform.tests.groovy
+          main=SpaceConfigReachabilityPlatformSuite ;;
+  *) printf '%s\n' 'Unknown Confluence platform suite.' >&2; exit 1 ;;
+esac
 cp="$GROOVY_CP:$H2_JAR"
 # Use the plugin's own neutral Response adapter and PR 21's SAL host seam.
 for jar in "$CONFLUENCE_LIB_DIR"/*.jar; do
@@ -43,5 +50,5 @@ for namespace in javax jakarta; do
     agent=("-javaagent:$JACOCO_AGENT=destfile=$OUT/$namespace.exec,append=false,excludes=java*:jdk.*:sun.*:com.*:org.*:net.*:io.*:groovy.*:groovyjarjar*:platform.*")
   fi
   java "${agent[@]}" -Dfile.encoding=UTF-8 -cp "$OUT/$namespace:$OUT/endpoint:$OUT/suite:$cp" \
-    SpaceConfigPlatformSuite "$namespace"
+    "$main" "$namespace"
 done

@@ -92,7 +92,7 @@ function parseSource(output, xml) {
 }
 
 function reconcile(output, context, raw, lines) {
-  const bound = Array.from(lines.values(), lineSlots).reduce(addSlots, zero)
+  const bound = Array.from(lines.values(), lineSlots).reduce((sum, slots) => addSlots(sum, slots), zero)
   // XML has no jump offsets or LineNumberTable entries. A deficit alone is not
   // an inventory of lineless branches; this mapper admits only zero residual.
   if (!equalSlots(raw, bound)) {
@@ -125,20 +125,22 @@ function verifyClassReports(output, classReports, branching, lines) {
     }
   }
   if (seen.size !== branching.size) throw new CoverageError(`${output}: missing class-scoped BRANCH reports`)
+  // Check missing lines before comparing totals, which can also flag the extra
+  // or altered row where the missing slots ended up.
+  for (const [nr, line] of lines) {
+    if (line.total && !grouped.has(nr)) throw new CoverageError(`${output}:${nr}: missing class-scoped BRANCH line`)
+  }
   for (const [nr, slots] of grouped) {
     if (!equalSlots(slots, lineSlots(lines.get(nr) ?? { total: 0, covered: 0 }))) {
       throw new CoverageError(`${output}:${nr}: class-scoped BRANCH lines disagree with combined report`)
     }
-  }
-  for (const [nr, line] of lines) {
-    if (line.total && !grouped.has(nr)) throw new CoverageError(`${output}:${nr}: missing class-scoped BRANCH line`)
   }
 }
 
 function canonicalLines({ output, xml, classReports }) {
   const { classes, lines } = parseSource(output, xml)
   const branching = new Map([...classes].filter(([, { raw }]) => hasSlots(raw)))
-  const raw = Array.from(branching.values(), evidence => evidence.raw).reduce(addSlots, zero)
+  const raw = Array.from(branching.values(), evidence => evidence.raw).reduce((sum, slots) => addSlots(sum, slots), zero)
   reconcile(output, [...classes.keys()].join(', '), raw, lines)
   // Sourcefile rows are aggregated: equality is sufficient only when a single
   // class can contribute. With multiple contributors require isolated reports.

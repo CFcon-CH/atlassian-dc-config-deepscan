@@ -14,10 +14,14 @@ AGENT=$(ls "$JACOCO_DIR"/org.jacoco.agent-*-runtime.jar | head -1)
 CLI=$(ls "$JACOCO_DIR"/org.jacoco.cli-*-nodeps.jar | head -1)
 SEP=':'
 case "$GROOVY_CP" in *';'*) SEP=';' ;; esac
-OUT=build/coverage
+RESULT=build/coverage/groovy.xml
+mkdir -p "$(dirname "$RESULT")"
+# JaCoCo can reuse probes and class dumps left by an earlier invocation.
+# Keep them private to this run, including when two invocations overlap.
+OUT=$(mktemp -d build/coverage/.groovy.XXXXXXXX)
+trap 'rm -rf -- "$OUT"' EXIT
 # Groovy, the JDK and their dependencies are never ours to cover.
 LIBRARIES='groovy.*:groovyjarjar*:org.*:java*:jdk.*:sun.*:com.*:net.*:io.*'
-mkdir -p "$OUT"
 REPORTS=()
 
 # One suite under the agent, then a report over the classes it loaded. The
@@ -87,3 +91,5 @@ for suite in core automation causality proposal application repair http; do
 done
 
 node tools/config-coverage.mjs report "$OUT/groovy.xml" "${REPORTS[@]}" "${LINES[@]}"
+# Keep the last complete report until its replacement has finished writing.
+mv -f -- "$OUT/groovy.xml" "$RESULT"

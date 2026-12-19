@@ -21,6 +21,11 @@ ScriptRunner's authorization enforcement. HAPI user lookup is not part of
 these cases and the fixture refuses it. No Jira process, database or network
 service is contacted by the suite.
 
+The full ProjectConfig GET also compares both `includeInactive` settings on
+one project with active, released and archived versions. It checks the version
+order and hidden-count notice, while a component catalogue failure remains an
+unreadable section rather than deleting the successful version results.
+
 Use JDK 21, the Groovy 3.0.21 classpath, the `atlassian-jira/WEB-INF/lib`
 directory from [Jira Software Data Center 11.3.1](https://product-downloads.atlassian.com/software/jira/downloads/atlassian-jira-software-11.3.1.tar.gz),
 and the matching [`com.atlassian.jira:jira-core:11.3.1`](https://maven.artifacts.atlassian.com/com/atlassian/jira/jira-core/11.3.1/jira-core-11.3.1.jar)

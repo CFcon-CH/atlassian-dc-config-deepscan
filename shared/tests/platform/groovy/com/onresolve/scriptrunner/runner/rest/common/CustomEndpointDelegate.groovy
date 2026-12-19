@@ -27,6 +27,14 @@ abstract class CustomEndpointDelegate extends Script {
         register('spaceInfo', config, handler)
     }
 
+    void spaceConfig(Map<String, ?> config, Closure<?> handler) {
+        Object verb = config.get('httpMethod')
+        if (verb != 'GET' && verb != 'POST') {
+            throw new IllegalArgumentException('Unexpected spaceConfig verb: ' + verb)
+        }
+        registerWithArity('spaceConfig', config, handler, 2, 2)
+    }
+
     void projectConfig(Map<String, ?> config, Closure<?> handler) {
         Object verb = config.get('httpMethod')
         if (verb == 'GET') {

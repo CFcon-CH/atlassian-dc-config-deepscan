@@ -22,11 +22,14 @@ import com.atlassian.jira.project.version.Version
 import com.atlassian.jira.project.version.VersionManager
 import com.atlassian.jira.security.JiraAuthenticationContext
 import com.atlassian.jira.security.roles.ProjectRoleManager
+import com.atlassian.jira.user.ApplicationUser
 import com.atlassian.jira.util.BuildUtilsInfo
 import com.atlassian.jira.workflow.AssignableWorkflowScheme
 import com.atlassian.jira.workflow.JiraWorkflow
 import com.atlassian.jira.workflow.WorkflowManager
 import com.atlassian.jira.workflow.WorkflowSchemeManager
+import com.atlassian.plugin.Plugin
+import com.atlassian.plugin.PluginAccessor
 import com.atlassian.sal.api.pluginsettings.PluginSettingsFactory
 import com.onresolve.scriptrunner.runner.rest.common.CustomEndpointDelegate
 import com.opensymphony.workflow.loader.ActionDescriptor
@@ -49,12 +52,12 @@ final class JiraProjectRead implements InvocationHandler {
 
     private static final class Step {
         final String method
-        final List<?> arguments
+        final Closure<Boolean> matches
         final Object result
 
-        Step(String method, List<?> arguments, Object result) {
+        Step(String method, Closure<Boolean> matches, Object result) {
             this.method = method
-            this.arguments = arguments
+            this.matches = matches
             this.result = result
         }
     }
@@ -64,7 +67,11 @@ final class JiraProjectRead implements InvocationHandler {
     }
 
     void expect(String method, List<?> arguments, Object result) {
-        pending.addLast(new Step(method, arguments, result))
+        expectMatching(method, { List<?> actual -> arguments == actual }, result)
+    }
+
+    void expectMatching(String method, Closure<Boolean> matches, Object result) {
+        pending.addLast(new Step(method, matches, result))
     }
 
     @Override
@@ -72,9 +79,10 @@ final class JiraProjectRead implements InvocationHandler {
         String operation = method.declaringClass.simpleName + '.' + method.name
         List<?> actual = args == null ? Collections.emptyList() : Arrays.asList(args)
         Step next = pending.peekFirst()
-        if (next == null || next.method != operation || next.arguments != actual) {
-            unexpected.add(operation)
-            throw new AssertionError((Object) ("Unexpected Jira call: ${operation}; expected ${next?.method}".toString()))
+        if (next == null || next.method != operation || !next.matches.call(actual)) {
+            String observed = operation + actual.collect { Object arg -> arg instanceof Class ? ((Class) arg).name : arg?.getClass()?.simpleName }
+            unexpected.add(observed)
+            throw new AssertionError((Object) ("Unexpected Jira call: ${observed}; expected ${next?.method}".toString()))
         }
         pending.removeFirst()
         if (next.result instanceof RuntimeException) throw (RuntimeException) next.result
@@ -161,6 +169,13 @@ final class ProjectConfigPlatformSuite {
         assertMissing(rest, script, false)
         assertMissing(rest, script, true)
         assertVersionFiltering(rest, script)
+        assertServiceDeskUnavailable(rest, script)
+        String jsmApi = System.getenv('JSM_API_JAR')
+        if (jsmApi) {
+            try (URLClassLoader jsm = new URLClassLoader([new File(jsmApi).toURI().toURL()] as URL[], loader)) {
+                assertServiceDeskPortal(rest, script, jsm)
+            }
+        }
         println "ProjectConfig GET platform contracts passed: ${profile}"
     }
 
@@ -210,20 +225,100 @@ final class ProjectConfigPlatformSuite {
         }
     }
 
-    private static Map<String, Map> sections(RestFixture rest, CustomEndpointDelegate script, boolean includeInactive) {
+    private static void assertServiceDeskUnavailable(RestFixture rest, CustomEndpointDelegate script) {
+        Map desk = sections(rest, script, false, null, { JiraProjectRead fixture, Project project ->
+            expectJsmPlugin(fixture, null)
+        }).get('serviceDesk')
+        assert desk.get('state') == 'absent'
+        assert ((List<String>) desk.get('notes')).any { String note -> note.contains('The project type could not be read') }
+        assert !desk.containsKey('children')
+    }
+
+    private static void assertServiceDeskPortal(RestFixture rest, CustomEndpointDelegate script, URLClassLoader jsm) {
+        String api = 'com.atlassian.servicedesk.api.'
+        Class deskService = jsm.loadClass(api + 'ServiceDeskService')
+        Class portalService = jsm.loadClass(api + 'portal.PortalService')
+        assert deskService.classLoader.is(jsm)
+        Plugin plugin = getters(Plugin, [getClassLoader: jsm])
+        ApplicationUser user = getters(ApplicationUser, [getKey: 'agent'])
+        Map desk = sections(rest, script, false, 'service_desk', { JiraProjectRead fixture, Project project ->
+            expectJsmPlugin(fixture, plugin)
+            expectJsmPlugin(fixture, plugin)
+            fixture.expect('Worker.getOSGiComponentInstanceOfType', [deskService], fixture.proxy(deskService))
+            fixture.expect('Worker.getComponent', [JiraAuthenticationContext], fixture.proxy(JiraAuthenticationContext))
+            fixture.expect('JiraAuthenticationContext.getLoggedInUser', [], user)
+            fixture.expect('ServiceDeskService.getServiceDeskForProject', [user, project],
+                getters(jsm.loadClass(api + 'ServiceDesk'), [getId: 17]))
+            expectJsmPlugin(fixture, plugin)
+            fixture.expect('Worker.getOSGiComponentInstanceOfType', [portalService], fixture.proxy(portalService))
+            fixture.expect('PortalService.getPortalForProject', [user, project],
+                getters(jsm.loadClass(api + 'portal.Portal'), [getId: 18, getName: 'Help & Support', getDescription: 'For our customers']))
+            expectJsmPlugin(fixture, plugin)
+            fixture.expect('Worker.getOSGiComponentInstanceOfType', [jsm.loadClass(api + 'requesttype.RequestTypeService')], null)
+            expectJsmQueues(fixture, jsm, plugin, user)
+            expectJsmPlugin(fixture, plugin)
+            fixture.expect('Worker.getOSGiComponentInstanceOfType', [jsm.loadClass(api + 'sla.metrics.TimeMetricService')], null)
+        }).get('serviceDesk')
+        assert desk.get('id') == '17'
+        List<Map> sections = (List<Map>) desk.get('children')
+        assert sections.collect { Map node -> node.get('kind') } == ['serviceDeskPortal', 'serviceDeskRequestTypes',
+            'serviceDeskQueues', 'serviceDeskSla']
+        Map portal = sections.first()
+        assert portal.get('id') == '18' && portal.get('value') == 'Help & Support'
+        assert ((List<Map>) portal.get('children')).first().get('value') == 'For our customers'
+        assert sections[1].get('state') == 'unreadable'
+        assert sections[3].get('state') == 'unreadable'
+        Map queues = sections[2]
+        assert queues.get('state') == 'truncated'
+        assert ((List<String>) queues.get('notes')).any { String note -> note.contains('More than 100 queues') }
+        Map queue = ((List<Map>) queues.get('children')).first()
+        assert queue.get('id') == '22' && queue.get('label') == 'Waiting for support'
+        assert ((List<Map>) queue.get('children')).collect { Map node -> node.get('value') } ==
+            ['project = DEV', 'key, summary']
+    }
+
+    private static void expectJsmQueues(JiraProjectRead fixture, URLClassLoader jsm, Plugin plugin, ApplicationUser user) {
+        String api = 'com.atlassian.servicedesk.api.'
+        Class service = jsm.loadClass(api + 'queue.QueueService')
+        Object builder = fixture.proxy(jsm.loadClass(api + 'queue.QueueQuery$Builder'))
+        Object query = getters(jsm.loadClass(api + 'queue.QueueQuery'), [serviceDeskId: 17])
+        Object queue = getters(jsm.loadClass(api + 'queue.Queue'), [getId: 22, getName: 'Waiting for support',
+            getJql: 'project = DEV', getFields: ['key', 'summary']])
+        Object response = getters(jsm.loadClass(api + 'util.paging.PagedResponse'), [getResults: [queue], hasNextPage: true])
+        Class page = jsm.loadClass(api + 'util.paging.SimplePagedRequest')
+        expectJsmPlugin(fixture, plugin)
+        fixture.expect('Worker.getOSGiComponentInstanceOfType', [service], fixture.proxy(service))
+        fixture.expect('QueueService.newQueueQueryBuilder', [], builder)
+        fixture.expect('Builder.serviceDeskId', [17], builder)
+        fixture.expect('Builder.includeIssueCount', [false], builder)
+        expectJsmPlugin(fixture, plugin)
+        fixture.expectMatching('Builder.pagedRequest', { List<?> args ->
+            args.size() == 1 && page.isInstance(args.first()) &&
+                page.getMethod('getStart').invoke(args.first()) == 0 && page.getMethod('getLimit').invoke(args.first()) == 100
+        }, builder)
+        fixture.expect('Builder.build', [], query)
+        fixture.expect('QueueService.getQueues', [user, query], response)
+    }
+
+    private static void expectJsmPlugin(JiraProjectRead fixture, Plugin plugin) {
+        fixture.expect('Worker.getComponent', [PluginAccessor], fixture.proxy(PluginAccessor))
+        fixture.expect('PluginAccessor.getPlugin', ['com.atlassian.servicedesk'], plugin)
+    }
+
+    private static Map<String, Map> sections(RestFixture rest, CustomEndpointDelegate script, boolean includeInactive,
+                                             String projectType = 'software', Closure serviceDesk = null) {
         JiraProjectRead fixture = new JiraProjectRead()
         fixture.readHeader(false)
         Project project = getters(Project, [getId: 54L, getKey: 'DEV', getName: 'Development',
             getOriginalKey: 'DEV', getDescription: 'Development project', getUrl: null, getEmail: null,
-            getProjectLead: null, getAssigneeType: 0L, getProjectTypeKey: new ProjectTypeKey('software'),
+            getProjectLead: null, getAssigneeType: 0L, getProjectTypeKey: projectType == null ? null : new ProjectTypeKey(projectType),
             getProjectCategoryObject: null, getAvatar: null, getCreatedAt: null, getLastUpdatedAt: null,
             getLastUpdatedBy: null, isArchived: false])
         // Qualify successful sections alongside a failed read. Unrelated services are
         // explicitly absent; an unexpected lookup or write fails the fixture.
         fixture.expect('ProjectManager.getProjectObjByKeyIgnoreCase', ['dev'], project)
-        for (Class manager : [ProjectTypeManager, JiraAuthenticationContext]) {
-            fixture.expect('Worker.getComponent', [manager], null)
-        }
+        if (projectType != null) fixture.expect('Worker.getComponent', [ProjectTypeManager], null)
+        fixture.expect('Worker.getComponent', [JiraAuthenticationContext], null)
         IssueTypeSchemeManager typeManager = fixture.proxy(IssueTypeSchemeManager)
         fixture.expect('Worker.getComponent', [IssueTypeSchemeManager], typeManager)
         fixture.expect('IssueTypeSchemeManager.getConfigScheme', [project], null)
@@ -242,6 +337,7 @@ final class ProjectConfigPlatformSuite {
         fixture.expect('Worker.getComponent', [ProjectComponentManager], fixture.proxy(ProjectComponentManager))
         fixture.expect('ProjectComponentManager.findAllForProject', [54L], new IllegalStateException('component catalogue unavailable'))
         fixture.expect('Worker.getComponent', [JsonEntityPropertyManager], null)
+        if (serviceDesk != null) serviceDesk.call(fixture, project)
 
         RestFixture.Reply reply = send(rest, script, fixture, [project: 'dev', format: 'json', includeInactive: Boolean.toString(includeInactive)])
         assert reply.status() == 200

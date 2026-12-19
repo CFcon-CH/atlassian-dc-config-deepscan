@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Run from the repository root with Java 21 and a version-matched Jira distribution.
+# Set JSM_API_JAR to jira-servicedesk-api-11.3.8.jar to also exercise the plugin
+# boundary. Keep it off the main classpath so the missing-plugin case still runs.
 set -euo pipefail
 OUT=${1:?specify a new output directory}
 : "${GROOVY_CP:?set GROOVY_CP to the Groovy 3 classpath}"

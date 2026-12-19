@@ -166,7 +166,7 @@ class Probe {
     }
 
     static Map sqlForSpace(Connection connection, String spaceKey) {
-        Map out = [space: spaceKey]
+        Map<String, Object> out = [space: spaceKey]
         try {
             out.put("pluginSettingNamespaces", query(connection,
                 "SELECT namespace, setting_key FROM plugin_setting " +
@@ -201,7 +201,7 @@ class Probe {
     /* ---- the same space, read the other way -------------------------------- */
 
     static Map apiForSpace(Object settingsFactory, BandanaManager bandanaManager, String spaceKey) {
-        Map out = [space: spaceKey]
+        Map<String, Object> out = [space: spaceKey]
         if (settingsFactory == null) {
             out.put("pluginSettingsWhy", "ExtendedPluginSettingsFactory not acquired")
         } else {

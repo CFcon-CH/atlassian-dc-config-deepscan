@@ -44,6 +44,7 @@ import com.atlassian.jira.notification.NotificationType
 import com.atlassian.jira.notification.NotificationTypeManager
 import com.atlassian.jira.permission.PermissionSchemeManager
 import com.atlassian.jira.permission.PermissionTypeManager
+import com.atlassian.jira.permission.ProjectPermission
 import com.atlassian.jira.project.AssigneeTypes
 import com.atlassian.jira.project.Project
 import com.atlassian.jira.project.ProjectManager
@@ -56,12 +57,14 @@ import com.atlassian.jira.scheme.SchemeEntity
 import com.atlassian.jira.security.JiraAuthenticationContext
 import com.atlassian.jira.security.groups.GroupManager
 import com.atlassian.jira.security.plugin.ProjectPermissionTypesManager
+import com.atlassian.jira.security.plugin.ProjectPermissionKey
 import com.atlassian.jira.security.roles.ProjectRole
 import com.atlassian.jira.security.roles.ProjectRoleActors
 import com.atlassian.jira.security.roles.ProjectRoleManager
 import com.atlassian.jira.security.roles.RoleActor
 import com.atlassian.jira.user.ApplicationUser
 import com.atlassian.jira.util.BuildUtilsInfo
+import com.atlassian.jira.util.I18nHelper
 import com.atlassian.jira.util.Page
 import com.atlassian.jira.util.PageRequest
 import com.atlassian.jira.workflow.AssignableWorkflowScheme
@@ -87,6 +90,7 @@ import com.opensymphony.workflow.loader.ValidatorDescriptor
 import com.opensymphony.workflow.loader.WorkflowDescriptor
 import groovy.json.JsonSlurper
 import groovy.transform.TypeChecked
+import io.atlassian.fugue.Option as RegistryOption
 import platform.fixture.http.RestFixture
 
 import java.lang.reflect.InvocationHandler
@@ -777,7 +781,9 @@ final class ProjectConfigPlatformSuite {
         // explicitly absent; an unexpected lookup or write fails the fixture.
         fixture.expect('ProjectManager.getProjectObjByKeyIgnoreCase', ['dev'], project)
         if (projectType != null) fixture.expect('Worker.getComponent', [ProjectTypeManager], null)
-        fixture.expect('Worker.getComponent', [JiraAuthenticationContext], null)
+        fixture.expect('Worker.getComponent', [JiraAuthenticationContext],
+            hasFormConfiguration ? fixture.proxy(JiraAuthenticationContext) : null)
+        if (hasFormConfiguration) fixture.expect('JiraAuthenticationContext.getI18nHelper', [], fixture.proxy(I18nHelper))
         IssueTypeSchemeManager typeManager = fixture.proxy(IssueTypeSchemeManager)
         IssueType task = issueType('task', 'Task', false, 'Work to be delivered')
         List<IssueType> issueTypes = [task, issueType('story', 'Story', false, null),
@@ -1003,8 +1009,15 @@ final class ProjectConfigPlatformSuite {
         Scheme scheme = new Scheme(950L, 'PermissionScheme', 'Delivery access', 'Project permissions', grants)
         fixture.expect('SchemeManager.getSchemeFor', [project], scheme)
         fixture.expect('Worker.getComponent', [PermissionTypeManager], null)
-        fixture.expect('Worker.getComponent', [ProjectPermissionTypesManager], null)
-        fixture.expect('Worker.getComponent', [ProjectPermissionTypesManager], null)
+        ProjectPermissionTypesManager types = fixture.proxy(ProjectPermissionTypesManager)
+        fixture.expect('Worker.getComponent', [ProjectPermissionTypesManager], types)
+        fixture.expect('ProjectPermissionTypesManager.withKey', [new ProjectPermissionKey('BROWSE_PROJECTS')],
+            RegistryOption.some(getters(ProjectPermission, [getNameI18nKey: 'permission.browse'])))
+        fixture.expect('I18nHelper.getText', ['permission.browse'], 'Browse projects')
+        fixture.expect('Worker.getComponent', [ProjectPermissionTypesManager], types)
+        fixture.expect('ProjectPermissionTypesManager.withKey', [new ProjectPermissionKey('EDIT_ISSUES')],
+            RegistryOption.some(getters(ProjectPermission, [getNameI18nKey: 'permission.edit'])))
+        fixture.expect('I18nHelper.getText', ['permission.edit'], 'permission.edit')
     }
 
     private static void assertPermissionGroups(Map section) {
@@ -1012,7 +1025,7 @@ final class ProjectConfigPlatformSuite {
         assert section.get('value') == 'Project permissions'
         List<Map> permissions = nodesOfKind(section, 'permission')
         assert permissions.collect { Map permission -> permission.get('id') } == ['BROWSE_PROJECTS', 'EDIT_ISSUES']
-        assert permissions.collect { Map permission -> permission.get('label') } == ['BROWSE_PROJECTS', 'EDIT_ISSUES']
+        assert permissions.collect { Map permission -> permission.get('label') } == ['Browse projects (BROWSE_PROJECTS)', 'EDIT_ISSUES']
         assert permissions.collect { Map permission -> permission.get('value') } == ['2 grants', '1 grant']
         assert nodesOfKind(permissions[0], 'grant').collect { Map grant -> grant.get('label') } == ['lead', 'reporter']
         assert nodesOfKind(permissions[1], 'grant').first().get('label') == 'assignee'

@@ -163,10 +163,8 @@ function record(sources, origin, covered) {
  * `} else {`, `} finally {`. */
 export const syntaxOnly = text => /^(?:[)\]}][)\]};,\s]*|(?:\}\s*)?(?:try|else|finally)\s*\{)?$/.test(text.trim())
 
-/* What JaCoCo saw, per file as it ran: a generated endpoint under its output
- * path and only inside its product-free block, anything else under the source
- * path its package names. Test code and runtime-only classes are dropped.
- * Returns path -> { block, lines: line -> covered, classes: name -> ran }. */
+/* Full endpoint reports contribute measured lines only. Cut reports retain
+ * their existing initializer fallback within the product-free block. */
 function measured(root, built, reports) {
   const blocks = new Map(built.map(result => [result.output, { start: 0, end: -1 }]))
   for (const cut of CUTS) {
@@ -182,8 +180,11 @@ function measured(root, built, reports) {
     const run = runs.get(path) ?? { block, lines: new Map(), classes: new Map() }
     runs.set(path, run)
     for (const line of file.lines) {
-      if (line.nr >= block.start && line.nr <= block.end) run.lines.set(line.nr, run.lines.get(line.nr) === true || line.covered)
+      if (file.whole || (line.nr >= block.start && line.nr <= block.end)) {
+        run.lines.set(line.nr, run.lines.get(line.nr) === true || line.covered)
+      }
     }
+    if (file.whole) continue
     for (const cls of file.classes ?? []) {
       const ran = run.classes.get(cls.name) ?? new Set()
       run.classes.set(cls.name, new Set([...ran, ...cls.ran]))
@@ -276,6 +277,16 @@ function write(path, text) {
   writeFileSync(path, text)
 }
 
+function wholeReport(endpoint, xml) {
+  if (!ENDPOINTS.some(entry => entry.output === endpoint)) fail(`unknown whole endpoint: ${endpoint}`)
+  const files = parseJacoco(xml)
+  const [file] = files
+  if (files.length !== 1 || file.pkg !== '' || file.name !== basename(endpoint) || file.lines.length === 0) {
+    fail(`expected only the measured source of ${endpoint} in its whole report`)
+  }
+  return { ...file, whole: true }
+}
+
 export function run(argv, root, log = message => process.stdout.write(`${message}\n`)) {
   const [command, ...rest] = argv
   if (command === 'endpoints' && rest.length === 0) {
@@ -297,7 +308,8 @@ export function run(argv, root, log = message => process.stdout.write(`${message
     const reports = []
     for (const input of inputs) {
       const pair = /^([^=]+)=(.+)$/.exec(input)
-      if (pair) statementLines[pair[1]] = pair[2]
+      if (pair?.[1].startsWith('whole:')) reports.push(wholeReport(pair[1].slice(6), readFileSync(pair[2], 'utf8')))
+      else if (pair) statementLines[pair[1]] = pair[2]
       else reports.push(...parseJacoco(readFileSync(input, 'utf8')))
     }
     const built = buildAll(root, ENDPOINTS)
@@ -312,7 +324,7 @@ export function run(argv, root, log = message => process.stdout.write(`${message
     log(`COVERAGE ${result.covered}/${result.total} lines in ${result.files.length} files -> ${out}`)
     return
   }
-  fail('usage: config-coverage.mjs endpoints | cut <endpoint> <out> | report <out.xml> <jacoco.xml | file=lines.txt>...')
+  fail('usage: config-coverage.mjs endpoints | cut <endpoint> <out> | report <out.xml> <jacoco.xml | file=lines.txt | whole:endpoint=jacoco.xml>...')
 }
 
 export function main(argv, root, log, error = message => process.stderr.write(`${message}\n`)) {

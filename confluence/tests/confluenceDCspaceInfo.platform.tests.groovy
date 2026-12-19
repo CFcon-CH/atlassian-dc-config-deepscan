@@ -109,7 +109,9 @@ final class ScriptedJdbc implements InvocationHandler {
         return handle(Connection)
     }
 
-    Connection space(boolean missing, boolean broken, boolean morePages = false) {
+    enum SpaceResult { MISSING, ONE_PAGE, MORE_PAGES, EMPTY, PAGE_READ_FAILED }
+
+    Connection space(SpaceResult result) {
         readCatalog()
         String creatorDisplay = '(SELECT MAX(dc.display_name) FROM cwd_user dc WHERE dc.lower_user_name = LOWER(uc.username)) AS creatordisplay'
         String modifierDisplay = '(SELECT MAX(dm.display_name) FROM cwd_user dm WHERE dm.lower_user_name = LOWER(um.username)) AS modifierdisplay'
@@ -119,14 +121,15 @@ final class ScriptedJdbc implements InvocationHandler {
         Map<String, String> spaceRow = [spacekey: 'DOC', spacename: 'Docs & Ops', spacetype: 'global', spacestatus: 'CURRENT',
             creator: 'u1', creationdate: '2026-01-02', creatorname: 'editor', creatordisplay: 'Editor']
         List<Map<String, String>> headerRows = new ArrayList<Map<String, String>>()
-        if (!missing) headerRows.add(spaceRow)
+        if (result != SpaceResult.MISSING) headerRows.add(spaceRow)
         readQuery(header, ['DOC'], headerRows)
-        if (!missing) {
+        if (result != SpaceResult.MISSING) {
             String counts = 'SELECT COUNT(CASE WHEN c.content_status = ? THEN 1 END) AS livepages, ' +
                 'COUNT(CASE WHEN c.content_status = ? THEN 1 END) AS trashpages FROM content c ' +
                 'JOIN spaces s ON s.spaceid = c.spaceid WHERE s.spacekey = ? AND c.contenttype = ? ' +
                 'AND c.prevver IS NULL AND (c.content_status = ? OR c.content_status = ?)'
-            readQuery(counts, ['current', 'deleted', 'DOC', 'PAGE', 'current', 'deleted'], [[livepages: '1', trashpages: '2']])
+            String livePages = result == SpaceResult.EMPTY ? '0' : result == SpaceResult.MORE_PAGES ? '2' : '1'
+            readQuery(counts, ['current', 'deleted', 'DOC', 'PAGE', 'current', 'deleted'], [[livepages: livePages, trashpages: '2']])
             String pages = 'SELECT c.contentid, c.title, c.creator, c.creationdate, c.lastmodifier, c.lastmoddate, ' +
                 'uc.username AS creatorname, um.username AS modifiername, ' + creatorDisplay + ', ' + modifierDisplay +
                 ' FROM content c JOIN spaces s ON s.spaceid = c.spaceid ' +
@@ -136,8 +139,10 @@ final class ScriptedJdbc implements InvocationHandler {
             Map<String, String> pageRow = [contentid: '41', title: '=Status <Draft>', creator: 'u1', creationdate: '2026-01-02',
                 lastmodifier: (String) null, lastmoddate: '2026-01-03', creatorname: 'editor', modifiername: (String) null,
                 creatordisplay: 'Editor', modifierdisplay: (String) null]
-            readQuery(pages, ['DOC', 'PAGE', 'current'], Collections.singletonList(pageRow),
-                broken ? 'pages unavailable' : null, morePages)
+            List<Map<String, String>> listed = new ArrayList<Map<String, String>>()
+            if (result != SpaceResult.EMPTY) listed.add(pageRow)
+            readQuery(pages, ['DOC', 'PAGE', 'current'], listed,
+                result == SpaceResult.PAGE_READ_FAILED ? 'pages unavailable' : null, result == SpaceResult.MORE_PAGES)
         }
         expect('Connection.close')
         return handle(Connection)
@@ -305,13 +310,14 @@ static void pickerReadsOnlyTheCount(CustomEndpointDelegate endpoint, RestFixture
 @TypeChecked
 static void spaceReportDistinguishesMissingAndPartial(CustomEndpointDelegate endpoint, RestFixture fixture) {
     ScriptedJdbc absent = new ScriptedJdbc()
-    Map<?, ?> missing = json(readReport(endpoint, fixture, [space: 'DOC', format: 'json'], absent, absent.space(true, false)), 404)
+    Map<?, ?> missing = json(readReport(endpoint, fixture, [space: 'DOC', format: 'json'], absent,
+        absent.space(ScriptedJdbc.SpaceResult.MISSING)), 404)
     assert missing.get('stage') == 'The space'
     assert missing.get('error').toString().contains('The statement ran and matched nothing.')
 
     ScriptedJdbc complete = new ScriptedJdbc()
     Map<?, ?> report = json(readReport(endpoint, fixture, [space: 'DOC', format: 'json', limit: 'invalid'],
-        complete, complete.space(false, false)), 200)
+        complete, complete.space(ScriptedJdbc.SpaceResult.ONE_PAGE)), 200)
     assert ((Map<?, ?>) report.get('space')).get('name') == 'Docs & Ops'
     assert report.get('counts') == [readable: true, currentPages: '1', trashPages: '2']
     Map<?, ?> pages = (Map<?, ?>) report.get('pages')
@@ -320,7 +326,8 @@ static void spaceReportDistinguishesMissingAndPartial(CustomEndpointDelegate end
     assert ((List<Map<?, ?>>) pages.get('items')).first().get('title') == '=Status <Draft>'
 
     ScriptedJdbc failed = new ScriptedJdbc()
-    Map<?, ?> partial = json(readReport(endpoint, fixture, [space: 'DOC', format: 'json'], failed, failed.space(false, true)), 200)
+    Map<?, ?> partial = json(readReport(endpoint, fixture, [space: 'DOC', format: 'json'], failed,
+        failed.space(ScriptedJdbc.SpaceResult.PAGE_READ_FAILED)), 200)
     assert partial.get('counts') == report.get('counts')
     Map<?, ?> notReadable = (Map<?, ?>) partial.get('pages')
     assert notReadable.get('readable') == false
@@ -328,7 +335,8 @@ static void spaceReportDistinguishesMissingAndPartial(CustomEndpointDelegate end
     assert !notReadable.containsKey('items')
 
     ScriptedJdbc htmlFixture = new ScriptedJdbc()
-    RestFixture.Reply html = readReport(endpoint, fixture, [space: 'DOC'], htmlFixture, htmlFixture.space(false, false))
+    RestFixture.Reply html = readReport(endpoint, fixture, [space: 'DOC'], htmlFixture,
+        htmlFixture.space(ScriptedJdbc.SpaceResult.ONE_PAGE))
     assert html.status() == 200
     assert html.type() == 'text/html; charset=UTF-8'
     assert ((String) html.entity()).contains('Docs &amp; Ops (DOC)')
@@ -339,12 +347,12 @@ static void spaceReportDistinguishesMissingAndPartial(CustomEndpointDelegate end
 static void csvRequiresReadablePages(CustomEndpointDelegate endpoint, RestFixture fixture) {
     Map<String, String> query = [space: 'DOC', format: 'csv']
     ScriptedJdbc failed = new ScriptedJdbc()
-    Map<?, ?> refusal = json(readReport(endpoint, fixture, query, failed, failed.space(false, true)), 500)
+    Map<?, ?> refusal = json(readReport(endpoint, fixture, query, failed, failed.space(ScriptedJdbc.SpaceResult.PAGE_READ_FAILED)), 500)
     assert refusal.get('stage') == 'The page list'
     assert refusal.get('error').toString().contains('No CSV is produced')
 
     ScriptedJdbc complete = new ScriptedJdbc()
-    RestFixture.Reply csv = readReport(endpoint, fixture, query, complete, complete.space(false, false))
+    RestFixture.Reply csv = readReport(endpoint, fixture, query, complete, complete.space(ScriptedJdbc.SpaceResult.ONE_PAGE))
     assert csv.status() == 200
     assert csv.type() == 'text/csv; charset=UTF-8'
     assert csv.disposition() == 'attachment; filename="space-pages-DOC.csv"'
@@ -359,17 +367,34 @@ static void pageLimitDistinguishesExactFitAndTruncation(CustomEndpointDelegate e
     Map<String, String> query = [space: 'DOC', limit: '1', format: 'json']
     for (boolean more : [false, true]) {
         ScriptedJdbc data = new ScriptedJdbc()
-        Map<?, ?> report = json(readReport(endpoint, fixture, query, data, data.space(false, false, more)), 200)
+        ScriptedJdbc.SpaceResult outcome = more ? ScriptedJdbc.SpaceResult.MORE_PAGES : ScriptedJdbc.SpaceResult.ONE_PAGE
+        Map<?, ?> report = json(readReport(endpoint, fixture, query, data, data.space(outcome)), 200)
         Map<?, ?> pages = (Map<?, ?>) report.get('pages')
         assert pages.get('cap') == 1 && pages.get('truncated') == more
         assert ((List<?>) pages.get('items')).size() == 1
     }
     ScriptedJdbc data = new ScriptedJdbc()
-    RestFixture.Reply html = readReport(endpoint, fixture, [space: 'DOC', limit: '1'], data, data.space(false, false, true))
+    RestFixture.Reply html = readReport(endpoint, fixture, [space: 'DOC', limit: '1'], data,
+        data.space(ScriptedJdbc.SpaceResult.MORE_PAGES))
     assert html.status() == 200 && html.type() == 'text/html; charset=UTF-8'
     String entity = (String) html.entity()
     assert entity.contains('This list is shortened.')
     assert entity.contains('href="?space=DOC&amp;limit=2"')
+}
+
+@TypeChecked
+static void emptyPagesAndFailedPagesAreNotInterchangeable(CustomEndpointDelegate endpoint, RestFixture fixture) {
+    ScriptedJdbc empty = new ScriptedJdbc()
+    RestFixture.Reply none = readReport(endpoint, fixture, [space: 'DOC'], empty, empty.space(ScriptedJdbc.SpaceResult.EMPTY))
+    assert none.status() == 200
+    assert none.entity().toString().contains('No current page is stored for this space.')
+    assert !none.entity().toString().contains('That is a failed read, not a space without pages.')
+    ScriptedJdbc failed = new ScriptedJdbc()
+    RestFixture.Reply failure = readReport(endpoint, fixture, [space: 'DOC'], failed,
+        failed.space(ScriptedJdbc.SpaceResult.PAGE_READ_FAILED))
+    assert failure.status() == 200
+    assert failure.entity().toString().contains('That is a failed read, not a space without pages.')
+    assert !failure.entity().toString().contains('No current page is stored for this space.')
 }
 
 @TypeChecked
@@ -412,6 +437,7 @@ void runProfile(String profile) {
     spaceReportDistinguishesMissingAndPartial(endpoint, fixture)
     csvRequiresReadablePages(endpoint, fixture)
     pageLimitDistinguishesExactFitAndTruncation(endpoint, fixture)
+    emptyPagesAndFailedPagesAreNotInterchangeable(endpoint, fixture)
     for (boolean broken : [false, true]) {
         ScriptedJdbc jdbc = new ScriptedJdbc()
         ReadOnlyExecutor readOnly = new ReadOnlyExecutor(connection: jdbc.find(broken))

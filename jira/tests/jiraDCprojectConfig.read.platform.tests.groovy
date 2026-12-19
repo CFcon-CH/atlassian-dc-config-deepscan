@@ -81,6 +81,7 @@ import com.atlassian.plugin.Plugin
 import com.atlassian.plugin.PluginAccessor
 import com.atlassian.plugin.metadata.PluginMetadataManager
 import com.atlassian.sal.api.component.ComponentLocator
+import com.atlassian.sal.api.pluginsettings.PluginSettings
 import com.atlassian.sal.api.pluginsettings.PluginSettingsFactory
 import com.onresolve.scriptrunner.runner.rest.common.CustomEndpointDelegate
 import com.opensymphony.workflow.loader.ActionDescriptor
@@ -232,6 +233,8 @@ final class ProjectConfigPlatformSuite {
         assertMinimalSharedInventory(rest, script)
         assertVersionFiltering(rest, script)
         assertFullReportRepresentations(rest, script)
+        assertPreviousExport(rest, script, false)
+        assertPreviousExport(rest, script, true)
         assertIssueSecurity(rest, script)
         assertServiceDeskUnavailable(rest, script)
         String jsmApi = System.getenv('JSM_API_JAR')
@@ -915,6 +918,27 @@ final class ProjectConfigPlatformSuite {
         assert page.contains('class="section-head" role="button" tabindex="0" aria-expanded="true"')
         assert page.contains('The export log could not be read, so an earlier export is not shown')
         assert page.contains('Current release train') && page.contains('component catalogue unavailable')
+    }
+
+    private static void assertPreviousExport(RestFixture rest, CustomEndpointDelegate script, boolean mismatchedKey) {
+        JiraProjectRead fixture = fullProjectFixture('software', null, null, false)
+        fixture.expect('Worker.getOSGiComponentInstanceOfType', [PluginSettingsFactory], fixture.proxy(PluginSettingsFactory))
+        fixture.expect('PluginSettingsFactory.createGlobalSettings', [], fixture.proxy(PluginSettings))
+        String itemKey = mismatchedKey ? 'OTHER' : 'DEV'
+        fixture.expect('PluginSettings.get', ['cfcon.cfgexport.jira.DEV'],
+            groovy.json.JsonOutput.toJson([v: 1, product: 'jira', key: itemKey, exportedAt: '2026-01-17 12:15 UTC',
+                by: 'exporter', target: 'Docs', spaceKey: 'ENG', title: 'Prior & version', parentTitle: 'Projects']))
+        RestFixture.Reply reply = send(rest, script, fixture, [project: 'dev'])
+        assert reply.status() == 200 && reply.type().startsWith('text/html')
+        String page = reply.entity().toString()
+        if (mismatchedKey) {
+            assert page.contains('the stored entry names another item')
+            assert !page.contains('Prior &amp; version')
+        } else {
+            assert page.contains('Prior &amp; version')
+            assert page.contains('2026-01-17 12:15 UTC') && page.contains('exporter')
+            assert !page.contains('The export log could not be read')
+        }
     }
 
     private static void expectRoles(JiraProjectRead fixture, Project project, boolean configured) {

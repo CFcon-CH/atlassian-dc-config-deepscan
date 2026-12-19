@@ -1399,9 +1399,19 @@ final class ProjectConfigPlatformSuite {
         missingTarget.setStep(999)
         resume.setUnconditionalResult(missingTarget)
         detachedStep.getActions().add(resume)
+        ActionDescriptor relocate = factory.createActionDescriptor()
+        relocate.setId(84)
+        relocate.setName('Move to an unlinked step')
+        ResultDescriptor unlinkedTarget = factory.createResultDescriptor()
+        unlinkedTarget.setStep(85)
+        relocate.setUnconditionalResult(unlinkedTarget)
+        detachedStep.getActions().add(relocate)
+        StepDescriptor unlinkedStep = factory.createStepDescriptor()
+        unlinkedStep.setId(85)
         WorkflowDescriptor descriptor = factory.createWorkflowDescriptor()
         descriptor.addStep(archivedStep)
         descriptor.addStep(detachedStep)
+        descriptor.addStep(unlinkedStep)
         fixture.expect('WorkflowManager.getWorkflow', ['Old flow'], fixture.proxy(JiraWorkflow))
         fixture.expect('JiraWorkflow.isActive', [], false)
         fixture.expect('JiraWorkflow.isSystemWorkflow', [], false)
@@ -1412,6 +1422,8 @@ final class ProjectConfigPlatformSuite {
         fixture.expect('JiraWorkflow.getDescriptor', [], descriptor)
         fixture.expect('JiraWorkflow.getLinkedStep', [detached], detachedStep)
         fixture.expect('JiraWorkflow.getDescriptor', [], descriptor)
+        fixture.expect('JiraWorkflow.getDescriptor', [], descriptor)
+        fixture.expect('JiraWorkflow.getLinkedStatus', [unlinkedStep], null)
         fixture.expect('JiraWorkflow.getDescriptor', [], descriptor)
     }
 
@@ -1498,8 +1510,10 @@ final class ProjectConfigPlatformSuite {
             assert results.collect { Map node -> node.get('id') } == ['archived', 'detached']
             Map deadEnd = nodesOfKind(results.first(), 'workflowTransition').first()
             assert deadEnd.get('state') == 'absent' && deadEnd.get('value').toString().contains('this status cannot leave it')
-            Map dangling = nodesOfKind(results.last(), 'workflowTransition').first()
-            assert dangling.get('id') == '83' && dangling.get('value') == 'target step 999 is not in this workflow'
+            List<Map> transitionsOut = nodesOfKind(results.last(), 'workflowTransition')
+            assert transitionsOut.collect { Map transition -> transition.get('id') } == ['83', '84']
+            assert transitionsOut.collect { Map transition -> transition.get('value') } == [
+                'target step 999 is not in this workflow', 'target step 85 is linked to no status']
             assert nodesOfKind(retained, 'workflowTransitionGroup').first().get('state') == 'absent'
         } else {
             assert retained.get('state') == 'unreadable'

@@ -1408,6 +1408,24 @@ final class ProjectConfigPlatformSuite {
         detachedStep.getActions().add(relocate)
         StepDescriptor unlinkedStep = factory.createStepDescriptor()
         unlinkedStep.setId(85)
+        ActionDescriptor refresh = factory.createActionDescriptor()
+        refresh.setId(86)
+        refresh.setName('Refresh detached work')
+        ResultDescriptor stay = factory.createResultDescriptor()
+        stay.setStep(-1)
+        refresh.setUnconditionalResult(stay)
+        detachedStep.getActions().add(refresh)
+        ActionDescriptor unspecified = factory.createActionDescriptor()
+        unspecified.setId(87)
+        unspecified.setName('Transition with no result')
+        detachedStep.getActions().add(unspecified)
+        ActionDescriptor approve = factory.createActionDescriptor()
+        approve.setId(88)
+        approve.setName('Return to archived')
+        ResultDescriptor archivedTarget = factory.createResultDescriptor()
+        archivedTarget.setStep(81)
+        approve.setUnconditionalResult(archivedTarget)
+        detachedStep.getActions().add(approve)
         WorkflowDescriptor descriptor = factory.createWorkflowDescriptor()
         descriptor.addStep(archivedStep)
         descriptor.addStep(detachedStep)
@@ -1424,6 +1442,8 @@ final class ProjectConfigPlatformSuite {
         fixture.expect('JiraWorkflow.getDescriptor', [], descriptor)
         fixture.expect('JiraWorkflow.getDescriptor', [], descriptor)
         fixture.expect('JiraWorkflow.getLinkedStatus', [unlinkedStep], null)
+        fixture.expect('JiraWorkflow.getDescriptor', [], descriptor)
+        fixture.expect('JiraWorkflow.getLinkedStatus', [archivedStep], new IllegalStateException('status unavailable'))
         fixture.expect('JiraWorkflow.getDescriptor', [], descriptor)
     }
 
@@ -1511,9 +1531,11 @@ final class ProjectConfigPlatformSuite {
             Map deadEnd = nodesOfKind(results.first(), 'workflowTransition').first()
             assert deadEnd.get('state') == 'absent' && deadEnd.get('value').toString().contains('this status cannot leave it')
             List<Map> transitionsOut = nodesOfKind(results.last(), 'workflowTransition')
-            assert transitionsOut.collect { Map transition -> transition.get('id') } == ['83', '84']
+            assert transitionsOut.collect { Map transition -> transition.get('id') } == ['83', '84', '86', '87', '88']
             assert transitionsOut.collect { Map transition -> transition.get('value') } == [
-                'target step 999 is not in this workflow', 'target step 85 is linked to no status']
+                'target step 999 is not in this workflow', 'target step 85 is linked to no status',
+                'stays in Detached', 'the transition names no result, so its target is unknown',
+                'target not readable: IllegalStateException']
             assert nodesOfKind(retained, 'workflowTransitionGroup').first().get('state') == 'absent'
         } else {
             assert retained.get('state') == 'unreadable'

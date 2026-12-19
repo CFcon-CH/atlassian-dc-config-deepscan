@@ -117,6 +117,12 @@ final class ScriptedJdbc implements InvocationHandler {
         return handle(Connection)
     }
 
+    Connection unavailableCatalogue() {
+        expect('Connection.getMetaData', [], new SQLException('catalogue unavailable'))
+        expect('Connection.close')
+        return handle(Connection)
+    }
+
     enum SpaceResult { MISSING, ONE_PAGE, MORE_PAGES, EMPTY, PAGE_READ_FAILED, HEADER_FAILED, COUNT_FAILED }
 
     Connection space(SpaceResult result) {
@@ -187,14 +193,18 @@ final class SchemeLocator extends ComponentLocator {
 
 @TypeChecked
 final class ReadOnlyExecutor implements TransactionalExecutor, TransactionalExecutorFactory {
+    enum Result { CONNECT, NO_EXECUTOR, NO_RESULT }
+
     Connection connection
+    Result result = Result.CONNECT
     int factories
     int callbacks
 
-    @Override TransactionalExecutor createReadOnly() { factories++; return this }
+    @Override TransactionalExecutor createReadOnly() { factories++; return result == Result.NO_EXECUTOR ? null : this }
 
     @Override <A> A execute(ConnectionCallback<A> callback) {
         callbacks++
+        if (result == Result.NO_RESULT) return null
         try {
             return callback.execute(connection)
         } finally {
@@ -300,6 +310,11 @@ static void pickerReadsOnlyTheCount(CustomEndpointDelegate endpoint, RestFixture
     Map<?, ?> summary = json(readReport(endpoint, fixture, [format: 'json'], counted, counted.picker(false)), 200)
     assert summary.get('spaces') == '7'
     assert !summary.containsKey('hits')
+
+    ScriptedJdbc readable = new ScriptedJdbc()
+    RestFixture.Reply html = readReport(endpoint, fixture, [:], readable, readable.picker(false))
+    assert html.status() == 200 && html.type() == 'text/html; charset=UTF-8'
+    assert html.entity().toString().contains('7 spaces on this instance.')
 
     ScriptedJdbc failed = new ScriptedJdbc()
     RestFixture.Reply picker = readReport(endpoint, fixture, [:], failed, failed.picker(true))
@@ -424,6 +439,39 @@ static void schemaHeaderAndAggregateFailuresStayDistinct(CustomEndpointDelegate 
     Map<?, ?> counts = (Map<?, ?>) partial.get('counts')
     assert counts.get('readable') == false && counts.get('error').toString().contains('aggregate unavailable')
     assert !counts.containsKey('currentPages') && ((Map<?, ?>) partial.get('pages')).get('readable') == true
+
+    ScriptedJdbc htmlCount = new ScriptedJdbc()
+    RestFixture.Reply html = readReport(endpoint, fixture, [space: 'DOC'], htmlCount, htmlCount.space(ScriptedJdbc.SpaceResult.COUNT_FAILED))
+    assert html.status() == 200 && html.type() == 'text/html; charset=UTF-8'
+    assert html.entity().toString().contains('The page counts') && html.entity().toString().contains('aggregate unavailable')
+    assert html.entity().toString().contains('=Status &lt;Draft&gt;')
+
+    ScriptedJdbc catalogue = new ScriptedJdbc()
+    RestFixture.Reply unavailable = readReport(endpoint, fixture, [space: 'DOC'], catalogue, catalogue.unavailableCatalogue())
+    assert unavailable.status() == 500 && unavailable.type() == 'text/html; charset=UTF-8'
+    assert unavailable.entity().toString().contains('The database schema')
+    assert unavailable.entity().toString().contains('The database catalogue could not be read')
+    assert unavailable.entity().toString().contains('The columns could not be verified, so nothing was read.')
+}
+
+@TypeChecked
+static void absentExecutorAndAbsentResultAreReadFailures(CustomEndpointDelegate endpoint, RestFixture fixture) {
+    for (ReadOnlyExecutor.Result result : [ReadOnlyExecutor.Result.NO_EXECUTOR, ReadOnlyExecutor.Result.NO_RESULT]) {
+        ReadOnlyExecutor factory = new ReadOnlyExecutor(result: result)
+        SchemeLocator locator = new SchemeLocator(factory: factory)
+        Map<?, ?> refusal = json(sendRequest(endpoint, fixture, [format: 'json'], locator), 500)
+        assert refusal.get('ok') == false && !refusal.containsKey('spaces')
+        String error = refusal.get('error').toString()
+        assert error.contains('That is a failed read, not an empty instance.')
+        assert factory.factories == 1
+        if (result == ReadOnlyExecutor.Result.NO_EXECUTOR) {
+            assert factory.callbacks == 0 && refusal.get('stage') == 'The read-only connection'
+            assert error.contains('createReadOnly() returned no executor')
+        } else {
+            assert factory.callbacks == 1 && refusal.get('stage') == 'The read-only executor'
+            assert error.contains('The executor returned no result at all')
+        }
+    }
 }
 
 @TypeChecked
@@ -462,6 +510,7 @@ void runProfile(String profile) {
         return
     }
     assert notAvailable.requests == [factoryName]
+    absentExecutorAndAbsentResultAreReadFailures(endpoint, fixture)
     pickerReadsOnlyTheCount(endpoint, fixture)
     spaceReportDistinguishesMissingAndPartial(endpoint, fixture)
     csvRequiresReadablePages(endpoint, fixture)

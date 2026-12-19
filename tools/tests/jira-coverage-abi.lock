@@ -6,7 +6,7 @@ bef2f974f659125f2301ef6f17e62747e2a490bfbf1f7a470c4ef456755e9bdc https://maven.a
 1c803fbccfa18ecd691bbd4b289102a07473455c81c21912f241c1cb24ac53d6 https://maven.artifacts.atlassian.com/com/atlassian/plugins/atlassian-plugins-webfragment-api/8.0.1/atlassian-plugins-webfragment-api-8.0.1.jar
 fbe753c1453f85680dfeada12445792a1b54f737c7f72651e29f2c1f8de6c523 https://maven.artifacts.atlassian.com/com/atlassian/plugins/atlassian-plugins-webresource-api/8.0.1/atlassian-plugins-webresource-api-8.0.1.jar
 7ac7ed2c18b822ccef324fa07c933c57e9f8c85eae4c8be94701ce0df9d64063 https://maven.artifacts.atlassian.com/com/atlassian/velocity/atlassian-velocity/2.0.0/atlassian-velocity-2.0.0.jar
-eeeae917917144a68a741d4c0dff66aa5c5fd85593ff217bced3fc8ca783b8 https://repo.maven.apache.org/maven2/commons-collections/commons-collections/3.2.2/commons-collections-3.2.2.jar
+eeeae917917144a68a741d4c0dff66aa5c5c5fd85593ff217bced3fc8ca783b8 https://repo.maven.apache.org/maven2/commons-collections/commons-collections/3.2.2/commons-collections-3.2.2.jar
 4eeeae8d20c078abb64b015ec158add383ac581571cddc45c68f0c9ae0230720 https://repo.maven.apache.org/maven2/org/apache/commons/commons-lang3/3.18.0/commons-lang3-3.18.0.jar
 f506a8e18f2e8a1b9d2c208b58d541568224ec552745d367e56d3de02b60fcbb https://maven.artifacts.atlassian.com/com/atlassian/crowd/embedded-crowd-api/7.1.1/embedded-crowd-api-7.1.1.jar
 36d05a95c91dfefae9de92a5165072bbdf57d82f968f271ac1f6da3f6919f85a https://maven.artifacts.atlassian.com/com/atlassian/ofbiz/entityengine/4.0.3/entityengine-4.0.3.jar

@@ -123,7 +123,7 @@ final class ScriptedJdbc implements InvocationHandler {
         return handle(Connection)
     }
 
-    enum SpaceResult { MISSING, ONE_PAGE, MORE_PAGES, EMPTY, PAGE_READ_FAILED, HEADER_FAILED, COUNT_FAILED }
+    enum SpaceResult { MISSING, ONE_PAGE, MORE_PAGES, MAXIMUM_CAP, EMPTY, PAGE_READ_FAILED, HEADER_FAILED, COUNT_FAILED }
 
     Connection space(SpaceResult result) {
         readCatalog()
@@ -142,7 +142,8 @@ final class ScriptedJdbc implements InvocationHandler {
                 'COUNT(CASE WHEN c.content_status = ? THEN 1 END) AS trashpages FROM content c ' +
                 'JOIN spaces s ON s.spaceid = c.spaceid WHERE s.spacekey = ? AND c.contenttype = ? ' +
                 'AND c.prevver IS NULL AND (c.content_status = ? OR c.content_status = ?)'
-            String livePages = result == SpaceResult.EMPTY ? '0' : result == SpaceResult.MORE_PAGES ? '2' : '1'
+            String livePages = result == SpaceResult.EMPTY ? '0' : result == SpaceResult.MORE_PAGES ? '2' :
+                result == SpaceResult.MAXIMUM_CAP ? '20001' : '1'
             readQuery(counts, ['current', 'deleted', 'DOC', 'PAGE', 'current', 'deleted'], [[livepages: livePages, trashpages: '2']],
                 result == SpaceResult.COUNT_FAILED ? 'aggregate unavailable' : null)
             String pages = 'SELECT c.contentid, c.title, c.creator, c.creationdate, c.lastmodifier, c.lastmoddate, ' +
@@ -155,9 +156,19 @@ final class ScriptedJdbc implements InvocationHandler {
                 lastmodifier: (String) null, lastmoddate: '2026-01-03', creatorname: 'editor', modifiername: (String) null,
                 creatordisplay: 'Editor', modifierdisplay: (String) null]
             List<Map<String, String>> listed = new ArrayList<Map<String, String>>()
-            if (result != SpaceResult.EMPTY) listed.add(pageRow)
+            if (result == SpaceResult.MAXIMUM_CAP) {
+                for (int position = 1; position <= 20000; position++) {
+                    Map<String, String> row = new LinkedHashMap<String, String>(pageRow)
+                    row.put('contentid', Integer.toString(20002 - position))
+                    row.put('title', 'Fixture page ' + Integer.toString(position) + ' / end')
+                    listed.add(row)
+                }
+            } else if (result != SpaceResult.EMPTY) {
+                listed.add(pageRow)
+            }
             readQuery(pages, ['DOC', 'PAGE', 'current'], listed,
-                result == SpaceResult.PAGE_READ_FAILED ? 'pages unavailable' : null, result == SpaceResult.MORE_PAGES)
+                result == SpaceResult.PAGE_READ_FAILED ? 'pages unavailable' : null,
+                result == SpaceResult.MORE_PAGES || result == SpaceResult.MAXIMUM_CAP)
         }
         expect('Connection.close')
         return handle(Connection)
@@ -422,6 +433,18 @@ static void emptyPagesAndFailedPagesAreNotInterchangeable(CustomEndpointDelegate
 }
 
 @TypeChecked
+static void oversizedLimitStopsAtTheDocumentedMaximum(CustomEndpointDelegate endpoint, RestFixture fixture) {
+    ScriptedJdbc estate = new ScriptedJdbc()
+    RestFixture.Reply html = readReport(endpoint, fixture, [space: 'DOC', limit: '20001'], estate,
+        estate.space(ScriptedJdbc.SpaceResult.MAXIMUM_CAP))
+    assert html.status() == 200 && html.type() == 'text/html; charset=UTF-8'
+    String entity = (String) html.entity()
+    assert entity.contains('This is already the highest limit this endpoint accepts (20000).')
+    assert entity.contains('Fixture page 1 / end') && entity.contains('Fixture page 20000 / end')
+    assert !entity.contains('Fixture page 20001 / end')
+}
+
+@TypeChecked
 static void schemaHeaderAndAggregateFailuresStayDistinct(CustomEndpointDelegate endpoint, RestFixture fixture) {
     Map<String, String> query = [space: 'DOC', format: 'json']
     ScriptedJdbc schema = new ScriptedJdbc()
@@ -515,6 +538,8 @@ void runProfile(String profile) {
     spaceReportDistinguishesMissingAndPartial(endpoint, fixture)
     csvRequiresReadablePages(endpoint, fixture)
     pageLimitDistinguishesExactFitAndTruncation(endpoint, fixture)
+    // The cap and JDBC cursor behavior are independent of the HTTP namespace.
+    if (profile == 'javax') oversizedLimitStopsAtTheDocumentedMaximum(endpoint, fixture)
     emptyPagesAndFailedPagesAreNotInterchangeable(endpoint, fixture)
     schemaHeaderAndAggregateFailuresStayDistinct(endpoint, fixture)
     for (boolean broken : [false, true]) {

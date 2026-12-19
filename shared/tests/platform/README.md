@@ -56,3 +56,21 @@ JACOCO_AGENT=/path/to/org.jacoco.agent-0.8.13-runtime.jar \
 
 Do not supply the raw results to the Sonar scanner. This pilot does not change
 the default Groovy coverage import or claim complete endpoint coverage.
+
+## SpaceConfig platform suite
+
+Use JDK 21, Groovy 3.0.21, the Confluence 10.2.15 `WEB-INF/lib` directory
+(or a version-matched ABI subset), and H2 2.3.232:
+
+```sh
+CONFLUENCE_LIB_DIR=/path/to/confluence/WEB-INF/lib H2_JAR=/path/to/h2-2.3.232.jar \
+  bash tools/tests/spaceconfig-platform.sh /path/to/fresh-output-directory
+```
+
+This compiles and type-checks the entire unchanged distribution script and
+runs its real registered routes in separate `javax` and `jakarta` JVMs. Typed
+component fixtures and process-local H2 schemas exercise the report and the
+read-only picker without connecting to Confluence. Missing or unreadable
+catalogue data is not silently treated as empty. Invalid JSON and the picker
+must not enter the page-write path. The fixture verifies declared route groups,
+not ScriptRunner's enforcement of those groups.

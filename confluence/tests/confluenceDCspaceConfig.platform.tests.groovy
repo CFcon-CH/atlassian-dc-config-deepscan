@@ -4,7 +4,13 @@ import com.atlassian.confluence.content.service.PageService
 import com.atlassian.confluence.content.service.SpaceService
 import com.atlassian.confluence.content.service.page.PageLocator
 import com.atlassian.confluence.content.service.space.SpaceLocator
+import com.atlassian.confluence.core.ContentEntityObject
+import com.atlassian.confluence.core.DefaultSaveContext
+import com.atlassian.confluence.core.SaveContext
+import com.atlassian.confluence.macro.browser.MacroMetadataManager
+import com.atlassian.confluence.macro.browser.beans.MacroMetadata
 import com.atlassian.confluence.pages.Page
+import com.atlassian.confluence.pages.PageManager
 import com.atlassian.confluence.search.service.ContentTypeEnum
 import com.atlassian.confluence.search.v2.BooleanOperator
 import com.atlassian.confluence.search.v2.Index
@@ -14,13 +20,19 @@ import com.atlassian.confluence.search.v2.SearchQuery
 import com.atlassian.confluence.search.v2.query.BooleanQuery
 import com.atlassian.confluence.search.v2.query.ContentTypeQuery
 import com.atlassian.confluence.search.v2.query.InSpaceQuery
+import com.atlassian.confluence.search.v2.query.MacroUsageQuery
 import com.atlassian.confluence.search.v2.query.TextFieldQuery
 import com.atlassian.confluence.search.v2.query.WildcardTextFieldQuery
 import com.atlassian.confluence.spaces.Space
+import com.atlassian.plugin.Plugin
+import com.atlassian.plugin.PluginAccessor
+import com.atlassian.plugin.metadata.PluginMetadataManager
 import com.atlassian.sal.api.component.ComponentLocator
 import com.atlassian.sal.api.rdbms.ConnectionCallback
 import com.atlassian.sal.api.rdbms.TransactionalExecutor
 import com.atlassian.sal.api.rdbms.TransactionalExecutorFactory
+import com.atlassian.sal.api.transaction.TransactionCallback
+import com.atlassian.sal.api.transaction.TransactionTemplate
 import com.onresolve.scriptrunner.runner.rest.common.CustomEndpointDelegate
 import groovy.json.JsonSlurper
 import groovy.transform.TypeChecked
@@ -60,6 +72,29 @@ final class SpaceConfigPlatformSuite {
         }
     }
 
+    static final class RecordingTransaction implements TransactionTemplate {
+        final ReadOnly read
+        boolean active
+        int committed
+        int rejected
+        RecordingTransaction(ReadOnly read) { this.read = read }
+        @Override <T> T execute(TransactionCallback<T> callback) {
+            assert read == null || read.connection.closed: 'Catalogue read must finish before the export transaction'
+            assert !active
+            active = true
+            try {
+                T result = callback.doInTransaction()
+                committed++
+                return result
+            } catch (RuntimeException failure) {
+                rejected++
+                throw failure
+            } finally {
+                active = false
+            }
+        }
+    }
+
     static void main(String[] args) {
         ClassLoader loader = SpaceConfigPlatformSuite.class.classLoader
         def endpoint = CustomEndpointDelegate.cast(Class.forName('confluenceDCspaceConfig', true, loader)
@@ -88,6 +123,10 @@ final class SpaceConfigPlatformSuite {
         parentPickerUsesCurrentPages(endpoint, fixture)
         propertyValuesRespectAttributionAndRedaction(endpoint, fixture)
         csvKeepsPartialReadsExplicit(endpoint, fixture)
+        minimalExportSavesOnlyItsOverview(endpoint, fixture)
+        fullExportRequiresReadback(endpoint, fixture, true)
+        fullExportRequiresReadback(endpoint, fixture, false)
+        macroUsagePreservesPartialLowerBounds(endpoint, fixture)
         println "SpaceConfig GET and POST behavior passed (${namespace})"
     }
 
@@ -324,6 +363,155 @@ final class SpaceConfigPlatformSuite {
         RestFixture.Reply missing = sendRequest(endpoint, fixture, 'GET', parameters, '', services(empty))
         assert json(missing, 404).get('error').toString().contains('No space with key DOC exists')
         assertFinished(empty)
+    }
+
+    private static void minimalExportSavesOnlyItsOverview(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        String initial = '<p>Keep this operator note.</p>'
+        Page overview = page(42L, 'DOC', 'Overview')
+        overview.setVersion(3)
+        overview.setBodyAsString(initial)
+        List<String> savedStorage = new ArrayList<String>()
+        List<Long> readIds = new ArrayList<Long>()
+        PageService pages = [getIdPageLocator: { long id ->
+            readIds.add(id)
+            return { -> id == 42L ? overview : null } as PageLocator
+        }] as PageService
+        SpaceService noSpaceCreation = [getKeySpaceLocator: { String key ->
+            throw new AssertionError('An existing overview must not resolve a new space')
+        }] as SpaceService
+        ReadOnly read = new ReadOnly(database(true, 'minimal.sql'))
+        RecordingTransaction transaction = new RecordingTransaction(read)
+        PageManager manager = [saveContentEntity: { ContentEntityObject updated, ContentEntityObject original, SaveContext context ->
+            assert transaction.active
+            assert updated.is(overview) && !original.is(overview)
+            assert original.id == 42L && original.version == 3 && original.bodyAsString == initial
+            assert context.is(DefaultSaveContext.SUPPRESS_NOTIFICATIONS)
+            savedStorage.add(updated.bodyAsString)
+            updated.setVersion(original.getVersion() + 1)
+        }] as PageManager
+        Components components = services(read)
+        components.values.put(PageService, pages)
+        components.values.put(PageManager, manager)
+        components.values.put(SpaceService, noSpaceCreation)
+        components.values.put(TransactionTemplate, transaction)
+        String request = '{"action":"minimal","spaceKey":"DOC","parentPageId":"42","keys":["DOC","GONE"]}'
+        Map<?, ?> answer = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), 200)
+        assert answer.get('written') == true && answer.get('action') == 'minimal'
+        assert answer.get('parentPageId') == '42' && answer.get('parentAction') == 'found'
+        assert answer.get('keys') == ['DOC'] && answer.get('missing') == ['GONE']
+        assert ((Map<?, ?>) answer.get('table')).get('pageVersion') == 4
+        assert ((List<?>) answer.get('warnings')).any { Object warning -> warning.toString().contains('GONE') }
+        assert transaction.committed == 1 && transaction.rejected == 0
+        assert readIds == [42L, 42L, 42L]
+        assert savedStorage.size() == 1 && savedStorage.first().contains(initial)
+        assert savedStorage.first().contains('Documentation &amp; Operations')
+        assertFinished(read)
+
+        ReadOnly missingRead = new ReadOnly(database(true, 'minimal.sql'))
+        RecordingTransaction rejected = new RecordingTransaction(missingRead)
+        Components missing = services(missingRead)
+        missing.values.put(PageService, pages)
+        missing.values.put(PageManager, manager)
+        missing.values.put(SpaceService, noSpaceCreation)
+        missing.values.put(TransactionTemplate, rejected)
+        String missingPage = request.replace('"42"', '"99"')
+        Map<?, ?> refusal = json(sendRequest(endpoint, fixture, 'POST', [:], missingPage, missing), 400)
+        assert refusal.get('stage') == 'minimal' && refusal.get('error').toString().contains('99')
+        assert rejected.committed == 0 && rejected.rejected == 1
+        assert readIds.last() == 99L && savedStorage.size() == 1
+        assertFinished(missingRead)
+    }
+
+    private static void fullExportRequiresReadback(CustomEndpointDelegate endpoint, RestFixture fixture, boolean readable) {
+        RecordingTransaction transaction = new RecordingTransaction(null)
+        Space space = new Space('DOC')
+        List<Page> saves = new ArrayList<Page>()
+        List<String> titles = new ArrayList<String>()
+        PageManager manager = [saveContentEntity: { ContentEntityObject updated, SaveContext context ->
+            assert transaction.active && context.is(DefaultSaveContext.SUPPRESS_NOTIFICATIONS)
+            Page submitted = (Page) updated
+            assert submitted.space.is(space) && submitted.title == 'Snapshot'
+            assert submitted.version == 1 && submitted.parent == null
+            assert submitted.bodyAsString.contains('Selected status')
+            submitted.setId(71L)
+            saves.add(submitted)
+        }] as PageManager
+        PageService pages = [getTitleAndSpaceKeyPageLocator: { String key, String title ->
+            assert key == 'DOC' && transaction.active
+            titles.add(title)
+            return { -> readable && !saves.isEmpty() ? saves.first() : null } as PageLocator
+        }] as PageService
+        SpaceService spaces = [getKeySpaceLocator: { String key ->
+            assert key == 'DOC' && transaction.active
+            return { -> space } as SpaceLocator
+        }] as SpaceService
+        Components components = new Components()
+        components.values.put(PageManager, manager)
+        components.values.put(PageService, pages)
+        components.values.put(SpaceService, spaces)
+        components.values.put(TransactionTemplate, transaction)
+        String request = '{"spaceKey":"DOC","title":"Snapshot","space":{"key":"DOC","name":"Docs"},' +
+            '"sections":[{"kind":"details","label":"Details","children":[' +
+            '{"kind":"field","label":"Status","value":"Selected status","children":[]}]}]}'
+        Map<?, ?> response = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), readable ? 200 : 500)
+        assert saves.size() == 1 && titles == ['Snapshot', 'Snapshot']
+        if (readable) {
+            assert response.get('written') == true && response.get('action') == 'created'
+            assert response.get('pageId') == '71' && response.get('pageVersion') == 1
+            assert response.get('parentAction') == 'none' && response.get('parentPageId') == null
+            assert ((Map<?, ?>) response.get('overview')).get('state') == 'skipped'
+            assert transaction.committed == 1 && transaction.rejected == 0
+        } else {
+            assert response.get('written') == false && response.get('stage') == 'write'
+            assert response.get('error').toString().contains('not readable after the save')
+            assert transaction.committed == 0 && transaction.rejected == 1
+        }
+    }
+
+    private static void macroUsagePreservesPartialLowerBounds(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        ReadOnly executor = new ReadOnly(database(true, 'minimal.sql'))
+        Components components = services(executor)
+        Plugin linked = [getKey: { -> 'fixture.catalog' }, getName: { -> 'Catalogue App' },
+            getModuleDescriptors: { -> Collections.emptyList() }] as Plugin
+        Plugin system = [getKey: { -> 'fixture.system' }, getName: { -> 'Bundled App' }] as Plugin
+        PluginAccessor plugins = [getPlugins: { -> [linked, system] }] as PluginAccessor
+        PluginMetadataManager metadata = [isSystemProvided: { Plugin plugin -> plugin.is(system) }] as PluginMetadataManager
+        Set<MacroMetadata> catalog = [
+            MacroMetadata.builder().setMacroName('healthy').setPluginKey('fixture.catalog').build(),
+            MacroMetadata.builder().setMacroName('missing').setPluginKey('fixture.catalog').build(),
+            MacroMetadata.builder().setMacroName('bundled').setPluginKey('fixture.system').build(),
+        ] as Set<MacroMetadata>
+        MacroMetadataManager catalogue = [getAllMacroMetadata: { -> catalog }] as MacroMetadataManager
+        components.values.put(PluginAccessor, plugins)
+        components.values.put(PluginMetadataManager, metadata)
+        components.values.put(MacroMetadataManager, catalogue)
+        String field = SearchFieldMappings.SPACE_KEY.name
+        List<String> scanned = new ArrayList<String>()
+        SearchManager search = [scan: { List<Index> indexes, SearchQuery query, Set<String> fields,
+                                        Consumer<Map<String, String[]>> hits ->
+            assert indexes == [Index.CONTENT] && fields == ([field] as Set<String>)
+            String name = ((MacroUsageQuery) query).macroName
+            scanned.add(name)
+            if (name == 'missing') throw new IllegalStateException('Index unavailable for this name')
+            assert name == 'healthy'
+            for (String key : ['DOC', ' DOC ', ' ', 'OTHER']) {
+                hits.accept([(field): [key] as String[]])
+            }
+            return 4L
+        }] as SearchManager
+        components.values.put(SearchManager, search)
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', report: 'minimal', format: 'json'],
+            '', components), 200)
+        assert scanned == ['healthy', 'missing']
+        Map<?, ?> scan = (Map<?, ?>) report.get('macroScan')
+        assert scan.get('state') == 'partial' && scan.get('note').toString().contains('1 macro name(s) whose scan failed')
+        assert report.get('space') == [key: 'DOC', name: 'Documentation & Operations']
+        Map<?, ?> values = (Map<?, ?>) report.get('minimal')
+        Map<?, ?> apps = (Map<?, ?>) values.get('apps')
+        Map<?, ?> names = (Map<?, ?>) values.get('appMacros')
+        assert apps.get('state') == 'partial' && apps.get('value') == ['Catalogue App']
+        assert names.get('state') == 'partial' && names.get('value') == '1'
+        assertFinished(executor)
     }
 
     private static Connection database(boolean seed, String... additional) {

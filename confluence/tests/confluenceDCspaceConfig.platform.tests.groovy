@@ -7,10 +7,15 @@ import com.atlassian.confluence.content.service.space.SpaceLocator
 import com.atlassian.confluence.core.ContentEntityObject
 import com.atlassian.confluence.core.DefaultSaveContext
 import com.atlassian.confluence.core.SaveContext
+import com.atlassian.confluence.labels.Label
+import com.atlassian.confluence.labels.Namespace
+import com.atlassian.confluence.labels.SpaceLabelManager
 import com.atlassian.confluence.macro.browser.MacroMetadataManager
 import com.atlassian.confluence.macro.browser.beans.MacroMetadata
 import com.atlassian.confluence.pages.Page
 import com.atlassian.confluence.pages.PageManager
+import com.atlassian.confluence.pages.templates.PageTemplate
+import com.atlassian.confluence.pages.templates.PageTemplateManager
 import com.atlassian.confluence.search.service.ContentTypeEnum
 import com.atlassian.confluence.search.v2.BooleanOperator
 import com.atlassian.confluence.search.v2.Index
@@ -24,6 +29,7 @@ import com.atlassian.confluence.search.v2.query.MacroUsageQuery
 import com.atlassian.confluence.search.v2.query.TextFieldQuery
 import com.atlassian.confluence.search.v2.query.WildcardTextFieldQuery
 import com.atlassian.confluence.spaces.Space
+import com.atlassian.confluence.themes.ThemeManager
 import com.atlassian.plugin.Plugin
 import com.atlassian.plugin.PluginAccessor
 import com.atlassian.plugin.metadata.PluginMetadataManager
@@ -127,6 +133,8 @@ final class SpaceConfigPlatformSuite {
         fullExportRequiresReadback(endpoint, fixture, true)
         fullExportRequiresReadback(endpoint, fixture, false)
         macroUsagePreservesPartialLowerBounds(endpoint, fixture)
+        permissionGrantsStayScopedAndAttributed(endpoint, fixture)
+        templatesStaySeparatedByOwnership(endpoint, fixture)
         println "SpaceConfig GET and POST behavior passed (${namespace})"
     }
 
@@ -420,6 +428,14 @@ final class SpaceConfigPlatformSuite {
         assert rejected.committed == 0 && rejected.rejected == 1
         assert readIds.last() == 99L && savedStorage.size() == 1
         assertFinished(missingRead)
+
+        Components inspection = new Components()
+        inspection.values.put(PageService, pages)
+        String inspected = '{"action":"exported","mode":"minimal","spaceKey":"DOC","parentPageId":"42"}'
+        Map<?, ?> saved = json(sendRequest(endpoint, fixture, 'POST', [:], inspected, inspection), 200)
+        assert saved.get('parentTitle') == 'Overview' && saved.get('minimalKeys') == ['DOC']
+        assert saved.get('exports') == [] && inspection.requested == [PageService]
+        assert savedStorage.size() == 1 && transaction.committed == 1 && readIds.last() == 42L
     }
 
     private static void fullExportRequiresReadback(CustomEndpointDelegate endpoint, RestFixture fixture, boolean readable) {
@@ -512,6 +528,91 @@ final class SpaceConfigPlatformSuite {
         assert apps.get('state') == 'partial' && apps.get('value') == ['Catalogue App']
         assert names.get('state') == 'partial' && names.get('value') == '1'
         assertFinished(executor)
+    }
+
+    private static void permissionGrantsStayScopedAndAttributed(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        Map<String, String> query = [space: 'DOC', format: 'json']
+        ReadOnly empty = new ReadOnly(database(true, 'permissions-schema.sql'))
+        Map<?, ?> noGrants = json(sendRequest(endpoint, fixture, 'GET', query, '', services(empty)), 200)
+        List<Map<?, ?>> sections = (List<Map<?, ?>>) noGrants.get('sections')
+        Map<?, ?> absent = sections.find { Map<?, ?> section -> section.get('kind') == 'spacePermissions' }
+        assert absent.get('state') == 'absent'
+        assert absent.get('value').toString().contains('space permission defaults')
+        assertFinished(empty)
+
+        ReadOnly seeded = new ReadOnly(database(true, 'permissions-schema.sql', 'permissions.sql'))
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', query, '', services(seeded)), 200)
+        sections = (List<Map<?, ?>>) report.get('sections')
+        Map<?, ?> permissions = sections.find { Map<?, ?> section -> section.get('kind') == 'spacePermissions' }
+        List<Map<?, ?>> groups = (List<Map<?, ?>>) permissions.get('children')
+        assert groups.collect { Map<?, ?> group -> group.get('label') } == ['EXPORTSPACE', 'VIEWSPACE', 'Change history']
+        List<Map<?, ?>> exportGrants = (List<Map<?, ?>>) groups[0].get('children')
+        Map<?, ?> unknown = exportGrants.first()
+        assert unknown.get('label') == 'Subject: unclassified'
+        assert unknown.get('notes').toString().contains('printed as stored rather than interpreted')
+        List<Map<?, ?>> viewGrants = (List<Map<?, ?>>) groups[1].get('children')
+        assert viewGrants.collect { Map<?, ?> grant -> grant.get('label').toString() }.toSet() ==
+            (['Group: readers', 'User: fixture-editor (u1)', 'Anonymous access', 'All logged-in users'] as Set<String>)
+        Map<?, ?> named = viewGrants.find { Map<?, ?> grant -> grant.get('label') == 'Group: readers' }
+        List<Map<?, ?>> details = (List<Map<?, ?>>) named.get('children')
+        assert details.find { Map<?, ?> entry -> entry.get('label') == 'Granted by' }.get('value') == 'fixture-editor (u1)'
+        assert details.find { Map<?, ?> entry -> entry.get('label') == 'Last modified by' }.get('value') ==
+            'deleted-editor - this user key resolves to no entry in user_mapping'
+        assertFinished(seeded)
+    }
+
+    private static void templatesStaySeparatedByOwnership(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        Space space = new Space('DOC')
+        PageTemplate own = new PageTemplate()
+        own.setName('Local runbook')
+        own.setDescription('Owned by the space')
+        space.addPageTemplate(own)
+        PageTemplate global = new PageTemplate()
+        global.setName('Global checklist')
+        global.setReferencingPluginKey('fixture.checklists')
+        SpaceService spaces = [getKeySpaceLocator: { String key ->
+            assert key == 'DOC'
+            return { -> space } as SpaceLocator
+        }] as SpaceService
+        PageTemplateManager manager = [
+            getPageTemplates: { Space ignored -> throw new AssertionError('Mixed local/global collection was requested') },
+            getGlobalPageTemplates: { -> Collections.singletonList(global) },
+        ] as PageTemplateManager
+        ReadOnly read = new ReadOnly(database(true))
+        Components components = services(read)
+        components.values.put(SpaceService, spaces)
+        components.values.put(PageTemplateManager, manager)
+        Label label = new Label('reference', Namespace.TEAM)
+        label.setId(12L)
+        SpaceLabelManager labels = [getLabelsOnSpace: { Space readSpace ->
+            assert readSpace.is(space)
+            return Collections.singletonList(label)
+        }] as SpaceLabelManager
+        ThemeManager themes = [getSpaceThemeKey: { String key -> assert key == 'DOC'; return 'fixture:removed-theme' },
+            getGlobalThemeKey: { -> null }, getAvailableThemeDescriptors: { -> Collections.emptyList() }] as ThemeManager
+        components.values.put(SpaceLabelManager, labels)
+        components.values.put(ThemeManager, themes)
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json'], '', components), 200)
+        List<Map<?, ?>> sections = (List<Map<?, ?>>) report.get('sections')
+        Map<?, ?> templates = sections.find { Map<?, ?> section -> section.get('kind') == 'spaceTemplates' }
+        List<Map<?, ?>> groups = (List<Map<?, ?>>) templates.get('children')
+        List<Map<?, ?>> localRows = (List<Map<?, ?>>) groups[0].get('children')
+        assert localRows.size() == 1 && localRows.first().get('label') == 'Local runbook'
+        assert localRows.first().get('kind') == 'spaceTemplate' && localRows.first().get('value') == 'Owned by the space'
+        List<Map<?, ?>> globalRows = (List<Map<?, ?>>) groups[1].get('children')
+        assert globalRows.size() == 1 && globalRows.first().get('label') == 'Global checklist'
+        assert globalRows.first().get('kind') == 'globalTemplate'
+        List<Map<?, ?>> owner = (List<Map<?, ?>>) globalRows.first().get('children')
+        assert owner.first().get('label') == 'Provided by the app' && owner.first().get('value') == 'fixture.checklists'
+        Map<?, ?> category = sections.find { Map<?, ?> section -> section.get('kind') == 'spaceCategories' }
+        List<Map<?, ?>> categories = (List<Map<?, ?>>) category.get('children')
+        assert categories.size() == 1 && categories.first().get('label') == 'reference'
+        assert categories.first().get('value') == Namespace.TEAM.toString()
+        Map<?, ?> style = sections.find { Map<?, ?> section -> section.get('kind') == 'spaceLookAndFeel' }
+        List<Map<?, ?>> styles = (List<Map<?, ?>>) style.get('children')
+        assert styles.find { Map<?, ?> item -> item.get('label') == 'Space theme' }.get('value') == 'fixture:removed-theme'
+        assert styles.find { Map<?, ?> item -> item.get('label') == 'Global theme' }.get('state') == 'absent'
+        assertFinished(read)
     }
 
     private static Connection database(boolean seed, String... additional) {

@@ -86,7 +86,37 @@ final class UserMacroPlatformSuite {
         Map<?, ?> emptyReport = json(request(get, fixture, [format: 'json'], '', components), 200)
         assert emptyReport.get('readComplete') == true && emptyReport.get('count') == 0
         assert emptyReport.get('diagnostics') == [] && empty.individualReads == []
+        exportsKeepPostedMarksAndFormat(get, post, fixture, components)
         println "User macro HTTP behavior passed (${args[0]})"
+    }
+
+    private static void exportsKeepPostedMarksAndFormat(CustomEndpointDelegate.Endpoint get,
+                                                        CustomEndpointDelegate.Endpoint post,
+                                                        RestFixture fixture, Components components) {
+        Store store = new Store()
+        store.configs.put('demo', config('demo', '<b>Demo</b>', 'example text'))
+        components.library = new UserMacroLibrary(store, null, null)
+        String marks = '"marks":[{"macro":"demo","needed":true,"remark":"=1+1"},' +
+            '{"macro":"demo","needed":false,"remark":"duplicate remark"}]'
+        Map<?, ?> assessed = json(request(post, fixture, [:], '{"format":"json",' + marks + '}', components), 200)
+        assert assessed.get('readComplete') == true && assessed.get('count') == 1
+        Map<?, ?> macro = (Map<?, ?>) ((List<?>) assessed.get('macros')).first()
+        assert macro.get('stillNeeded') == true && macro.get('remark') == '=1+1'
+        assert macro.get('template') == 'example text' && macro.get('analysis') instanceof Map
+        assert ((Map<?, ?>) assessed.get('assessment')).get('assessed') == 1
+        RestFixture.Reply csv = request(post, fixture, [format: 'html'], '{"format":"csv",' + marks + '}', components)
+        assert csv.status() == 200 && csv.type() == 'text/csv; charset=utf-8'
+        assert csv.disposition() == 'attachment; filename="confluence-user-macros.csv"'
+        assert csv.entity().toString().contains("'=1+1") && !csv.entity().toString().contains('duplicate remark')
+        RestFixture.Reply markdown = request(post, fixture, [:], '{"format":"markdown",' + marks + '}', components)
+        assert markdown.status() == 200 && markdown.type() == 'text/markdown; charset=utf-8'
+        assert markdown.disposition() == 'attachment; filename="confluence-user-macros.md"'
+        assert markdown.entity().toString().contains('All 1 macro was marked as still needed')
+        RestFixture.Reply html = request(get, fixture, [:], '', components)
+        assert html.status() == 200 && html.type() == 'text/html; charset=utf-8'
+        assert html.entity().toString().contains('&lt;b&gt;Demo&lt;/b&gt;')
+        assert !html.entity().toString().contains('<b>Demo</b>')
+        assert html.disposition() == null && store.individualReads.isEmpty()
     }
 
     private static UserMacroConfig config(String name, String title, String template) {

@@ -115,6 +115,7 @@ platform_coverage() {
 confluence_coverage() {
   platform_coverage spaceconfig-platform dist/confluence/confluenceDCspaceConfig.groovy javax jakarta
   platform_coverage spaceconfig-probe-platform dist/confluence/tools/spaceConfigReachabilityProbe.groovy javax jakarta
+  platform_coverage usermacro-platform confluence/userMacroDeepScan.groovy javax jakarta
 }
 
 platform_coverage spaceinfo-platform dist/confluence/confluenceDCspaceInfo.groovy javax jakarta both no-sal

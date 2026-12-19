@@ -4,6 +4,7 @@ a2b7aeeaaac4d41f20131d0ae07a28cd25077dc9530ebc885357ce4b949976e6 https://maven.a
 cdd65c1652b2ee302454d6aa1272cb9cf0a7830ff9029075d0f623677bd11d19 https://maven.artifacts.atlassian.com/com/atlassian/confluence/confluence-i18n/10.2.15/confluence-i18n-10.2.15.jar
 591298d618fc55154c0e8aa3173bef23ee05b743b6ec824043482d7ccba4e49b https://maven.artifacts.atlassian.com/com/atlassian/confluence/confluence-java-api/10.2.15/confluence-java-api-10.2.15.jar
 e4d338253ed27761a764d6afd0b1254ae895438ffe6b2d95d6738d86902038c4 https://maven.artifacts.atlassian.com/com/atlassian/core/atlassian-core/10.0.8/atlassian-core-10.0.8.jar
+e5af5fe701d8fba6f22d6fdfba0a2a954e9298638d640575c3d8deb57df80776 https://maven.artifacts.atlassian.com/com/atlassian/event/atlassian-event/6.0.8/atlassian-event-6.0.8.jar
 a67c85104160adfaf3445b7b933fca403958dd7bc2901b9057c85e5203192624 https://maven.artifacts.atlassian.com/com/atlassian/plugins/atlassian-plugins-api/9.1.8/atlassian-plugins-api-9.1.8.jar
 2f71502297316a7e534d5ce0c8aea645022057019f133b7a21d6c29b19e09773 https://maven.artifacts.atlassian.com/com/atlassian/plugins/atlassian-plugins-core/9.1.8/atlassian-plugins-core-9.1.8.jar
 1183c1eef2ef3ec417ad741c7985b463ba2e6c000b10315a12b3b8ab264d0531 https://maven.artifacts.atlassian.com/com/atlassian/renderer/atlassian-renderer-legacy/6.5.2/atlassian-renderer-legacy-6.5.2.jar
@@ -13,4 +14,6 @@ f519012ea35fd2f63db779a5be567302f9995d4bdd6fb183ca7c1f12046c778d https://maven.a
 b3640b9f416a4411fd33c59abbeea8fd57d024c23e1819bf9673220a97499fe3 https://repo.maven.apache.org/maven2/com/ibm/icu/icu4j/77.1/icu4j-77.1.jar
 4eeeae8d20c078abb64b015ec158add383ac581571cddc45c68f0c9ae0230720 https://repo.maven.apache.org/maven2/org/apache/commons/commons-lang3/3.18.0/commons-lang3-3.18.0.jar
 44508fd1576500688c790b190acdd16fec4f8c79a3e0b900afd70503cf055f55 https://repo.maven.apache.org/maven2/org/slf4j/slf4j-api/2.0.18/slf4j-api-2.0.18.jar
+ead4b645f94a7f665f00093eaafde634e97b34524294de653b51e43e0b3fc4a4 https://repo.maven.apache.org/maven2/org/springframework/spring-context/6.2.19/spring-context-6.2.19.jar
+52146689e71a911c92bac26677d73c692512a739893a57710cc233591756bff6 https://repo.maven.apache.org/maven2/org/springframework/spring-core/6.2.19/spring-core-6.2.19.jar
 8dae62d22db8982c3dcb3826edb9c727c5d302063a67eef7d63d82de401f07d3 https://repo.maven.apache.org/maven2/com/h2database/h2/2.3.232/h2-2.3.232.jar

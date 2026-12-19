@@ -27,6 +27,7 @@ import com.atlassian.jira.issue.fields.screen.issuetype.IssueTypeScreenSchemeEnt
 import com.atlassian.jira.issue.fields.screen.issuetype.IssueTypeScreenSchemeManager
 import com.atlassian.jira.issue.issuetype.IssueType
 import com.atlassian.jira.issue.operation.IssueOperations
+import com.atlassian.jira.issue.priority.Priority
 import com.atlassian.jira.issue.security.IssueSecurityLevel
 import com.atlassian.jira.issue.security.IssueSecurityLevelManager
 import com.atlassian.jira.issue.security.IssueSecuritySchemeManager
@@ -255,6 +256,7 @@ final class ProjectConfigPlatformSuite {
         assertScreenScheme(all.get('issueTypeScreenScheme'))
         assertFieldLayout(all.get('fieldConfigurationScheme'))
         assertCustomFields(all.get('customFields'))
+        assertPriorityOrder(all.get('priorityScheme'))
         assert active.get('issueTypeScreenScheme').get('state') == 'unreadable'
         for (Map<String, Map> report : [all, active]) {
             Map components = report.get('components')
@@ -572,7 +574,7 @@ final class ProjectConfigPlatformSuite {
         IssueType task = getters(IssueType, [getId: 'task', getName: 'Task'])
         expectFieldLayouts(fixture, project, typeManager, task, hasFormConfiguration)
         expectCustomFields(fixture, project, task, hasFormConfiguration)
-        fixture.expect('Worker.getComponent', [PrioritySchemeManager], null)
+        expectPriorities(fixture, project, hasFormConfiguration)
         expectWorkflow(fixture, project, typeManager, task, !hasFormConfiguration)
         for (Class manager : [PermissionSchemeManager, NotificationSchemeManager]) {
             fixture.expect('Worker.getComponent', [manager], null)
@@ -666,6 +668,36 @@ final class ProjectConfigPlatformSuite {
 
     private static List<Map> nodesOfKind(Map parent, String kind) {
         return ((List<Map>) parent.get('children')).findAll { Map node -> node.get('kind') == kind }
+    }
+
+    private static void expectPriorities(JiraProjectRead fixture, Project project, boolean available) {
+        PrioritySchemeManager manager = available ? fixture.proxy(PrioritySchemeManager) : null
+        fixture.expect('Worker.getComponent', [PrioritySchemeManager], manager)
+        if (!available) return
+        FieldConfigScheme scheme = getters(FieldConfigScheme, [getId: 550L, getName: 'Shared priorities',
+            getDescription: 'Delivery priorities'])
+        FieldConfig config = getters(FieldConfig, [getId: 551L])
+        Priority major = getters(Priority, [getId: '3', getName: 'Major', getDescription: 'Standard work'])
+        Priority minor = getters(Priority, [getId: '4', getName: 'Minor', getDescription: null])
+        Priority blocker = getters(Priority, [getId: '1', getName: 'Blocker', getDescription: null])
+        List<String> pickerOrder = ['4', '99', '3', '1']
+        fixture.expect('PrioritySchemeManager.getScheme', [project], scheme)
+        fixture.expect('PrioritySchemeManager.isDefaultScheme', [scheme], true)
+        fixture.expect('PrioritySchemeManager.getFieldConfigForDefaultMapping', [scheme], config)
+        fixture.expect('PrioritySchemeManager.getOptions', [config], pickerOrder)
+        fixture.expect('PrioritySchemeManager.getDefaultOption', [config], '3')
+        fixture.expect('PrioritySchemeManager.getPrioritiesFromIds', [pickerOrder], [blocker, major, minor])
+    }
+
+    private static void assertPriorityOrder(Map scheme) {
+        assert scheme.get('id') == '550'
+        assert scheme.get('value') == 'Delivery priorities'
+        assert ((List<String>) scheme.get('notes')).first().contains('shared by every project')
+        List<Map> priorities = nodesOfKind(scheme, 'priority')
+        assert priorities.collect { Map row -> row.get('id') } == ['4', '99', '3', '1']
+        assert priorities.collect { Map row -> row.get('label') } == ['Minor', 'priority 99', 'Major', 'Blocker']
+        assert priorities.collect { Map row -> row.get('state') } == ['read', 'unreadable', 'read', 'read']
+        assert priorities[2].get('value') == 'default for new issues - Standard work'
     }
 
     private static void expectScreens(JiraProjectRead fixture, Project project, boolean available) {

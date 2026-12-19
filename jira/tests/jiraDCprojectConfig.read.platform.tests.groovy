@@ -9,7 +9,10 @@ import com.atlassian.jira.issue.fields.config.manager.PrioritySchemeManager
 import com.atlassian.jira.issue.fields.layout.field.FieldLayoutManager
 import com.atlassian.jira.issue.fields.screen.issuetype.IssueTypeScreenSchemeManager
 import com.atlassian.jira.issue.issuetype.IssueType
+import com.atlassian.jira.issue.security.IssueSecurityLevel
+import com.atlassian.jira.issue.security.IssueSecurityLevelManager
 import com.atlassian.jira.issue.security.IssueSecuritySchemeManager
+import com.atlassian.jira.issue.security.IssueSecurityTypeManager
 import com.atlassian.jira.issue.status.Status
 import com.atlassian.jira.issue.status.category.StatusCategory
 import com.atlassian.jira.notification.NotificationSchemeManager
@@ -20,6 +23,8 @@ import com.atlassian.jira.project.type.ProjectTypeKey
 import com.atlassian.jira.project.type.ProjectTypeManager
 import com.atlassian.jira.project.version.Version
 import com.atlassian.jira.project.version.VersionManager
+import com.atlassian.jira.scheme.Scheme
+import com.atlassian.jira.scheme.SchemeEntity
 import com.atlassian.jira.security.JiraAuthenticationContext
 import com.atlassian.jira.security.roles.ProjectRoleManager
 import com.atlassian.jira.user.ApplicationUser
@@ -169,6 +174,7 @@ final class ProjectConfigPlatformSuite {
         assertMissing(rest, script, false)
         assertMissing(rest, script, true)
         assertVersionFiltering(rest, script)
+        assertIssueSecurity(rest, script)
         assertServiceDeskUnavailable(rest, script)
         String jsmApi = System.getenv('JSM_API_JAR')
         if (jsmApi) {
@@ -305,8 +311,56 @@ final class ProjectConfigPlatformSuite {
         fixture.expect('PluginAccessor.getPlugin', ['com.atlassian.servicedesk'], plugin)
     }
 
+    private static void assertIssueSecurity(RestFixture rest, CustomEndpointDelegate script) {
+        Map configured = issueSecurity(rest, script, 31L, false)
+        assert configured.get('id') == '71' && configured.get('label') == 'Issue security: Confidentiality'
+        assert configured.get('value') == 'Internal visibility'
+        List<Map> children = (List<Map>) configured.get('children')
+        assert children.collect { Map node -> node.get('kind') } == ['issueSecurityDefault', 'issueSecurityLevel', 'issueSecurityLevel']
+        assert children[0].get('id') == '31' && children[0].get('value') == 'Internal'
+        assert children[1].get('id') == '31' && children[1].get('value') == 'default for new issues - Restricted to delivery'
+        List<Map> grants = (List<Map>) children[1].get('children')
+        assert grants.collect { Map node -> node.get('label') } == ['reporter', 'custom-holder']
+        assert !grants[0].containsKey('value')
+        assert grants[1].get('value') == 'External approvers'
+        assert ((List<String>) grants[1].get('notes')).first().contains('raw type and parameter are shown')
+        assert children[2].get('id') == '32'
+        assert ((List<Map>) children[2].get('children')).first().get('state') == 'absent'
+
+        assert defaultSecurityNode(issueSecurity(rest, script, null, false)).get('state') == 'absent'
+        Map stale = defaultSecurityNode(issueSecurity(rest, script, 99L, false))
+        assert stale.get('id') == '99' && stale.get('value') == 'level 99, which this scheme does not define'
+        Map failed = issueSecurity(rest, script, new IllegalStateException('default inaccessible'), false)
+        assert defaultSecurityNode(failed).get('state') == 'unreadable'
+        assert ((List<String>) failed.get('diagnostics')).first().contains('default inaccessible')
+        Map missingLevels = issueSecurity(rest, script, null, true)
+        assert defaultSecurityNode(missingLevels).get('kind') == 'issueSecurityLevel'
+        assert ((List<String>) missingLevels.get('diagnostics')).first().contains('levels inaccessible')
+    }
+
+    private static Map defaultSecurityNode(Map scheme) {
+        return ((List<Map>) scheme.get('children')).first()
+    }
+
+    private static Map issueSecurity(RestFixture rest, CustomEndpointDelegate script, Object defaultResult, boolean levelsFail) {
+        Scheme scheme = new Scheme(71L, 'IssueSecurityScheme', 'Confidentiality', 'Internal visibility',
+            [new SchemeEntity('reporter', null, 31L), new SchemeEntity('custom-holder', 'External approvers', 31L)])
+        List<IssueSecurityLevel> levels = [
+            getters(IssueSecurityLevel, [getId: 31L, getName: 'Internal', getDescription: 'Restricted to delivery']),
+            getters(IssueSecurityLevel, [getId: 32L, getName: 'Executive', getDescription: null])]
+        return sections(rest, script, false, 'software', null, { JiraProjectRead fixture, Project project ->
+            fixture.expect('Worker.getComponent', [IssueSecuritySchemeManager], fixture.proxy(IssueSecuritySchemeManager))
+            fixture.expect('SchemeManager.getSchemeFor', [project], scheme)
+            fixture.expect('Worker.getComponent', [IssueSecurityTypeManager], null)
+            fixture.expect('Worker.getComponent', [IssueSecurityLevelManager], fixture.proxy(IssueSecurityLevelManager))
+            fixture.expect('IssueSecurityLevelManager.getIssueSecurityLevels', [71L],
+                levelsFail ? new IllegalStateException('levels inaccessible') : levels)
+            if (!levelsFail) fixture.expect('IssueSecurityLevelManager.getDefaultSecurityLevel', [project], defaultResult)
+        }).get('issueSecurityScheme')
+    }
+
     private static Map<String, Map> sections(RestFixture rest, CustomEndpointDelegate script, boolean includeInactive,
-                                             String projectType = 'software', Closure serviceDesk = null) {
+                                             String projectType = 'software', Closure serviceDesk = null, Closure issueSecurity = null) {
         JiraProjectRead fixture = new JiraProjectRead()
         fixture.readHeader(false)
         Project project = getters(Project, [getId: 54L, getKey: 'DEV', getName: 'Development',
@@ -327,10 +381,12 @@ final class ProjectConfigPlatformSuite {
             fixture.expect('Worker.getComponent', [manager], null)
         }
         expectWorkflow(fixture, project, typeManager)
-        for (Class manager : [PermissionSchemeManager, NotificationSchemeManager, IssueSecuritySchemeManager,
-            ProjectRoleManager]) {
+        for (Class manager : [PermissionSchemeManager, NotificationSchemeManager]) {
             fixture.expect('Worker.getComponent', [manager], null)
         }
+        if (issueSecurity == null) fixture.expect('Worker.getComponent', [IssueSecuritySchemeManager], null)
+        else issueSecurity.call(fixture, project)
+        fixture.expect('Worker.getComponent', [ProjectRoleManager], null)
         fixture.expect('Worker.getComponent', [VersionManager], fixture.proxy(VersionManager))
         fixture.expect('VersionManager.getVersions', [54L], [version(101L, 'Next', false, false, 4L, 'Current release train'),
             version(102L, 'Last', true, false, null, null), version(103L, 'Parked', false, true, null, null)])

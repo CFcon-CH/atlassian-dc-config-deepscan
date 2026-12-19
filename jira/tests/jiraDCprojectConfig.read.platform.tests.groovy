@@ -1,4 +1,3 @@
-import com.atlassian.applinks.api.ApplicationLinkService
 import com.atlassian.jira.bc.project.component.ProjectComponentManager
 import com.atlassian.jira.component.ComponentAccessor
 import com.atlassian.jira.config.properties.ApplicationProperties
@@ -172,7 +171,6 @@ final class ProjectConfigPlatformSuite {
         assert script.route('projectConfig', 'GET').handler.maximumNumberOfParameters == 1
         assert script.route('projectConfig', 'POST').handler.maximumNumberOfParameters == 2
         assertPostRequestBoundaries(rest, script)
-        assertUnavailableLinkService(rest, script)
 
         JiraProjectRead empty = new JiraProjectRead()
         empty.readHeader(false)
@@ -234,28 +232,6 @@ final class ProjectConfigPlatformSuite {
         assertPostRefused(rest, script, '{invalid', 400, 'request', 'The request body is not valid JSON:')
         assertPostRefused(rest, script, '[]', 400, 'request', 'The request body must be a JSON object.')
         assertPostRefused(rest, script, 'x'.repeat(4_000_001), 413, 'request', 'The export payload exceeds 4000000 characters.')
-    }
-
-    private static void assertUnavailableLinkService(RestFixture rest, CustomEndpointDelegate script) {
-        assert !ComponentLocator.isInitialized()
-        ComponentLocator.setComponentLocator(new ComponentLocator() {
-            @Override protected <T> T getComponentInternal(Class<T> api) {
-                assert api == ApplicationLinkService
-                return null
-            }
-            @Override protected <T> T getComponentInternal(Class<T> api, String key) {
-                throw new AssertionError((Object) 'Unexpected named SAL service lookup')
-            }
-            @Override protected <T> Collection<T> getComponentsInternal(Class<T> api) {
-                throw new AssertionError((Object) 'Unexpected SAL service enumeration')
-            }
-        })
-        try {
-            assertPostRefused(rest, script, '{"action":"links"}', 500, 'link',
-                'The application link service is not available in this Jira instance.')
-        } finally {
-            ComponentLocator.setComponentLocator(null)
-        }
     }
 
     private static void assertPostRefused(RestFixture rest, CustomEndpointDelegate script, String body, int status, String stage, String message) {

@@ -34,6 +34,8 @@ import com.atlassian.plugin.Plugin
 import com.atlassian.plugin.PluginAccessor
 import com.atlassian.plugin.metadata.PluginMetadataManager
 import com.atlassian.sal.api.component.ComponentLocator
+import com.atlassian.sal.api.pluginsettings.PluginSettings
+import com.atlassian.sal.api.pluginsettings.PluginSettingsFactory
 import com.atlassian.sal.api.rdbms.ConnectionCallback
 import com.atlassian.sal.api.rdbms.TransactionalExecutor
 import com.atlassian.sal.api.rdbms.TransactionalExecutorFactory
@@ -516,7 +518,7 @@ final class SpaceConfigPlatformSuite {
         assertFinished(read)
     }
 
-    enum FullExport { COMMITTED, NO_READBACK, COMMIT_FAILED }
+    enum FullExport { COMMITTED, NO_READBACK, COMMIT_FAILED, LOG_WRITE_FAILED }
 
     private static void fullExportRequiresReadbackAndCommit(CustomEndpointDelegate endpoint, RestFixture fixture,
                                                             FullExport outcome) {
@@ -548,19 +550,48 @@ final class SpaceConfigPlatformSuite {
         components.values.put(PageService, pages)
         components.values.put(SpaceService, spaces)
         components.values.put(TransactionTemplate, transaction)
+        List<String> journalCalls = new ArrayList<String>()
+        Map<String, Object> journal = new LinkedHashMap<String, Object>()
+        PluginSettings settings = [put: { String key, Object entry ->
+            assert !transaction.active && transaction.committed == 1 && key == 'cfcon.cfgexport.confluence.DOC'
+            journalCalls.add('put')
+            if (outcome == FullExport.LOG_WRITE_FAILED) throw new IllegalStateException('fixture journal unavailable')
+            return journal.put(key, entry)
+        }, get: { String key ->
+            assert !transaction.active && transaction.committed == 1 && key == 'cfcon.cfgexport.confluence.DOC'
+            journalCalls.add('get')
+            return journal.get(key)
+        }] as PluginSettings
+        components.values.put(PluginSettingsFactory, [createGlobalSettings: { ->
+            assert !transaction.active && transaction.committed == 1
+            journalCalls.add('open')
+            return settings
+        }] as PluginSettingsFactory)
         String request = '{"spaceKey":"DOC","title":"Snapshot","space":{"key":"DOC","name":"Docs"},' +
             '"sections":[{"kind":"details","label":"Details","children":[' +
             '{"kind":"field","label":"Status","value":"Selected status","children":[]}]}]}'
-        Map<?, ?> response = json(sendRequest(endpoint, fixture, 'POST', [:], request, components),
-            outcome == FullExport.COMMITTED ? 200 : 500)
+        boolean committed = outcome == FullExport.COMMITTED || outcome == FullExport.LOG_WRITE_FAILED
+        Map<?, ?> response = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), committed ? 200 : 500)
         assert saves.size() == 1 && titles == ['Snapshot', 'Snapshot']
-        if (outcome == FullExport.COMMITTED) {
+        if (committed) {
             assert response.get('written') == true && response.get('action') == 'created'
             assert response.get('pageId') == '71' && response.get('pageVersion') == 1
             assert response.get('parentAction') == 'none' && response.get('parentPageId') == null
             assert ((Map<?, ?>) response.get('overview')).get('state') == 'skipped'
             assert transaction.committed == 1 && transaction.rejected == 0
-            existingFullExportCanMoveWithoutLosingItsHistory(endpoint, fixture, space, saves.first(), request)
+            Map<?, ?> exportLog = (Map<?, ?>) response.get('exportLog')
+            if (outcome == FullExport.COMMITTED) {
+                assert journalCalls == ['open', 'put', 'get'] && journal.size() == 1
+                assert exportLog.get('state') == 'recorded'
+                Map<?, ?> entry = (Map<?, ?>) exportLog.get('entry')
+                assert entry.get('product') == 'confluence' && entry.get('key') == 'DOC'
+                assert entry.get('pageId') == response.get('pageId') && entry.get('title') == 'Snapshot'
+                existingFullExportCanMoveWithoutLosingItsHistory(endpoint, fixture, space, saves.first(), request)
+            } else {
+                assert journalCalls == ['open', 'put'] && journal.isEmpty()
+                assert exportLog.get('state') == 'failed'
+                assert exportLog.get('reason').toString().contains('fixture journal unavailable')
+            }
         } else if (outcome == FullExport.NO_READBACK) {
             assert response.get('written') == false && response.get('stage') == 'write'
             assert response.get('error').toString().contains('not readable after the save')
@@ -570,7 +601,7 @@ final class SpaceConfigPlatformSuite {
             assert response.get('error').toString().contains('fixture rejected commit after callback')
             assert response.get('error').toString().contains('Check the destination pages before exporting again')
             assert !response.containsKey('pageId') && !response.containsKey('exportLog')
-            assert !components.requested.any { Class<?> type -> type.name == 'com.atlassian.sal.api.pluginsettings.PluginSettingsFactory' }
+            assert !components.requested.contains(PluginSettingsFactory) && journalCalls.isEmpty() && journal.isEmpty()
             assert transaction.committed == 0 && transaction.rejected == 1
         }
     }

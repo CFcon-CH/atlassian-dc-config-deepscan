@@ -1,3 +1,4 @@
+import com.atlassian.applinks.api.ApplicationLinkService
 import com.atlassian.jira.bc.project.component.ProjectComponentManager
 import com.atlassian.jira.component.ComponentAccessor
 import com.atlassian.jira.config.properties.ApplicationProperties
@@ -63,6 +64,7 @@ import com.atlassian.jira.workflow.WorkflowManager
 import com.atlassian.jira.workflow.WorkflowSchemeManager
 import com.atlassian.plugin.Plugin
 import com.atlassian.plugin.PluginAccessor
+import com.atlassian.sal.api.component.ComponentLocator
 import com.atlassian.sal.api.pluginsettings.PluginSettingsFactory
 import com.onresolve.scriptrunner.runner.rest.common.CustomEndpointDelegate
 import com.opensymphony.workflow.loader.ActionDescriptor
@@ -169,6 +171,8 @@ final class ProjectConfigPlatformSuite {
         assert script.route('projectConfig', 'POST').config.get('groups') == ['jira-administrators']
         assert script.route('projectConfig', 'GET').handler.maximumNumberOfParameters == 1
         assert script.route('projectConfig', 'POST').handler.maximumNumberOfParameters == 2
+        assertPostRequestBoundaries(rest, script)
+        assertUnavailableLinkService(rest, script)
 
         JiraProjectRead empty = new JiraProjectRead()
         empty.readHeader(false)
@@ -221,7 +225,55 @@ final class ProjectConfigPlatformSuite {
                 assertServiceDeskPortal(rest, script, jsm, true, true)
             }
         }
-        println "ProjectConfig GET platform contracts passed: ${profile}"
+        println "ProjectConfig GET and POST platform contracts passed: ${profile}"
+    }
+
+    private static void assertPostRequestBoundaries(RestFixture rest, CustomEndpointDelegate script) {
+        assert !ComponentLocator.isInitialized()
+        assertPostRefused(rest, script, null, 400, 'request', 'The request body is empty.')
+        assertPostRefused(rest, script, '{invalid', 400, 'request', 'The request body is not valid JSON:')
+        assertPostRefused(rest, script, '[]', 400, 'request', 'The request body must be a JSON object.')
+        assertPostRefused(rest, script, 'x'.repeat(4_000_001), 413, 'request', 'The export payload exceeds 4000000 characters.')
+    }
+
+    private static void assertUnavailableLinkService(RestFixture rest, CustomEndpointDelegate script) {
+        assert !ComponentLocator.isInitialized()
+        ComponentLocator.setComponentLocator(new ComponentLocator() {
+            @Override protected <T> T getComponentInternal(Class<T> api) {
+                assert api == ApplicationLinkService
+                return null
+            }
+            @Override protected <T> T getComponentInternal(Class<T> api, String key) {
+                throw new AssertionError((Object) 'Unexpected named SAL service lookup')
+            }
+            @Override protected <T> Collection<T> getComponentsInternal(Class<T> api) {
+                throw new AssertionError((Object) 'Unexpected SAL service enumeration')
+            }
+        })
+        try {
+            assertPostRefused(rest, script, '{"action":"links"}', 500, 'link',
+                'The application link service is not available in this Jira instance.')
+        } finally {
+            ComponentLocator.setComponentLocator(null)
+        }
+    }
+
+    private static void assertPostRefused(RestFixture rest, CustomEndpointDelegate script, String body, int status, String stage, String message) {
+        RestFixture.Reply reply = sendPost(rest, script, body)
+        assert reply.status() == status
+        Map payload = (Map) new JsonSlurper().parseText(reply.entity().toString())
+        assert payload.get('ok') == false && payload.get('written') == false && payload.get('stage') == stage
+        assert payload.get('error').toString().startsWith(message)
+    }
+
+    private static RestFixture.Reply sendPost(RestFixture rest, CustomEndpointDelegate script, String body) {
+        try (AutoCloseable fixture = rest.install()) {
+            Object response = script.route('projectConfig', 'POST').dispatch(rest.query(Collections.emptyMap()), body, null)
+            assert rest.responseType().isInstance(response)
+            RestFixture.Reply reply = rest.snapshot(response)
+            assert reply.type().startsWith('application/json')
+            return reply
+        }
     }
 
     private static JiraProjectRead project(String key, String name) {

@@ -218,6 +218,7 @@ final class ProjectConfigPlatformSuite {
                 assertServiceDeskFailureStates(rest, script, jsm)
                 assertServiceDeskPortal(rest, script, jsm, false)
                 assertServiceDeskPortal(rest, script, jsm, true)
+                assertServiceDeskPortal(rest, script, jsm, true, true)
             }
         }
         println "ProjectConfig GET platform contracts passed: ${profile}"
@@ -321,7 +322,7 @@ final class ProjectConfigPlatformSuite {
     }
 
     private static void assertServiceDeskPortal(RestFixture rest, CustomEndpointDelegate script, URLClassLoader jsm,
-                                                 boolean hasMetrics) {
+                                                 boolean hasMetrics, boolean empty = false) {
         String api = 'com.atlassian.servicedesk.api.'
         Class deskService = jsm.loadClass(api + 'ServiceDeskService')
         Class portalService = jsm.loadClass(api + 'portal.PortalService')
@@ -339,15 +340,23 @@ final class ProjectConfigPlatformSuite {
             expectJsmPlugin(fixture, plugin)
             fixture.expect('Worker.getOSGiComponentInstanceOfType', [portalService], fixture.proxy(portalService))
             fixture.expect('PortalService.getPortalForProject', [user, project],
-                getters(jsm.loadClass(api + 'portal.Portal'), [getId: 18, getName: 'Help & Support', getDescription: 'For our customers']))
-            expectJsmRequestTypes(fixture, jsm, plugin, user)
-            expectJsmQueues(fixture, jsm, plugin, user)
-            expectSla(fixture, jsm, plugin, user, jsmDesk, hasMetrics)
+                empty ? null : getters(jsm.loadClass(api + 'portal.Portal'),
+                    [getId: 18, getName: 'Help & Support', getDescription: 'For our customers']))
+            expectJsmRequestTypes(fixture, jsm, plugin, user, empty)
+            expectJsmQueues(fixture, jsm, plugin, user, empty)
+            expectSla(fixture, jsm, plugin, user, jsmDesk, hasMetrics, empty)
         }).get('serviceDesk')
         assert desk.get('id') == '17'
         List<Map> sections = (List<Map>) desk.get('children')
         assert sections.collect { Map node -> node.get('kind') } == ['serviceDeskPortal', 'serviceDeskRequestTypes',
             'serviceDeskQueues', 'serviceDeskSla']
+        if (empty) {
+            assert sections.every { Map node -> node.get('state') == 'absent' && !node.containsKey('children') }
+            assert sections.collect { Map node -> node.get('value') } == [
+                'This project carries no customer portal.', 'This service desk offers no request type.',
+                'This service desk defines no queue.', 'This service desk measures no SLA.']
+            return
+        }
         Map portal = sections.first()
         assert portal.get('id') == '18' && portal.get('value') == 'Help & Support'
         assert ((List<Map>) portal.get('children')).first().get('value') == 'For our customers'
@@ -364,14 +373,14 @@ final class ProjectConfigPlatformSuite {
     }
 
     private static void expectSla(JiraProjectRead fixture, URLClassLoader jsm, Plugin plugin, ApplicationUser user, Object desk,
-                                  boolean hasMetrics) {
+                                  boolean hasMetrics, boolean empty) {
         String pkg = 'com.atlassian.servicedesk.api.sla.metrics.'
         Class service = jsm.loadClass(pkg + 'TimeMetricService')
         expectJsmPlugin(fixture, plugin)
         fixture.expect('Worker.getOSGiComponentInstanceOfType', [service], hasMetrics ? fixture.proxy(service) : null)
         if (!hasMetrics) return
         Class metric = jsm.loadClass(pkg + 'TimeMetric')
-        fixture.expect('TimeMetricService.getTimeMetrics', [user, desk], [
+        fixture.expect('TimeMetricService.getTimeMetrics', [user, desk], empty ? Collections.emptyList() : [
             getters(metric, [getId: 81, getName: 'First response', isCustomerVisible: true, getCustomFieldId: 862L]),
             getters(metric, [getId: 82, getName: 'Resolution', isCustomerVisible: false, getCustomFieldId: null])])
     }
@@ -386,14 +395,15 @@ final class ProjectConfigPlatformSuite {
             'visible to customers: no']
     }
 
-    private static void expectJsmQueues(JiraProjectRead fixture, URLClassLoader jsm, Plugin plugin, ApplicationUser user) {
+    private static void expectJsmQueues(JiraProjectRead fixture, URLClassLoader jsm, Plugin plugin, ApplicationUser user, boolean empty) {
         String api = 'com.atlassian.servicedesk.api.'
         Class service = jsm.loadClass(api + 'queue.QueueService')
         Object builder = fixture.proxy(jsm.loadClass(api + 'queue.QueueQuery$Builder'))
         Object query = getters(jsm.loadClass(api + 'queue.QueueQuery'), [serviceDeskId: 17])
         Object queue = getters(jsm.loadClass(api + 'queue.Queue'), [getId: 22, getName: 'Waiting for support',
             getJql: 'project = DEV', getFields: ['key', 'summary']])
-        Object response = getters(jsm.loadClass(api + 'util.paging.PagedResponse'), [getResults: [queue], hasNextPage: true])
+        Object response = getters(jsm.loadClass(api + 'util.paging.PagedResponse'),
+            [getResults: empty ? Collections.emptyList() : [queue], hasNextPage: !empty])
         expectJsmPlugin(fixture, plugin)
         fixture.expect('Worker.getOSGiComponentInstanceOfType', [service], fixture.proxy(service))
         fixture.expect('QueueService.newQueueQueryBuilder', [], builder)
@@ -404,7 +414,7 @@ final class ProjectConfigPlatformSuite {
         fixture.expect('QueueService.getQueues', [user, query], response)
     }
 
-    private static void expectJsmRequestTypes(JiraProjectRead fixture, URLClassLoader jsm, Plugin plugin, ApplicationUser user) {
+    private static void expectJsmRequestTypes(JiraProjectRead fixture, URLClassLoader jsm, Plugin plugin, ApplicationUser user, boolean empty) {
         String pkg = 'com.atlassian.servicedesk.api.requesttype.'
         Class service = jsm.loadClass(pkg + 'RequestTypeService')
         Object builder = fixture.proxy(jsm.loadClass(pkg + 'RequestTypeQuery$Builder'))
@@ -414,7 +424,7 @@ final class ProjectConfigPlatformSuite {
         Object type = getters(jsm.loadClass(pkg + 'RequestType'), [getId: 23, getName: 'New access', getDescription: 'Join a team',
             getHelpText: null, getIssueTypeId: 301L, getGroups: [group], getRestrictionStatus: restricted])
         Class paged = jsm.loadClass('com.atlassian.servicedesk.api.util.paging.PagedResponse')
-        Object response = getters(paged, [getResults: [type], hasNextPage: false])
+        Object response = getters(paged, [getResults: empty ? Collections.emptyList() : [type], hasNextPage: false])
         expectJsmPlugin(fixture, plugin)
         fixture.expect('Worker.getOSGiComponentInstanceOfType', [service], fixture.proxy(service))
         fixture.expect('RequestTypeService.newQueryBuilder', [], builder)
@@ -422,7 +432,7 @@ final class ProjectConfigPlatformSuite {
         expectJsmPage(fixture, jsm, plugin, builder)
         fixture.expect('Builder.build', [], query)
         fixture.expect('RequestTypeService.getRequestTypes', [user, query], response)
-        expectJsmRequestFields(fixture, jsm, plugin, user)
+        if (!empty) expectJsmRequestFields(fixture, jsm, plugin, user)
     }
 
     private static void expectJsmRequestFields(JiraProjectRead fixture, URLClassLoader jsm, Plugin plugin, ApplicationUser user) {

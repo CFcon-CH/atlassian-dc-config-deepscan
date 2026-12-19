@@ -80,6 +80,31 @@ final class SpaceConfigPlatformSuite {
         }
     }
 
+    enum InventoryFault {
+        NO_RESULT('returned no result at all'),
+        NO_EXECUTOR('createReadOnly() returned no executor'),
+        NO_CONNECTION('No database connection was available')
+
+        final String diagnostic
+
+        InventoryFault(String diagnostic) { this.diagnostic = diagnostic }
+    }
+
+    static final class InventoryExecutor implements TransactionalExecutorFactory, TransactionalExecutor {
+        final InventoryFault fault
+        int acquisitions
+        int executions
+
+        InventoryExecutor(InventoryFault fault) { this.fault = fault }
+
+        @Override TransactionalExecutor createReadOnly() { acquisitions++; return fault == InventoryFault.NO_EXECUTOR ? null : this }
+        @Override <A> A execute(ConnectionCallback<A> callback) {
+            executions++
+            if (fault == InventoryFault.NO_CONNECTION) return callback.execute(null)
+            return null
+        }
+    }
+
     static final class RecordingTransaction implements TransactionTemplate {
         final ReadOnly read
         boolean active
@@ -140,6 +165,7 @@ final class SpaceConfigPlatformSuite {
         readableCatalogDistinguishesMissingAndPresent(endpoint, fixture)
         estatePreservesReadableColumns(endpoint, fixture)
         postInventoryDoesNotEnterWritePath(endpoint, fixture)
+        postInventoryDistinguishesInfrastructureFailures(endpoint, fixture)
         minimalReportDistinguishesAbsentAndUnmeasured(endpoint, fixture)
         parentPickerUsesCurrentPages(endpoint, fixture)
         propertyValuesRespectAttributionAndRedaction(endpoint, fixture)
@@ -247,6 +273,31 @@ final class SpaceConfigPlatformSuite {
         assert result.get('order') == 'space name, then space key'
         assert components.requested == [TransactionalExecutorFactory]
         assertFinished(executor)
+    }
+
+    private static void postInventoryDistinguishesInfrastructureFailures(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        String request = '{"action":"spaces"}'
+        Components unavailable = new Components()
+        assertPickerFailure(endpoint, fixture, request, unavailable, 'no component was returned')
+        for (InventoryFault fault : InventoryFault.values()) {
+            Components components = new Components()
+            InventoryExecutor executor = new InventoryExecutor(fault)
+            components.values.put(TransactionalExecutorFactory, executor)
+            assertPickerFailure(endpoint, fixture, request, components, fault.diagnostic)
+            assert executor.acquisitions == 1 && executor.executions == (fault == InventoryFault.NO_EXECUTOR ? 0 : 1)
+        }
+        ReadOnly incompatible = new ReadOnly(DriverManager.getConnection('jdbc:h2:mem:picker-catalogue;DATABASE_TO_LOWER=TRUE'))
+        assertPickerFailure(endpoint, fixture, request, services(incompatible), 'The table spaces does not carry the columns')
+        assertFinished(incompatible)
+    }
+
+    private static void assertPickerFailure(CustomEndpointDelegate endpoint, RestFixture fixture, String request,
+                                            Components components, String reason) {
+        Map<?, ?> result = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), 500)
+        assert result.get('ok') == false && result.get('stage') == 'spaces' && result.get('written') == false
+        assert result.get('error').toString().contains(reason)
+        assert result.get('error').toString().contains('That is a failed read, not an instance without spaces.')
+        assert !result.containsKey('spaces') && components.requested == [TransactionalExecutorFactory]
     }
 
     private static void minimalReportDistinguishesAbsentAndUnmeasured(CustomEndpointDelegate endpoint, RestFixture fixture) {

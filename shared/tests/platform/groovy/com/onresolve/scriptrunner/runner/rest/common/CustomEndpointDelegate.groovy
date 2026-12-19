@@ -2,7 +2,7 @@ package com.onresolve.scriptrunner.runner.rest.common
 
 import groovy.transform.TypeChecked
 
-/** Records the two- and three-argument ScriptRunner endpoint declarations for offline dispatch. */
+/** Records ScriptRunner endpoint declarations for offline dispatch. */
 @TypeChecked
 abstract class CustomEndpointDelegate extends Script {
     static final class Endpoint {
@@ -16,6 +16,7 @@ abstract class CustomEndpointDelegate extends Script {
 
         Object dispatch(Object query, String body, Object request) {
             if (handler.maximumNumberOfParameters == 3) return handler.call(query, body, request)
+            if (handler.maximumNumberOfParameters == 1) return handler.call(query)
             return handler.call(query, body)
         }
     }
@@ -26,13 +27,28 @@ abstract class CustomEndpointDelegate extends Script {
         register('spaceInfo', config, handler)
     }
 
+    void projectConfig(Map<String, ?> config, Closure<?> handler) {
+        Object verb = config.get('httpMethod')
+        if (verb == 'GET') {
+            registerWithArity('projectConfig', config, handler, 1, 1)
+        } else if (verb == 'POST') {
+            registerWithArity('projectConfig', config, handler, 2, 2)
+        } else {
+            throw new IllegalArgumentException('Unexpected projectConfig verb: ' + verb)
+        }
+    }
+
     protected final void register(String name, Map<String, ?> config, Closure<?> handler) {
+        registerWithArity(name, config, handler, 2, 3)
+    }
+
+    private void registerWithArity(String name, Map<String, ?> config, Closure<?> handler, int minArity, int maxArity) {
         Object verb = config.get('httpMethod')
         if (!(verb instanceof String) || !(verb ==~ /[A-Z]+/)) {
             throw new IllegalArgumentException('Missing or invalid HTTP verb for ' + name)
         }
         int arity = handler.maximumNumberOfParameters
-        if (arity != 2 && arity != 3) throw new IllegalArgumentException('Invalid endpoint arity: ' + arity)
+        if (arity < minArity || arity > maxArity) throw new IllegalArgumentException('Invalid endpoint arity: ' + arity)
         String key = name + ' ' + verb
         if (routes.containsKey(key)) throw new IllegalArgumentException('Duplicate route: ' + key)
         routes.put(key, new Endpoint(config, handler))

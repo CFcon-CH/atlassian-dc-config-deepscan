@@ -83,7 +83,8 @@ final class ScriptedJdbc implements InvocationHandler {
         catalog('cwd_user', ['id', 'user_name', 'lower_user_name', 'display_name', 'directory_id'])
     }
 
-    private void readQuery(String sql, List<String> bindings, List<? extends Map<String, String>> rows, String failure = null) {
+    private void readQuery(String sql, List<String> bindings, List<? extends Map<String, String>> rows,
+                           String failure = null, boolean moreRows = false) {
         expect('Connection.prepareStatement', [sql], handle(PreparedStatement))
         bindings.eachWithIndex { String value, int index -> expect('PreparedStatement.setString', [index + 1, value]) }
         if (failure != null) {
@@ -94,7 +95,8 @@ final class ScriptedJdbc implements InvocationHandler {
                 expect('ResultSet.next', [], true)
                 row.each { String column, String value -> expect('ResultSet.getString', [column], value) }
             }
-            expect('ResultSet.next', [], false)
+            // An extra row tells the endpoint the result was truncated without reading its cells.
+            expect('ResultSet.next', [], moreRows)
             expect('ResultSet.close')
         }
         expect('Statement.close')
@@ -107,7 +109,7 @@ final class ScriptedJdbc implements InvocationHandler {
         return handle(Connection)
     }
 
-    Connection space(boolean missing, boolean broken) {
+    Connection space(boolean missing, boolean broken, boolean morePages = false) {
         readCatalog()
         String creatorDisplay = '(SELECT MAX(dc.display_name) FROM cwd_user dc WHERE dc.lower_user_name = LOWER(uc.username)) AS creatordisplay'
         String modifierDisplay = '(SELECT MAX(dm.display_name) FROM cwd_user dm WHERE dm.lower_user_name = LOWER(um.username)) AS modifierdisplay'
@@ -134,7 +136,8 @@ final class ScriptedJdbc implements InvocationHandler {
             Map<String, String> pageRow = [contentid: '41', title: '=Status <Draft>', creator: 'u1', creationdate: '2026-01-02',
                 lastmodifier: (String) null, lastmoddate: '2026-01-03', creatorname: 'editor', modifiername: (String) null,
                 creatordisplay: 'Editor', modifierdisplay: (String) null]
-            readQuery(pages, ['DOC', 'PAGE', 'current'], Collections.singletonList(pageRow), broken ? 'pages unavailable' : null)
+            readQuery(pages, ['DOC', 'PAGE', 'current'], Collections.singletonList(pageRow),
+                broken ? 'pages unavailable' : null, morePages)
         }
         expect('Connection.close')
         return handle(Connection)
@@ -352,6 +355,24 @@ static void csvRequiresReadablePages(CustomEndpointDelegate endpoint, RestFixtur
 }
 
 @TypeChecked
+static void pageLimitDistinguishesExactFitAndTruncation(CustomEndpointDelegate endpoint, RestFixture fixture) {
+    Map<String, String> query = [space: 'DOC', limit: '1', format: 'json']
+    for (boolean more : [false, true]) {
+        ScriptedJdbc data = new ScriptedJdbc()
+        Map<?, ?> report = json(readReport(endpoint, fixture, query, data, data.space(false, false, more)), 200)
+        Map<?, ?> pages = (Map<?, ?>) report.get('pages')
+        assert pages.get('cap') == 1 && pages.get('truncated') == more
+        assert ((List<?>) pages.get('items')).size() == 1
+    }
+    ScriptedJdbc data = new ScriptedJdbc()
+    RestFixture.Reply html = readReport(endpoint, fixture, [space: 'DOC', limit: '1'], data, data.space(false, false, true))
+    assert html.status() == 200 && html.type() == 'text/html; charset=UTF-8'
+    String entity = (String) html.entity()
+    assert entity.contains('This list is shortened.')
+    assert entity.contains('href="?space=DOC&amp;limit=2"')
+}
+
+@TypeChecked
 void runProfile(String profile) {
     CustomEndpointDelegate endpoint = loadScript(getClass().classLoader)
     ClassLoader loader = endpoint.getClass().classLoader
@@ -390,6 +411,7 @@ void runProfile(String profile) {
     pickerReadsOnlyTheCount(endpoint, fixture)
     spaceReportDistinguishesMissingAndPartial(endpoint, fixture)
     csvRequiresReadablePages(endpoint, fixture)
+    pageLimitDistinguishesExactFitAndTruncation(endpoint, fixture)
     for (boolean broken : [false, true]) {
         ScriptedJdbc jdbc = new ScriptedJdbc()
         ReadOnlyExecutor readOnly = new ReadOnlyExecutor(connection: jdbc.find(broken))

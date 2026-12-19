@@ -5,6 +5,8 @@
 # Needs: java, node, GROOVY_CP (the Groovy classpath, ':' or ';' separated, as
 # the CI workflows build it) and JACOCO_DIR (holding the JaCoCo agent and CLI
 # jars, org.jacoco.agent-*-runtime.jar and org.jacoco.cli-*-nodeps.jar).
+# SpaceInfo also needs javac. For Jira ProjectConfig, use Java 21 and supply
+# both JIRA_LIB_DIR (the Jira WEB-INF/lib) and JIRA_CORE_JAR (matching core).
 # Run it from the repository root. A suite that fails fails the script.
 set -euo pipefail
 
@@ -94,6 +96,27 @@ for suite in core automation causality proposal application repair http liveAuto
              foundation analysis coordinator gateways boundary; do
   covered "doctor-$suite" "structuredoctor.*" "$SEP$OUT/doctor-classes" "jira/tests/structureIssueDoctor.$suite.tests.groovy"
 done
+
+platform_coverage() {
+  local name=$1 endpoint=$2
+  shift 2
+  local dir="$OUT/$name"
+  local report="$dir/whole.xml"
+  JACOCO_AGENT="$AGENT" bash "tools/tests/$name.sh" "$dir"
+  local probes=() profile
+  for profile in "$@"; do
+    probes+=("$dir/$profile.exec")
+  done
+  node tools/jacoco-reference.mjs "$(command -v java)" "$CLI" "$dir/endpoint" "$report" "${probes[@]}"
+  REPORTS+=("whole:$endpoint=$report")
+}
+
+platform_coverage spaceinfo-platform dist/confluence/confluenceDCspaceInfo.groovy javax jakarta both no-sal
+if [[ -n ${JIRA_LIB_DIR:-} || -n ${JIRA_CORE_JAR:-} ]]; then
+  platform_coverage jira-project-read-platform dist/jira/jiraDCprojectConfig.groovy javax jakarta
+else
+  printf '%s\n' 'Jira ProjectConfig platform coverage not run (JIRA_LIB_DIR and JIRA_CORE_JAR not set).'
+fi
 
 node tools/config-coverage.mjs report "$OUT/groovy.xml" "${REPORTS[@]}" "${LINES[@]}"
 # Keep the last complete report until its replacement has finished writing.

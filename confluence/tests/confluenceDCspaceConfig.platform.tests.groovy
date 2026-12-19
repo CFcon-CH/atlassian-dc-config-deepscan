@@ -8,11 +8,13 @@ import com.atlassian.sal.api.rdbms.TransactionalExecutorFactory
 import com.onresolve.scriptrunner.runner.rest.common.CustomEndpointDelegate
 import groovy.json.JsonSlurper
 import groovy.transform.TypeChecked
+import org.h2.tools.RunScript
 import platform.fixture.http.RestFixture
 
+import java.nio.file.Files
+import java.nio.file.Path
 import java.sql.Connection
 import java.sql.DriverManager
-import java.sql.Statement
 
 @TypeChecked
 final class SpaceConfigPlatformSuite {
@@ -116,18 +118,7 @@ final class SpaceConfigPlatformSuite {
         assert failedHtml.contains('The estate could not be read.')
         assert !failedHtml.contains('id="estateTable"')
 
-        Connection connection = database(true)
-        try (Statement setup = connection.createStatement()) {
-            setup.execute("INSERT INTO spaces VALUES (22, 'ARCH', 'Archived', 'personal', 'ARCHIVED', " +
-                "NULL, NULL, NULL, NULL, NULL, NULL)")
-            setup.execute('CREATE TABLE spacepermissions (spaceid BIGINT, permtype VARCHAR, permgroupname VARCHAR, ' +
-                'permusername VARCHAR, permalluserssubject VARCHAR)')
-            setup.execute("INSERT INTO spacepermissions VALUES (11, 'VIEWSPACE', NULL, NULL, NULL), " +
-                "(NULL, 'SETSPACEPERMISSIONS', 'global-admins', NULL, NULL)")
-            setup.execute('CREATE TABLE custom_stylesheet (namespace VARCHAR, css_content VARCHAR)')
-            setup.execute("INSERT INTO custom_stylesheet VALUES ('DOC', 'p {}'), ('_GLOBAL', 'body {}')")
-        }
-        ReadOnly executor = new ReadOnly(connection)
+        ReadOnly executor = new ReadOnly(database(true, 'estate.sql'))
         RestFixture.Reply reply = sendRequest(endpoint, fixture, 'GET', [:], '', services(executor))
         assert reply.status() == 200
         assert reply.type() == 'text/html; charset=UTF-8'
@@ -160,12 +151,7 @@ final class SpaceConfigPlatformSuite {
         assert emptyComponents.requested == [TransactionalExecutorFactory]
         assertFinished(empty)
 
-        Connection connection = database(true)
-        try (Statement setup = connection.createStatement()) {
-            setup.execute("INSERT INTO spaces (spaceid, spacekey, spacename, spacestatus) VALUES " +
-                "(22, 'ARC', 'Archived', 'ARCHIVED'), (33, 'API', 'API Team', 'CURRENT')")
-        }
-        ReadOnly executor = new ReadOnly(connection)
+        ReadOnly executor = new ReadOnly(database(true, 'picker.sql'))
         Components components = services(executor)
         Map<?, ?> result = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), 200)
         assert result.get('ok') == true
@@ -177,27 +163,25 @@ final class SpaceConfigPlatformSuite {
         assertFinished(executor)
     }
 
-    private static Connection database(boolean seed) {
+    private static Connection database(boolean seed, String... additional) {
         Connection connection = DriverManager.getConnection('jdbc:h2:mem:spaceconfig;DATABASE_TO_LOWER=TRUE')
         try {
-            Statement statement = connection.createStatement()
-            try {
-                statement.execute('CREATE TABLE spaces (spaceid BIGINT, spacekey VARCHAR, spacename VARCHAR, ' +
-                    'spacetype VARCHAR, spacestatus VARCHAR, spacedescid BIGINT, homepage BIGINT, creator VARCHAR, ' +
-                    'creationdate TIMESTAMP, lastmodifier VARCHAR, lastmoddate TIMESTAMP)')
-                statement.execute('CREATE TABLE user_mapping (user_key VARCHAR, username VARCHAR)')
-                if (seed) {
-                    statement.execute("INSERT INTO user_mapping VALUES ('u1', 'fixture-editor')")
-                    statement.execute("INSERT INTO spaces VALUES (11, 'DOC', 'Documentation & Operations', " +
-                        "'global', 'CURRENT', NULL, NULL, 'u1', NULL, 'u1', NULL)")
-                }
-            } finally {
-                statement.close()
+            loadFixture(connection, 'schema.sql')
+            if (seed) loadFixture(connection, 'space.sql')
+            for (String fixture : additional) {
+                loadFixture(connection, fixture)
             }
             return connection
         } catch (Exception error) {
             connection.close()
             throw error
+        }
+    }
+
+    private static void loadFixture(Connection connection, String file) {
+        Path fixture = Path.of('confluence', 'tests', 'fixtures', 'spaceconfig', file)
+        try (Reader reader = Files.newBufferedReader(fixture)) {
+            RunScript.execute(connection, reader)
         }
     }
 

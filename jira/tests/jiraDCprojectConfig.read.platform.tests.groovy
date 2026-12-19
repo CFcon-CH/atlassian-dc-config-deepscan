@@ -57,6 +57,7 @@ import com.atlassian.jira.util.BuildUtilsInfo
 import com.atlassian.jira.util.Page
 import com.atlassian.jira.util.PageRequest
 import com.atlassian.jira.workflow.AssignableWorkflowScheme
+import com.atlassian.jira.workflow.DraftWorkflowScheme
 import com.atlassian.jira.workflow.JiraWorkflow
 import com.atlassian.jira.workflow.WorkflowManager
 import com.atlassian.jira.workflow.WorkflowSchemeManager
@@ -270,7 +271,7 @@ final class ProjectConfigPlatformSuite {
             assert components.get('diagnostics') == ['Read failed: IllegalStateException - component catalogue unavailable']
             assert !components.containsKey('children')
             assert !report.containsKey('serviceDesk')
-            assertWorkflow(report.get('workflowScheme'))
+            assertWorkflow(report.get('workflowScheme'), report.is(all))
         }
     }
 
@@ -581,7 +582,7 @@ final class ProjectConfigPlatformSuite {
         expectFieldLayouts(fixture, project, typeManager, task, hasFormConfiguration)
         expectCustomFields(fixture, project, task, hasFormConfiguration)
         expectPriorities(fixture, project, hasFormConfiguration)
-        expectWorkflow(fixture, project, typeManager, task, !hasFormConfiguration)
+        expectWorkflow(fixture, project, typeManager, task, hasFormConfiguration)
         fixture.expect('Worker.getComponent', [PermissionSchemeManager], null)
         expectNotifications(fixture, project, hasFormConfiguration)
         if (issueSecurity == null) fixture.expect('Worker.getComponent', [IssueSecuritySchemeManager], null)
@@ -833,7 +834,7 @@ final class ProjectConfigPlatformSuite {
     }
 
     private static void expectWorkflow(JiraProjectRead fixture, Project project, IssueTypeSchemeManager typeManager,
-                                       IssueType task, boolean needsIssueTypes) {
+                                       IssueType task, boolean configured) {
         Map<String, String> mappings = new LinkedHashMap<String, String>()
         mappings.put(null, 'Delivery flow')
         mappings.put('retired-type', 'Old flow')
@@ -857,19 +858,29 @@ final class ProjectConfigPlatformSuite {
         fixture.expect('Worker.getComponent', [WorkflowSchemeManager], fixture.proxy(WorkflowSchemeManager))
         fixture.expect('Worker.getComponent', [WorkflowManager], fixture.proxy(WorkflowManager))
         fixture.expect('WorkflowSchemeManager.getWorkflowSchemeObj', [project], scheme)
-        if (needsIssueTypes) {
+        if (!configured) {
             fixture.expect('Worker.getComponent', [IssueTypeSchemeManager], typeManager)
             fixture.expect('IssueTypeSchemeManager.getIssueTypesForProject', [project], [task])
         }
-        fixture.expect('WorkflowSchemeManager.hasDraft', [scheme], false)
+        fixture.expect('WorkflowSchemeManager.hasDraft', [scheme], configured)
+        if (configured) {
+            ApplicationUser editor = getters(ApplicationUser, [getDisplayName: 'Workflow editor', getName: 'workflow-editor'])
+            DraftWorkflowScheme draft = getters(DraftWorkflowScheme, [getId: 62L, getLastModifiedUser: editor,
+                getLastModifiedDate: new Date(0L)])
+            fixture.expect('WorkflowSchemeManager.getDraftForParent', [scheme], draft)
+        }
         fixture.expect('WorkflowManager.getWorkflow', ['Delivery flow'], fixture.proxy(JiraWorkflow))
-        fixture.expect('JiraWorkflow.isActive', [], true)
+        fixture.expect('JiraWorkflow.isActive', [], configured ? new IllegalStateException('state unavailable') : true)
         fixture.expect('JiraWorkflow.isSystemWorkflow', [], false)
-        fixture.expect('JiraWorkflow.hasDraftWorkflow', [], false)
-        fixture.expect('JiraWorkflow.getDescription', [], null)
-        fixture.expect('JiraWorkflow.getLinkedStatusObjects', [], [status])
+        fixture.expect('JiraWorkflow.hasDraftWorkflow', [], configured)
+        String description = configured ? 'The published workflow' : null
+        fixture.expect('JiraWorkflow.getDescription', [], description)
+        if (configured) fixture.expect('JiraWorkflow.getDescription', [], description)
+        Status disconnected = getters(Status, [getId: 'parked', getName: 'Parked', getStatusCategory: null])
+        fixture.expect('JiraWorkflow.getLinkedStatusObjects', [], configured ? [status, disconnected] : [status])
         fixture.expect('JiraWorkflow.getLinkedStep', [status], step)
         fixture.expect('JiraWorkflow.getDescriptor', [], descriptor)
+        if (configured) fixture.expect('JiraWorkflow.getLinkedStep', [disconnected], null)
         fixture.expect('JiraWorkflow.getDescriptor', [], descriptor)
         fixture.expect('JiraWorkflow.getDescriptor', [], descriptor)
         fixture.expect('JiraWorkflow.getLinkedStatus', [step], status)
@@ -917,16 +928,30 @@ final class ProjectConfigPlatformSuite {
         return value
     }
 
-    private static void assertWorkflow(Map scheme) {
+    private static void assertWorkflow(Map scheme, boolean configured) {
         assert scheme.get('label') == 'Workflows: Delivery'
         List<Map> layers = (List<Map>) scheme.get('children')
         assert layers.collect { Map node -> node.get('label') } == ['Unpublished draft',
             'Layer: default (every other issue type)', 'Layer: issue type retired-type']
-        assert layers.first().get('state') == 'absent'
+        Map draft = layers.first()
+        if (configured) {
+            assert draft.get('id') == '62'
+            assert draft.get('value').toString().startsWith('last changed by Workflow editor (workflow-editor), on ')
+            assert ((List<String>) draft.get('notes')).first().contains('The draft is not in effect')
+        } else {
+            assert draft.get('state') == 'absent'
+        }
         Map workflow = ((List<Map>) layers[1].get('children')).first()
-        assert workflow.get('value') == 'active, custom'
+        assert workflow.get('value') == (configured ? 'active state not readable, custom, has an unpublished draft' : 'active, custom')
         List<Map> nodes = (List<Map>) workflow.get('children')
-        Map status = nodes.first()
+        List<Map> statuses = nodesOfKind(workflow, 'workflowStatus')
+        Map status = statuses.first()
+        if (configured) {
+            assert nodesOfKind(workflow, 'workflowDescription').first().get('value') == 'The published workflow'
+            assert statuses.last().get('id') == 'parked'
+            assert statuses.last().get('state') == 'unreadable'
+            assert statuses.last().get('diagnostics') == ['The status is linked to no workflow step.']
+        }
         assert status.get('value') == 'category In Progress'
         List<Map> statusChildren = (List<Map>) status.get('children')
         assert statusChildren.first().get('value') == 'jira.status.id = work'

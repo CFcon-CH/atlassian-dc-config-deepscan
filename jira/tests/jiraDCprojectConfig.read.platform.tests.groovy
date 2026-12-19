@@ -83,6 +83,7 @@ import com.atlassian.plugin.metadata.PluginMetadataManager
 import com.atlassian.sal.api.component.ComponentLocator
 import com.atlassian.sal.api.pluginsettings.PluginSettings
 import com.atlassian.sal.api.pluginsettings.PluginSettingsFactory
+import com.adaptavist.hapi.jira.users.Users
 import com.onresolve.scriptrunner.runner.rest.common.CustomEndpointDelegate
 import com.opensymphony.workflow.loader.ActionDescriptor
 import com.opensymphony.workflow.loader.ConditionDescriptor
@@ -102,6 +103,7 @@ import platform.fixture.http.RestFixture
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
+import java.util.function.BiFunction
 
 /** Jira supplies the interfaces and ComponentAccessor; only the worker's answers are scripted. */
 @TypeChecked
@@ -238,6 +240,7 @@ final class ProjectConfigPlatformSuite {
         assertPreviousExport(rest, script, false)
         assertPreviousExport(rest, script, true)
         assertIssueSecurity(rest, script)
+        assertIssueSecurityUserGrants(rest, script)
         assertServiceDeskUnavailable(rest, script)
         String jsmApi = System.getenv('JSM_API_JAR')
         if (jsmApi) {
@@ -766,13 +769,39 @@ final class ProjectConfigPlatformSuite {
         assert ((List<String>) missingLevels.get('diagnostics')).first().contains('levels inaccessible')
     }
 
+    private static void assertIssueSecurityUserGrants(RestFixture rest, CustomEndpointDelegate script) {
+        Deque<String> expected = new ArrayDeque<String>(['key:current-id', 'key:legacy-name', 'name:legacy-name',
+            'key:retired', 'name:retired'])
+        ApplicationUser current = getters(ApplicationUser, [getDisplayName: 'Current reviewer', getName: 'current-reviewer'])
+        ApplicationUser legacy = getters(ApplicationUser, [getDisplayName: 'Legacy reviewer', getName: 'legacy-name'])
+        BiFunction<String, String, ApplicationUser> resolver = { String kind, String token ->
+            String operation = kind + ':' + token
+            assert expected.pollFirst() == operation: operation
+            if (operation == 'key:current-id') return current
+            if (operation == 'name:legacy-name') return legacy
+            return null
+        } as BiFunction<String, String, ApplicationUser>
+        List<SchemeEntity> extra = ['current-id', 'legacy-name', 'retired'].collect { String token ->
+            new SchemeEntity('user', token, 31L)
+        }
+        try (AutoCloseable scope = Users.install(resolver)) {
+            Map scheme = issueSecurity(rest, script, 31L, false, false, extra)
+            Map level = nodesOfKind(scheme, 'issueSecurityLevel').first()
+            List<Map> userGrants = nodesOfKind(level, 'grant').findAll { Map node -> node.get('label') == 'user' }
+            assert userGrants.collect { Map node -> node.get('value') } ==
+                ['Current reviewer (current-reviewer)', 'Legacy reviewer (legacy-name)', 'retired']
+            assert expected.isEmpty(): expected
+        }
+    }
+
     private static Map defaultSecurityNode(Map scheme) {
         return ((List<Map>) scheme.get('children')).first()
     }
 
     private static Map issueSecurity(RestFixture rest, CustomEndpointDelegate script, Object defaultResult, boolean levelsFail,
-                                     boolean includeGroups = false) {
+                                     boolean includeGroups = false, List<SchemeEntity> extra = Collections.emptyList()) {
         List<SchemeEntity> grants = [new SchemeEntity('reporter', null, 31L), new SchemeEntity('custom-holder', 'External approvers', 31L)]
+        grants.addAll(extra)
         if (includeGroups) {
             grants.addAll(['operators', 'empty-group', 'listing-failed'].collect { String group -> new SchemeEntity('group', group, 31L) })
         }

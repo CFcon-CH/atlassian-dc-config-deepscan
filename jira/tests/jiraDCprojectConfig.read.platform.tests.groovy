@@ -1,8 +1,11 @@
+import com.atlassian.jira.application.ApplicationRoleManager
+import com.atlassian.jira.avatar.Avatar
 import com.atlassian.jira.bc.project.component.ProjectComponent
 import com.atlassian.jira.bc.project.component.ProjectComponentManager
 import com.atlassian.jira.bc.issue.search.SearchService
 import com.atlassian.jira.component.ComponentAccessor
 import com.atlassian.jira.config.properties.ApplicationProperties
+import com.atlassian.jira.entity.property.EntityPropertyType
 import com.atlassian.jira.entity.property.JsonEntityPropertyManager
 import com.atlassian.jira.event.type.EventType
 import com.atlassian.jira.event.type.EventTypeManager
@@ -47,7 +50,9 @@ import com.atlassian.jira.permission.PermissionTypeManager
 import com.atlassian.jira.permission.ProjectPermission
 import com.atlassian.jira.project.AssigneeTypes
 import com.atlassian.jira.project.Project
+import com.atlassian.jira.project.ProjectCategory
 import com.atlassian.jira.project.ProjectManager
+import com.atlassian.jira.project.type.ProjectType
 import com.atlassian.jira.project.type.ProjectTypeKey
 import com.atlassian.jira.project.type.ProjectTypeManager
 import com.atlassian.jira.project.version.Version
@@ -457,6 +462,9 @@ final class ProjectConfigPlatformSuite {
         assertPermissionGroups(all.get('permissionScheme'))
         assertComponentRecords(all.get('components'))
         assertRoleAssignments(all.get('projectRoles'))
+        assertProjectDetails(all.get('projectDetails'))
+        assertProjectPropertyKeys(all.get('projectProperties'))
+        assert active.get('projectProperties').get('state') == 'unreadable'
         assert active.get('issueTypeScreenScheme').get('state') == 'unreadable'
         Map components = active.get('components')
         assert components.get('state') == 'unreadable'
@@ -792,15 +800,30 @@ final class ProjectConfigPlatformSuite {
                                                        boolean hasFormConfiguration) {
         JiraProjectRead fixture = new JiraProjectRead()
         fixture.readHeader(false)
+        ProjectTypeKey type = projectType == null ? null : new ProjectTypeKey(projectType)
+        ApplicationUser formerLead = hasFormConfiguration ? getters(ApplicationUser,
+            [getDisplayName: 'Former lead', getName: 'former-lead', isActive: false]) : null
+        ProjectCategory category = hasFormConfiguration ? getters(ProjectCategory, [getId: 12L, getName: 'Engineering']) : null
+        Avatar avatar = hasFormConfiguration ? getters(Avatar, [getId: 13L, isSystemAvatar: false, getFileName: 'delivery.png']) : null
         Project project = getters(Project, [getId: 54L, getKey: 'DEV', getName: 'Development',
-            getOriginalKey: 'DEV', getDescription: 'Development project', getUrl: null, getEmail: null,
-            getProjectLead: null, getAssigneeType: 0L, getProjectTypeKey: projectType == null ? null : new ProjectTypeKey(projectType),
-            getProjectCategoryObject: null, getAvatar: null, getCreatedAt: null, getLastUpdatedAt: null,
-            getLastUpdatedBy: null, isArchived: false])
+            getOriginalKey: hasFormConfiguration ? 'FORMER' : 'DEV', getDescription: 'Development project', getUrl: null, getEmail: null,
+            getProjectLead: formerLead, getAssigneeType: 0L, getProjectTypeKey: type,
+            getProjectCategoryObject: category, getAvatar: avatar, getCreatedAt: hasFormConfiguration ? new java.sql.Timestamp(0L) : null,
+            getLastUpdatedAt: hasFormConfiguration ? new java.sql.Timestamp(1000L) : null,
+            getLastUpdatedBy: formerLead, isArchived: hasFormConfiguration, getArchivedBy: formerLead, getArchivedDate: new Date(2000L)])
         // Qualify successful sections alongside a failed read. Unrelated services are
         // explicitly absent; an unexpected lookup or write fails the fixture.
         fixture.expect('ProjectManager.getProjectObjByKeyIgnoreCase', ['dev'], project)
-        if (projectType != null) fixture.expect('Worker.getComponent', [ProjectTypeManager], null)
+        if (hasFormConfiguration) {
+            fixture.expect('Worker.getComponent', [ApplicationRoleManager], fixture.proxy(ApplicationRoleManager))
+            fixture.expect('ApplicationRoleManager.getRolesForUser', [formerLead], Collections.emptySet())
+        }
+        if (type != null) {
+            fixture.expect('Worker.getComponent', [ProjectTypeManager], hasFormConfiguration ? fixture.proxy(ProjectTypeManager) : null)
+            if (hasFormConfiguration) {
+                fixture.expect('ProjectTypeManager.getByKey', [type], RegistryOption.some(new ProjectType(type, 'Software', 'description', '', 1)))
+            }
+        }
         fixture.expect('Worker.getComponent', [JiraAuthenticationContext],
             hasFormConfiguration ? fixture.proxy(JiraAuthenticationContext) : null)
         if (hasFormConfiguration) fixture.expect('JiraAuthenticationContext.getI18nHelper', [], fixture.proxy(I18nHelper))
@@ -823,7 +846,11 @@ final class ProjectConfigPlatformSuite {
         fixture.expect('VersionManager.getVersions', [54L], [version(101L, 'Next', false, false, 4L, 'Current release train'),
             version(102L, 'Last', true, false, null, null), version(103L, 'Parked', false, true, null, null)])
         expectComponents(fixture, hasFormConfiguration)
-        fixture.expect('Worker.getComponent', [JsonEntityPropertyManager], null)
+        fixture.expect('Worker.getComponent', [JsonEntityPropertyManager], hasFormConfiguration ? fixture.proxy(JsonEntityPropertyManager) : null)
+        if (hasFormConfiguration) {
+            fixture.expect('JsonEntityPropertyManager.findKeys', [EntityPropertyType.PROJECT_PROPERTY.getDbEntityName(), 54L],
+                ['delivery.context', 'release.channel'])
+        }
         if (serviceDesk != null) serviceDesk.call(fixture, project)
         return fixture
     }
@@ -842,6 +869,30 @@ final class ProjectConfigPlatformSuite {
             assert byKind.put((String) section.get('kind'), section) == null
         }
         return byKind
+    }
+
+    private static void assertProjectDetails(Map section) {
+        Map<String, Map> fields = new LinkedHashMap<String, Map>()
+        for (Map field : nodesOfKind(section, 'projectField')) fields.put((String) field.get('label'), field)
+        assert fields.get('Original key').get('value') == 'FORMER'
+        assert fields.get('Project type').get('value') == 'Software (software)'
+        assert fields.get('Category').get('id') == '12' && fields.get('Category').get('value') == 'Engineering'
+        assert fields.get('Avatar').get('id') == '13' && fields.get('Avatar').get('value') == 'uploaded: delivery.png'
+        Map lead = fields.get('Lead')
+        assert lead.get('value') == 'Former lead (former-lead)'
+        assert ((List<String>) lead.get('notes')).first().contains('This user is inactive')
+        assert nodesOfKind(lead, 'projectField').first().get('state') == 'absent'
+        assert fields.get('Last updated').get('value').toString().endsWith('by Former lead (former-lead)')
+        Map archive = fields.get('Archived')
+        assert archive.get('value') == 'yes'
+        assert nodesOfKind(archive, 'projectField').collect { Map node -> node.get('value') } == ['Former lead', new Date(2000L).toString()]
+    }
+
+    private static void assertProjectPropertyKeys(Map section) {
+        assert section.get('value') == '2 property keys'
+        List<Map> keys = nodesOfKind(section, 'projectProperty')
+        assert keys.collect { Map node -> node.get('label') } == ['delivery.context', 'release.channel']
+        assert keys.every { Map node -> !node.containsKey('value') && !node.containsKey('children') }
     }
 
     private static void assertFullReportRepresentations(RestFixture rest, CustomEndpointDelegate script) {

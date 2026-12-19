@@ -168,6 +168,8 @@ final class JiraProjectRead implements InvocationHandler {
 
 @TypeChecked
 final class ProjectConfigPlatformSuite {
+    private enum CustomerFormState { POPULATED, MISSING_SERVICE, MISSING_METADATA, EMPTY }
+
     static void main(String[] args) {
         String profile = args[0]
         assert profile == 'javax' || profile == 'jakarta'
@@ -244,9 +246,11 @@ final class ProjectConfigPlatformSuite {
             try (URLClassLoader jsm = new URLClassLoader([jsmJar] as URL[], loader)) {
                 assertServiceDeskFailureStates(rest, script, jsm)
                 assertServiceDeskMissingOptionalServices(rest, script, jsm)
-                assertServiceDeskPortal(rest, script, jsm, false)
+                assertServiceDeskPortal(rest, script, jsm, false, false, CustomerFormState.MISSING_SERVICE)
                 assertServiceDeskPortal(rest, script, jsm, true)
                 assertServiceDeskPortal(rest, script, jsm, true, true)
+                assertServiceDeskPortal(rest, script, jsm, true, false, CustomerFormState.MISSING_METADATA)
+                assertServiceDeskPortal(rest, script, jsm, true, false, CustomerFormState.EMPTY)
             }
         }
         println "ProjectConfig GET and POST platform contracts passed: ${profile}"
@@ -557,7 +561,8 @@ final class ProjectConfigPlatformSuite {
     }
 
     private static void assertServiceDeskPortal(RestFixture rest, CustomEndpointDelegate script, URLClassLoader jsm,
-                                                 boolean hasMetrics, boolean empty = false) {
+                                                 boolean hasMetrics, boolean empty = false,
+                                                 CustomerFormState form = CustomerFormState.POPULATED) {
         String api = 'com.atlassian.servicedesk.api.'
         Class deskService = jsm.loadClass(api + 'ServiceDeskService')
         Class portalService = jsm.loadClass(api + 'portal.PortalService')
@@ -572,7 +577,7 @@ final class ProjectConfigPlatformSuite {
             fixture.expect('PortalService.getPortalForProject', [user, project],
                 empty ? null : getters(jsm.loadClass(api + 'portal.Portal'),
                     [getId: 18, getName: 'Help & Support', getDescription: 'For our customers']))
-            expectJsmRequestTypes(fixture, jsm, plugin, user, empty)
+            expectJsmRequestTypes(fixture, jsm, plugin, user, empty, form)
             expectJsmQueues(fixture, jsm, plugin, user, empty)
             expectSla(fixture, jsm, plugin, user, jsmDesk, hasMetrics, empty)
         }).get('serviceDesk')
@@ -590,7 +595,7 @@ final class ProjectConfigPlatformSuite {
         Map portal = sections.first()
         assert portal.get('id') == '18' && portal.get('value') == 'Help & Support'
         assert ((List<Map>) portal.get('children')).first().get('value') == 'For our customers'
-        assertRequestTypes(sections[1])
+        assertRequestTypes(sections[1], form)
         if (hasMetrics) assertSlaMetrics(sections[3])
         else assert sections[3].get('state') == 'unreadable'
         Map queues = sections[2]
@@ -644,7 +649,8 @@ final class ProjectConfigPlatformSuite {
         fixture.expect('QueueService.getQueues', [user, query], response)
     }
 
-    private static void expectJsmRequestTypes(JiraProjectRead fixture, URLClassLoader jsm, Plugin plugin, ApplicationUser user, boolean empty) {
+    private static void expectJsmRequestTypes(JiraProjectRead fixture, URLClassLoader jsm, Plugin plugin,
+                                              ApplicationUser user, boolean empty, CustomerFormState form) {
         String pkg = 'com.atlassian.servicedesk.api.requesttype.'
         Class service = jsm.loadClass(pkg + 'RequestTypeService')
         Object builder = fixture.proxy(jsm.loadClass(pkg + 'RequestTypeQuery$Builder'))
@@ -662,22 +668,26 @@ final class ProjectConfigPlatformSuite {
         expectJsmPage(fixture, jsm, plugin, builder)
         fixture.expect('Builder.build', [], query)
         fixture.expect('RequestTypeService.getRequestTypes', [user, query], response)
-        if (!empty) expectJsmRequestFields(fixture, jsm, plugin, user)
+        if (!empty) expectJsmRequestFields(fixture, jsm, plugin, user, form)
     }
 
-    private static void expectJsmRequestFields(JiraProjectRead fixture, URLClassLoader jsm, Plugin plugin, ApplicationUser user) {
+    private static void expectJsmRequestFields(JiraProjectRead fixture, URLClassLoader jsm, Plugin plugin,
+                                               ApplicationUser user, CustomerFormState form) {
         String pkg = 'com.atlassian.servicedesk.api.field.'
         Class service = jsm.loadClass(pkg + 'RequestTypeFieldService')
+        expectJsmPlugin(fixture, plugin)
+        fixture.expect('Worker.getOSGiComponentInstanceOfType', [service],
+            form == CustomerFormState.MISSING_SERVICE ? null : fixture.proxy(service))
+        if (form == CustomerFormState.MISSING_SERVICE) return
         Object builder = fixture.proxy(jsm.loadClass(pkg + 'RequestTypeFieldQuery$Builder'))
         Object query = getters(jsm.loadClass(pkg + 'RequestTypeFieldQuery'), [serviceDesk: 17, requestType: 23])
         Object fieldId = jsm.loadClass(pkg + 'FieldId').getMethod('withId', String).invoke(null, 'customfield_25000')
         Object option = getters(jsm.loadClass(pkg + 'RequestTypeFieldValue'), [label: 'Production'])
         Object field = getters(jsm.loadClass(pkg + 'RequestTypeField'), [fieldId: fieldId, name: 'Environment',
             required: true, description: 'Target system', validValues: [option]])
-        Object meta = getters(jsm.loadClass(pkg + 'CustomerRequestCreateMeta'), [canRaiseOnBehalfOf: false,
-            canAddRequestParticipants: true, requestTypeFields: [field]])
-        expectJsmPlugin(fixture, plugin)
-        fixture.expect('Worker.getOSGiComponentInstanceOfType', [service], fixture.proxy(service))
+        Object meta = form == CustomerFormState.MISSING_METADATA ? null :
+            getters(jsm.loadClass(pkg + 'CustomerRequestCreateMeta'), [canRaiseOnBehalfOf: false,
+                canAddRequestParticipants: true, requestTypeFields: form == CustomerFormState.EMPTY ? [] : [field]])
         fixture.expect('RequestTypeFieldService.newQueryBuilder', [], builder)
         fixture.expect('Builder.serviceDesk', [17], builder)
         fixture.expect('Builder.requestType', [23], builder)
@@ -694,7 +704,7 @@ final class ProjectConfigPlatformSuite {
         }, builder)
     }
 
-    private static void assertRequestTypes(Map section) {
+    private static void assertRequestTypes(Map section, CustomerFormState form) {
         assert section.get('state') == 'read' && section.get('value') == '1 request type'
         Map type = ((List<Map>) section.get('children')).first()
         assert type.get('id') == '23' && type.get('label') == 'New access'
@@ -705,8 +715,21 @@ final class ProjectConfigPlatformSuite {
         assert children[1].get('state') == 'absent'
         assert children[2].get('id') == '301' && children[2].get('value') == 'Issue type 301'
         assert children[3].get('value') == 'Access' && children[4].get('value') == 'RESTRICTED'
-        assert children[5].get('value') == '1 field, raise on behalf of: no, add participants: yes'
-        Map field = ((List<Map>) children[5].get('children')).first()
+        Map customerForm = children[5]
+        if (form == CustomerFormState.MISSING_SERVICE || form == CustomerFormState.MISSING_METADATA) {
+            assert customerForm.get('state') == 'unreadable' && !customerForm.containsKey('children')
+            String reason = ((List<String>) customerForm.get('diagnostics')).first()
+            assert reason.startsWith(form == CustomerFormState.MISSING_SERVICE ? 'RequestTypeFieldService could not be obtained' :
+                'The customer form of this request type could not be read.')
+            return
+        }
+        if (form == CustomerFormState.EMPTY) {
+            assert customerForm.get('state') == 'absent' && !customerForm.containsKey('children')
+            assert customerForm.get('value') == 'The customer form asks for no field (raise on behalf of: no, add participants: yes)'
+            return
+        }
+        assert customerForm.get('value') == '1 field, raise on behalf of: no, add participants: yes'
+        Map field = ((List<Map>) customerForm.get('children')).first()
         assert field.get('label') == 'Environment' && field.get('value') == 'required - Target system - values: Production'
     }
 

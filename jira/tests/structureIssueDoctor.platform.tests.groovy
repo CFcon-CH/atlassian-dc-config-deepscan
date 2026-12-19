@@ -10,6 +10,7 @@ import com.almworks.jira.structure.api.item.CoreIdentities
 import com.almworks.jira.structure.api.permissions.PermissionLevel
 import com.almworks.jira.structure.api.row.RowManager
 import com.almworks.jira.structure.api.row.StructureRow
+import com.almworks.jira.structure.api.row.TransientRow
 import com.almworks.jira.structure.api.structure.Structure
 import com.almworks.jira.structure.api.structure.StructureManager
 import com.atlassian.jira.bc.issue.IssueService
@@ -106,15 +107,17 @@ void verifyForest() {
         return forest
     }
     List<Long> readIds = new ArrayList<Long>()
+    boolean orphanedCreator = false
     RowManager rows = proxy(RowManager) { Method method, Object[] args ->
         assert method.getName() == 'getRow' && args.length == 1
         long rowId = (Long) args[0]
         assert rowId == 21L || rowId == 22L
         readIds.add(rowId)
-        return proxy(StructureRow) { Method rowMethod, Object[] rowArgs ->
+        StructureRow row = proxy(StructureRow) { Method rowMethod, Object[] rowArgs ->
             assert rowMethod.getName() == 'getItemId' && rowArgs.length == 0
             return CoreIdentities.issue(rowId + 100L)
         }
+        return orphanedCreator && rowId == 22L ? new TransientRow(row, 99L, 220L) : row
     }
     List<String> access = new ArrayList<String>()
     StructureManager manager = proxy(StructureManager) { Method method, Object[] args ->
@@ -152,6 +155,19 @@ void verifyForest() {
         List<OccurrenceSnapshot> occurrences = result.getValue().getOccurrences()
         assert occurrences*.issueId == [121L, 122L]
         assert occurrences*.depth == [0, 1]
+
+        orphanedCreator = true
+        access.clear()
+        readIds.clear()
+        ReadResult<StructureSnapshot> partial = DoctorLiveAccess.readStructure(components, 7L)
+        assert partial.getState().name() == 'INCOMPLETE'
+        assert partial.getReason().contains('1 transient creator reference(s) could not be resolved')
+        assert access == ['permission', 'forest'] && readIds == [21L, 22L]
+        List<OccurrenceSnapshot> retained = partial.getValue().getOccurrences()
+        assert retained*.issueId == [121L, 122L]
+        assert retained*.provenance == ['PERMANENT', 'UNKNOWN']
+        assert retained.first().provenanceComplete && !retained.last().provenanceComplete
+        assert retained.last().creatorId == null
 
         access.clear()
         readIds.clear()

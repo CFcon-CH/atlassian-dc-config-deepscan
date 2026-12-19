@@ -1,3 +1,4 @@
+import com.atlassian.jira.bc.project.component.ProjectComponent
 import com.atlassian.jira.bc.project.component.ProjectComponentManager
 import com.atlassian.jira.component.ComponentAccessor
 import com.atlassian.jira.config.properties.ApplicationProperties
@@ -41,6 +42,7 @@ import com.atlassian.jira.notification.NotificationType
 import com.atlassian.jira.notification.NotificationTypeManager
 import com.atlassian.jira.permission.PermissionSchemeManager
 import com.atlassian.jira.permission.PermissionTypeManager
+import com.atlassian.jira.project.AssigneeTypes
 import com.atlassian.jira.project.Project
 import com.atlassian.jira.project.ProjectManager
 import com.atlassian.jira.project.type.ProjectTypeKey
@@ -298,12 +300,13 @@ final class ProjectConfigPlatformSuite {
         assertPriorityOrder(all.get('priorityScheme'))
         assertNotificationEvents(all.get('notificationScheme'))
         assertPermissionGroups(all.get('permissionScheme'))
+        assertComponentRecords(all.get('components'))
         assert active.get('issueTypeScreenScheme').get('state') == 'unreadable'
+        Map components = active.get('components')
+        assert components.get('state') == 'unreadable'
+        assert components.get('diagnostics') == ['Read failed: IllegalStateException - component catalogue unavailable']
+        assert !components.containsKey('children')
         for (Map<String, Map> report : [all, active]) {
-            Map components = report.get('components')
-            assert components.get('state') == 'unreadable'
-            assert components.get('diagnostics') == ['Read failed: IllegalStateException - component catalogue unavailable']
-            assert !components.containsKey('children')
             assert !report.containsKey('serviceDesk')
             assertWorkflow(report.get('workflowScheme'), report.is(all))
         }
@@ -635,8 +638,7 @@ final class ProjectConfigPlatformSuite {
         fixture.expect('Worker.getComponent', [VersionManager], fixture.proxy(VersionManager))
         fixture.expect('VersionManager.getVersions', [54L], [version(101L, 'Next', false, false, 4L, 'Current release train'),
             version(102L, 'Last', true, false, null, null), version(103L, 'Parked', false, true, null, null)])
-        fixture.expect('Worker.getComponent', [ProjectComponentManager], fixture.proxy(ProjectComponentManager))
-        fixture.expect('ProjectComponentManager.findAllForProject', [54L], new IllegalStateException('component catalogue unavailable'))
+        expectComponents(fixture, hasFormConfiguration)
         fixture.expect('Worker.getComponent', [JsonEntityPropertyManager], null)
         if (serviceDesk != null) serviceDesk.call(fixture, project)
 
@@ -650,6 +652,31 @@ final class ProjectConfigPlatformSuite {
             assert byKind.put((String) section.get('kind'), section) == null
         }
         return byKind
+    }
+
+    private static void expectComponents(JiraProjectRead fixture, boolean configured) {
+        fixture.expect('Worker.getComponent', [ProjectComponentManager], fixture.proxy(ProjectComponentManager))
+        if (!configured) {
+            fixture.expect('ProjectComponentManager.findAllForProject', [54L], new IllegalStateException('component catalogue unavailable'))
+            return
+        }
+        ApplicationUser lead = getters(ApplicationUser, [getDisplayName: 'Delivery lead', getName: 'delivery-lead'])
+        ProjectComponent active = getters(ProjectComponent, [getId: 120L, getName: 'Dispatch',
+            getAssigneeType: AssigneeTypes.COMPONENT_LEAD, getComponentLead: lead,
+            isArchived: false, isDeleted: false, getDescription: 'Delivery dispatch'])
+        ProjectComponent historical = getters(ProjectComponent, [getId: 121L, getName: 'Legacy queue',
+            getAssigneeType: AssigneeTypes.UNASSIGNED, getComponentLead: null,
+            isArchived: true, isDeleted: true, getDescription: null])
+        fixture.expect('ProjectComponentManager.findAllForProject', [54L], [active, historical])
+    }
+
+    private static void assertComponentRecords(Map section) {
+        assert section.get('state') == 'read'
+        List<Map> records = nodesOfKind(section, 'component')
+        assert records.collect { Map node -> node.get('id') } == ['120', '121']
+        assert records.first().get('value') == 'default assignee Component lead, lead Delivery lead (delivery-lead)'
+        assert nodesOfKind(records.first(), 'componentDescription').first().get('value') == 'Delivery dispatch'
+        assert records.last().get('value') == 'default assignee Unassigned, no lead, archived, deleted, but still on existing issues'
     }
 
     private static IssueType issueType(String id, String name, boolean child, String description) {

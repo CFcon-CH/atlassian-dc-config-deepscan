@@ -4,11 +4,20 @@ import com.atlassian.jira.config.properties.ApplicationProperties
 import com.atlassian.jira.entity.property.JsonEntityPropertyManager
 import com.atlassian.jira.issue.CustomFieldManager
 import com.atlassian.jira.issue.customfields.manager.OptionsManager
+import com.atlassian.jira.issue.fields.OrderableField
 import com.atlassian.jira.issue.fields.config.manager.IssueTypeSchemeManager
 import com.atlassian.jira.issue.fields.config.manager.PrioritySchemeManager
 import com.atlassian.jira.issue.fields.layout.field.FieldLayoutManager
+import com.atlassian.jira.issue.fields.screen.FieldScreen
+import com.atlassian.jira.issue.fields.screen.FieldScreenLayoutItem
+import com.atlassian.jira.issue.fields.screen.FieldScreenScheme
+import com.atlassian.jira.issue.fields.screen.FieldScreenSchemeItem
+import com.atlassian.jira.issue.fields.screen.FieldScreenTab
+import com.atlassian.jira.issue.fields.screen.issuetype.IssueTypeScreenScheme
+import com.atlassian.jira.issue.fields.screen.issuetype.IssueTypeScreenSchemeEntity
 import com.atlassian.jira.issue.fields.screen.issuetype.IssueTypeScreenSchemeManager
 import com.atlassian.jira.issue.issuetype.IssueType
+import com.atlassian.jira.issue.operation.IssueOperations
 import com.atlassian.jira.issue.security.IssueSecurityLevel
 import com.atlassian.jira.issue.security.IssueSecurityLevelManager
 import com.atlassian.jira.issue.security.IssueSecuritySchemeManager
@@ -215,7 +224,7 @@ final class ProjectConfigPlatformSuite {
     }
 
     private static void assertVersionFiltering(RestFixture rest, CustomEndpointDelegate script) {
-        Map<String, Map> all = sections(rest, script, true)
+        Map<String, Map> all = sections(rest, script, true, 'software', null, null, true)
         Map<String, Map> active = sections(rest, script, false)
         assert all.get('versions').get('state') == 'read'
         assert active.get('versions').get('state') == 'read'
@@ -228,6 +237,8 @@ final class ProjectConfigPlatformSuite {
         assert filtered.size() == 2
         assert filtered.last().get('kind') == 'filtered'
         assert filtered.last().get('value') == '2 released or archived versions are not shown'
+        assertScreenScheme(all.get('issueTypeScreenScheme'))
+        assert active.get('issueTypeScreenScheme').get('state') == 'unreadable'
         for (Map<String, Map> report : [all, active]) {
             Map components = report.get('components')
             assert components.get('state') == 'unreadable'
@@ -451,7 +462,8 @@ final class ProjectConfigPlatformSuite {
     }
 
     private static Map<String, Map> sections(RestFixture rest, CustomEndpointDelegate script, boolean includeInactive,
-                                             String projectType = 'software', Closure serviceDesk = null, Closure issueSecurity = null) {
+                                             String projectType = 'software', Closure serviceDesk = null, Closure issueSecurity = null,
+                                             boolean hasScreens = false) {
         JiraProjectRead fixture = new JiraProjectRead()
         fixture.readHeader(false)
         Project project = getters(Project, [getId: 54L, getKey: 'DEV', getName: 'Development',
@@ -467,8 +479,8 @@ final class ProjectConfigPlatformSuite {
         IssueTypeSchemeManager typeManager = fixture.proxy(IssueTypeSchemeManager)
         fixture.expect('Worker.getComponent', [IssueTypeSchemeManager], typeManager)
         fixture.expect('IssueTypeSchemeManager.getConfigScheme', [project], null)
-        for (Class manager : [IssueTypeScreenSchemeManager, FieldLayoutManager, CustomFieldManager,
-            OptionsManager, PrioritySchemeManager]) {
+        expectScreens(fixture, project, hasScreens)
+        for (Class manager : [FieldLayoutManager, CustomFieldManager, OptionsManager, PrioritySchemeManager]) {
             fixture.expect('Worker.getComponent', [manager], null)
         }
         expectWorkflow(fixture, project, typeManager)
@@ -496,6 +508,52 @@ final class ProjectConfigPlatformSuite {
             assert byKind.put((String) section.get('kind'), section) == null
         }
         return byKind
+    }
+
+    private static void expectScreens(JiraProjectRead fixture, Project project, boolean available) {
+        IssueTypeScreenSchemeManager manager = available ? fixture.proxy(IssueTypeScreenSchemeManager) : null
+        fixture.expect('Worker.getComponent', [IssueTypeScreenSchemeManager], manager)
+        if (!available) return
+        FieldScreenLayoutItem summary = getters(FieldScreenLayoutItem, [getFieldId: 'summary', getPosition: 2,
+            getOrderableField: getters(OrderableField, [getName: 'Summary'])])
+        FieldScreenTab details = getters(FieldScreenTab, [getName: 'Details', getId: 45L, getPosition: 1,
+            getFieldScreenLayoutItems: [summary]])
+        FieldScreen screen = getters(FieldScreen, [getId: 44L, getName: 'Delivery form', getDescription: 'Common form', getTabs: [details]])
+        FieldScreenSchemeItem fallback = getters(FieldScreenSchemeItem, [getIssueOperation: null, getFieldScreen: screen])
+        FieldScreenSchemeItem edit = getters(FieldScreenSchemeItem, [getIssueOperation: IssueOperations.EDIT_ISSUE_OPERATION,
+            getFieldScreen: screen])
+        FieldScreenSchemeItem create = getters(FieldScreenSchemeItem, [getIssueOperation: IssueOperations.CREATE_ISSUE_OPERATION,
+            getFieldScreen: null])
+        FieldScreenScheme screens = getters(FieldScreenScheme, [getId: 43L, getName: 'Delivery screens', getDescription: null,
+            getFieldScreenSchemeItems: [edit, create, fallback]])
+        IssueType incident = getters(IssueType, [getName: 'Incident'])
+        IssueType legacy = getters(IssueType, [getName: 'Legacy'])
+        List<IssueTypeScreenSchemeEntity> entries = [
+            getters(IssueTypeScreenSchemeEntity, [getIssueTypeId: '17', getIssueTypeObject: incident, getFieldScreenScheme: screens]),
+            getters(IssueTypeScreenSchemeEntity, [getIssueTypeId: '32', getIssueTypeObject: legacy, getFieldScreenScheme: null]),
+            getters(IssueTypeScreenSchemeEntity, [getIssueTypeId: null, getIssueTypeObject: null, getFieldScreenScheme: screens])]
+        fixture.expect('IssueTypeScreenSchemeManager.getIssueTypeScreenScheme', [project],
+            getters(IssueTypeScreenScheme, [getId: 42L, getName: 'Shared form mapping', getDescription: 'Multiple issue types',
+                getEntities: entries]))
+    }
+
+    private static void assertScreenScheme(Map section) {
+        assert section.get('id') == '42' && section.get('label') == 'Screens: Shared form mapping'
+        assert section.get('value') == '1 screen scheme, 1 screen, 3 issue type entries. Multiple issue types'
+        List<Map> entries = (List<Map>) section.get('children')
+        assert entries.collect { Map row -> row.get('kind') } == ['screenScheme', 'issueTypeScreenSchemeEntry']
+        assert entries[1].get('value') == 'Legacy'
+        List<Map> operations = (List<Map>) entries.first().get('children')
+        assert operations.collect { Map row -> row.get('label') } == ['Used by issue types', 'Operation: Default (every other operation)',
+            'Operation: Create', 'Operation: Edit']
+        assert operations[0].get('value') == 'Default (every other issue type), Incident'
+        assert operations[2].get('state') == 'absent'
+        Map screen = ((List<Map>) operations[1].get('children')).first()
+        assert screen.get('id') == '44' && screen.get('value') == 'Common form'
+        Map tab = ((List<Map>) screen.get('children')).first()
+        assert tab.get('label') == 'Tab: Details' && tab.get('value') == 'position 1'
+        Map field = ((List<Map>) tab.get('children')).first()
+        assert field.get('label') == 'Summary' && field.get('value') == 'summary (position 2)'
     }
 
     private static void expectWorkflow(JiraProjectRead fixture, Project project, IssueTypeSchemeManager typeManager) {

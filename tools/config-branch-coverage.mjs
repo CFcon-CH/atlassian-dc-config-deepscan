@@ -6,15 +6,79 @@ import { CUTS, CoverageError, blockRange, cutText } from './config-coverage.mjs'
 
 const digest = input => createHash('sha256').update(input).digest('hex')
 const onlyLine = /^ nr="(\d+)" mi="\d+" ci="(\d+)" mb="(\d+)" cb="(\d+)"\/$/
+const zero = [0, 0]
+const equalSlots = ([m, c], [otherM, otherC]) => m === otherM && c === otherC
+const hasSlots = ([missed, covered]) => missed > 0 || covered > 0
+const lineSlots = ({ total, covered }) => [total - covered, covered]
 
-function canonicalLines(reference) {
-  const { output, xml } = reference
-  const sources = [...xml.matchAll(/<package name="">([\s\S]*?)<\/package>/g)]
-    .flatMap(block => [...block[1].matchAll(/<sourcefile name="([^"]+)">([\s\S]*?)<\/sourcefile>/g)])
-    .filter(source => source[1] === basename(output))
-  if (sources.length !== 1) throw new CoverageError(`${output}: expected exactly one JaCoCo source in the default package`)
+function addSlots([m, c], [missed, covered]) {
+  const sum = [m + missed, c + covered]
+  if (!sum.every(Number.isSafeInteger)) throw new CoverageError('JaCoCo BRANCH counter overflow')
+  return sum
+}
+
+function branchCounter(body, context) {
+  const counters = [...body.matchAll(/<counter\b([^<>]*\btype="BRANCH"[^<>]*)>/g)]
+  if (counters.length === 0) return zero // JaCoCo omits zero counters.
+  const parsed = /^ type="BRANCH" missed="(\d+)" covered="(\d+)"\/$/.exec(counters[0][1])
+  const slots = parsed?.slice(1).map(Number)
+  if (counters.length !== 1 || !slots?.every(Number.isSafeInteger)) {
+    throw new CoverageError(`${context}: invalid or duplicate BRANCH counter`)
+  }
+  return slots
+}
+
+function classCounter(body, context) {
+  const methods = /<method name="([^"]+)" desc="([^"]+)"(?: line="([1-9]\d*)")?(?:>([\s\S]*?)<\/method>|\/>)/g
+  let methodSlots = zero
+  const methodsBySignature = new Map()
+  const classBody = body.replace(methods, (_, name, descriptor, firstLine, counters = '') => {
+    const signature = `${name}${descriptor}`
+    const method = `${context}.${signature}`
+    if (methodsBySignature.has(signature)) throw new CoverageError(`${method}: duplicate JaCoCo method`)
+    const slots = branchCounter(counters, method)
+    if (hasSlots(slots) && !firstLine) {
+      throw new CoverageError(`${method}: BRANCH evidence has no source line (missing LineNumberTable evidence)`)
+    }
+    methodsBySignature.set(signature, slots)
+    methodSlots = addSlots(methodSlots, slots)
+    return ''
+  })
+  if (/<\/?method\b/.test(classBody)) throw new CoverageError(`${context}: malformed JaCoCo method`)
+  const raw = branchCounter(classBody, context)
+  if (methodsBySignature.size && !equalSlots(raw, methodSlots)) {
+    throw new CoverageError(`${context}: method BRANCH sum (${methodSlots}) disagrees with class (${raw})`)
+  }
+  return { raw, methodsBySignature }
+}
+
+function parseSource(output, xml) {
+  const packages = [...xml.matchAll(/<package name="">([\s\S]*?)<\/package>/g)]
+  const packageBody = packages[0]?.[1] ?? ''
+  const filename = basename(output)
+  const sources = [...packageBody.matchAll(/<sourcefile name="([^"]+)"(?:>([\s\S]*?)<\/sourcefile>|\/>)/g)]
+    .filter(source => source[1] === filename)
+  if (packages.length !== 1 || sources.length !== 1) {
+    throw new CoverageError(`${output}: expected exactly one JaCoCo source in the default package`)
+  }
+  const classes = new Map()
+  const remainder = packageBody.replace(/<class name="([^"]+)"(?: sourcefilename="([^"]+)")?(?:>([\s\S]*?)<\/class>|\/>)/g,
+    (_, name, source, body = '') => {
+      if (source && source !== filename) return ''
+      const evidence = classCounter(body, `${output}: ${name}`)
+      if (!source) {
+        if (hasSlots(evidence.raw)) throw new CoverageError(`${output}: ${name} has BRANCH counters without SourceFile`)
+      } else {
+        if (classes.has(name)) throw new CoverageError(`${output}: duplicate JaCoCo class ${name}`)
+        classes.set(name, evidence)
+      }
+      return ''
+    })
+  if (!classes.size || /<\/?class\b/.test(remainder)) {
+    throw new CoverageError(`${output}: missing or malformed JaCoCo class evidence`)
+  }
   const lines = new Map()
-  for (const [, attributes] of sources[0][2].matchAll(/<line\b([^<>]*)>/g)) {
+  for (const [, attributes] of (sources[0][2] ?? '').matchAll(/<line\b([^<>]*)>/g)) {
     const parsed = onlyLine.exec(attributes)
     if (!parsed) throw new CoverageError(`${output}: missing or invalid JaCoCo line counters: ${attributes}`)
     const [nr, instructions, missed, covered] = parsed.slice(1).map(Number)
@@ -24,6 +88,61 @@ function canonicalLines(reference) {
     }
     lines.set(nr, { total, covered, executed: instructions > 0 })
   }
+  return { classes, lines }
+}
+
+function reconcile(output, context, raw, lines) {
+  const bound = Array.from(lines.values(), lineSlots).reduce(addSlots, zero)
+  // XML has no jump offsets or LineNumberTable entries. A deficit alone is not
+  // an inventory of lineless branches; this mapper admits only zero residual.
+  if (!equalSlots(raw, bound)) {
+    throw new CoverageError(`${output}: BRANCH mismatch for ${context}: raw (${raw}) vs line (${bound}) (missed, covered)`)
+  }
+}
+
+function verifyClassReports(output, classReports, branching, lines) {
+  if (!Array.isArray(classReports)) throw new CoverageError(`${output}: class-scoped BRANCH reports required`)
+  const seen = new Set()
+  const grouped = new Map()
+  for (const { xml, reportSha256 } of classReports) {
+    if (digest(xml) !== reportSha256) throw new CoverageError(`${output}: class-scoped report hash mismatch`)
+    const scoped = parseSource(output, xml)
+    const [[name, evidence]] = scoped.classes
+    const combined = branching.get(name)
+    if (scoped.classes.size !== 1 || !combined || seen.has(name) || !equalSlots(combined.raw, evidence.raw)) {
+      throw new CoverageError(`${output}: inconsistent class-scoped BRANCH report for ${name}`)
+    }
+    for (const [signature, slots] of combined.methodsBySignature) {
+      const scopedSlots = evidence.methodsBySignature.get(signature)
+      if (!scopedSlots || !equalSlots(slots, scopedSlots)) {
+        throw new CoverageError(`${output}: inconsistent class-scoped method BRANCH report for ${name}.${signature}`)
+      }
+    }
+    seen.add(name)
+    reconcile(output, name, evidence.raw, scoped.lines)
+    for (const [nr, line] of scoped.lines) {
+      grouped.set(nr, addSlots(grouped.get(nr) ?? zero, lineSlots(line)))
+    }
+  }
+  if (seen.size !== branching.size) throw new CoverageError(`${output}: missing class-scoped BRANCH reports`)
+  for (const [nr, slots] of grouped) {
+    if (!equalSlots(slots, lineSlots(lines.get(nr) ?? { total: 0, covered: 0 }))) {
+      throw new CoverageError(`${output}:${nr}: class-scoped BRANCH lines disagree with combined report`)
+    }
+  }
+  for (const [nr, line] of lines) {
+    if (line.total && !grouped.has(nr)) throw new CoverageError(`${output}:${nr}: missing class-scoped BRANCH line`)
+  }
+}
+
+function canonicalLines({ output, xml, classReports }) {
+  const { classes, lines } = parseSource(output, xml)
+  const branching = new Map([...classes].filter(([, { raw }]) => hasSlots(raw)))
+  const raw = Array.from(branching.values(), evidence => evidence.raw).reduce(addSlots, zero)
+  reconcile(output, [...classes.keys()].join(', '), raw, lines)
+  // Sourcefile rows are aggregated: equality is sufficient only when a single
+  // class can contribute. With multiple contributors require isolated reports.
+  if (branching.size > 1) verifyClassReports(output, classReports, branching, lines)
   return lines
 }
 
@@ -98,8 +217,6 @@ export function mapGeneratedBranches(built, measurements, owners, readSuite) {
     for (const [nr, evidence] of lines) {
       if (nr < start || nr > end || evidence.total === 0) continue
       const origin = build.origins[nr - 1]
-      // The generator adds six fixed header lines plus one per shared input.
-      if (nr <= 6 + build.inputs.length && origin === null) continue
       if (!origin) throw new CoverageError(`${output}:${nr}: missing origin for branch evidence`)
       const { path, line } = origin
       const owner = declaredOwner(path, line, candidates, owners)

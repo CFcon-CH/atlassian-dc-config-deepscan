@@ -87,6 +87,7 @@ export const CUTS = [
  * script without a package is found by its file name. */
 export const PACKAGE_DIRS = { structuredoctor: 'jira/structuredoctor' }
 export const SCRIPT_PATHS = {
+  'dashboardFilterEditor.groovy': 'jira/dashboardFilterEditor.groovy',
   'config-overview-typecheck.groovy': 'tools/config-overview-typecheck.groovy',
   'executable-lines.groovy': 'tools/executable-lines.groovy',
   'parsecheck.groovy': 'tools/parsecheck.groovy',

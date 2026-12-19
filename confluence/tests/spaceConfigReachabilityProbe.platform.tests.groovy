@@ -23,7 +23,12 @@ import java.sql.SQLException
 final class SpaceConfigReachabilityPlatformSuite {
     static final class Components extends ComponentLocator {
         final Map<Class<?>, Object> values = new LinkedHashMap<Class<?>, Object>()
-        @Override protected <T> T getComponentInternal(Class<T> type) { return type.cast(values.get(type)) }
+        final Map<Class<?>, RuntimeException> failures = new LinkedHashMap<Class<?>, RuntimeException>()
+        @Override protected <T> T getComponentInternal(Class<T> type) {
+            RuntimeException failure = failures.get(type)
+            if (failure != null) throw failure
+            return type.cast(values.get(type))
+        }
     }
 
     static final class ReaderFactory implements TransactionalExecutorFactory, TransactionalExecutor {
@@ -57,6 +62,7 @@ final class SpaceConfigReachabilityPlatformSuite {
             .getDeclaredConstructor().newInstance())
         missingAndFailedReadsAreDistinct(route, fixture)
         partialSqlDoesNotEraseApiOrHealthyTables(route, fixture)
+        discoveryFailureAndCatalogueFailureRemainSeparate(route, fixture)
         println "SpaceConfig reachability behavior passed (${namespace})"
     }
 
@@ -122,6 +128,46 @@ final class SpaceConfigReachabilityPlatformSuite {
             assert factory.readOnlyCount == 1
             assert factory.callbackCount == 1
             assert connection.closed
+        } finally {
+            connection.close()
+        }
+    }
+
+    private static void discoveryFailureAndCatalogueFailureRemainSeparate(CustomEndpointDelegate.Endpoint route,
+                                                                           RestFixture fixture) {
+        Components unavailable = new Components()
+        unavailable.failures.put(TransactionalExecutorFactory, new IllegalStateException('x' * 340))
+        unavailable.failures.put(ExtendedPluginSettingsFactory, new IllegalStateException('Settings locator failed'))
+        Map<?, ?> noFactory = request(route, fixture, [spaces: '   '], unavailable)
+        assert noFactory.get('spacesProbed') == ['DEV', 'ENG', 'HR']
+        assert noFactory.get('controlSettingsFactoryAcquired') == false && noFactory.get('controlBandanaAcquired') == false
+        assert noFactory.get('sqlFactory') == 'UNREADABLE' && noFactory.get('viaSql') == null
+        String reason = noFactory.get('sqlFactoryWhy').toString()
+        assert reason.startsWith('IllegalStateException: ') && reason.endsWith(' [clamped]')
+        assert reason.size() == 310
+
+        Components partial = new Components()
+        partial.values.put(ExtendedPluginSettingsFactory, [createSettingsForKey: { String key ->
+            throw new IllegalStateException('Space settings could not be read')
+        }] as ExtendedPluginSettingsFactory)
+        Connection connection = DriverManager.getConnection('jdbc:h2:mem:reachability-other;DATABASE_TO_LOWER=TRUE')
+        try {
+            for (String name : ['schema.sql', 'space.sql', 'reachable-properties.sql']) {
+                try (Reader script = Files.newBufferedReader(Path.of('confluence', 'tests', 'fixtures', 'spaceconfig', name))) {
+                    RunScript.execute(connection, script)
+                }
+            }
+            ReaderFactory sql = new ReaderFactory(connection)
+            partial.values.put(TransactionalExecutorFactory, sql)
+            Map<?, ?> report = request(route, fixture, [spaces: 'DOC'], partial)
+            Map<?, ?> api = (Map<?, ?>) ((List<?>) report.get('viaApi')).first()
+            assert api.get('pluginSettingsWhy').toString().contains('Space settings could not be read')
+            assert !api.containsKey('pluginSettingsKeys')
+            Map<?, ?> row = (Map<?, ?>) ((List<?>) ((Map<?, ?>) report.get('viaSql')).get('perSpace')).first()
+            assert row.get('spaceDescriptionProperties') == [[propertyname: 'property-name']]
+            assert row.get('pluginSettingNamespacesWhy').toString().contains('plugin_setting')
+            assert row.get('permissionGrantsWhy').toString().contains('spacepermissions')
+            assert sql.readOnlyCount == 1 && sql.callbackCount == 1 && connection.closed
         } finally {
             connection.close()
         }

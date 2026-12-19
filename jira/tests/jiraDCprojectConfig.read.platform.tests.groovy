@@ -1,11 +1,13 @@
 import com.atlassian.jira.bc.project.component.ProjectComponent
 import com.atlassian.jira.bc.project.component.ProjectComponentManager
+import com.atlassian.jira.bc.issue.search.SearchService
 import com.atlassian.jira.component.ComponentAccessor
 import com.atlassian.jira.config.properties.ApplicationProperties
 import com.atlassian.jira.entity.property.JsonEntityPropertyManager
 import com.atlassian.jira.event.type.EventType
 import com.atlassian.jira.event.type.EventTypeManager
 import com.atlassian.jira.issue.CustomFieldManager
+import com.atlassian.jira.issue.IssueManager
 import com.atlassian.jira.issue.customfields.CustomFieldType
 import com.atlassian.jira.issue.customfields.manager.OptionsManager
 import com.atlassian.jira.issue.customfields.option.Option
@@ -69,6 +71,7 @@ import com.atlassian.jira.workflow.WorkflowManager
 import com.atlassian.jira.workflow.WorkflowSchemeManager
 import com.atlassian.plugin.Plugin
 import com.atlassian.plugin.PluginAccessor
+import com.atlassian.plugin.metadata.PluginMetadataManager
 import com.atlassian.sal.api.component.ComponentLocator
 import com.atlassian.sal.api.pluginsettings.PluginSettingsFactory
 import com.onresolve.scriptrunner.runner.rest.common.CustomEndpointDelegate
@@ -215,6 +218,7 @@ final class ProjectConfigPlatformSuite {
         assert html.contains('The export log is not available, so no project is marked from it')
         assertMissing(rest, script, false)
         assertMissing(rest, script, true)
+        assertMinimalProject(rest, script)
         assertVersionFiltering(rest, script)
         assertIssueSecurity(rest, script)
         assertServiceDeskUnavailable(rest, script)
@@ -278,6 +282,47 @@ final class ProjectConfigPlatformSuite {
         assert payload.get('ok') == false
         assert payload.get('error') == 'No project with key not-found was found, or it could not be read.'
         assert payload.get('diagnostics') == (failure ? ['Project lookup failed: IllegalStateException'] : [])
+    }
+
+    private static void assertMinimalProject(RestFixture rest, CustomEndpointDelegate script) {
+        JiraProjectRead jira = new JiraProjectRead()
+        jira.readHeader(false)
+        ProjectRoleManager roles = jira.proxy(ProjectRoleManager)
+        ProjectRole administrators = getters(ProjectRole, [getId: 18L, getName: 'Administrators'])
+        RoleActor alpha = getters(RoleActor, [getDescriptor: 'release-leads'])
+        RoleActor zulu = getters(RoleActor, [getDescriptor: 'Zulu maintainers'])
+        RoleActor duplicate = getters(RoleActor, [getDescriptor: 'release-leads'])
+        Set<RoleActor> actors = new LinkedHashSet<RoleActor>([zulu, alpha, duplicate])
+        ApplicationUser lead = getters(ApplicationUser, [getDisplayName: 'Delivery lead'])
+        Project project = getters(Project, [getId: 54L, getKey: 'DEV', getName: 'Development',
+            getProjectLead: lead, getProjectCategoryObject: null])
+        jira.expect('Worker.getComponent', [ProjectRoleManager], roles)
+        jira.expect('ProjectRoleManager.getProjectRole', ['Administrators'], administrators)
+        jira.expect('Worker.getComponent', [IssueManager], jira.proxy(IssueManager))
+        jira.expect('Worker.getComponent', [SearchService], null)
+        jira.expect('Worker.getComponent', [JiraAuthenticationContext], jira.proxy(JiraAuthenticationContext))
+        jira.expect('JiraAuthenticationContext.getLoggedInUser', [], lead)
+        jira.expect('Worker.getComponent', [PluginMetadataManager], null)
+        jira.expect('Worker.getComponent', [PluginAccessor], null)
+        jira.expect('ProjectManager.getProjectObjByKeyIgnoreCase', ['dev'], project)
+        jira.expect('ProjectRoleManager.getProjectRoleActors', [administrators, project], getters(ProjectRoleActors, [getRoleActors: actors]))
+        jira.expect('IssueManager.getIssueCountForProject', [54L], 27L)
+
+        RestFixture.Reply reply = send(rest, script, jira, [project: 'dev', report: 'minimal', format: 'json'])
+        assert reply.status() == 200 && reply.type().startsWith('application/json')
+        Map payload = (Map) new JsonSlurper().parseText(reply.entity().toString())
+        assert payload.get('ok') == true && payload.get('report') == 'minimal' && payload.get('product') == 'jira'
+        assert payload.get('project') == [key: 'DEV', name: 'Development']
+        assert !payload.containsKey('sections')
+        Map row = (Map) payload.get('minimal')
+        assert row.get('lead') == [value: 'Delivery lead']
+        assert row.get('admins') == [value: ['release-leads', 'Zulu maintainers']]
+        assert row.get('issues') == [value: '27']
+        assert row.get('category') == [state: 'absent']
+        assert row.get('lastUpdate') == [state: 'failed', note: 'SearchService is not available in this instance.']
+        for (String column : ['apps', 'appFields', 'workflowExtensions']) {
+            assert row.get(column) == [state: 'notMeasured', note: 'the installed apps could not be listed']
+        }
     }
 
     private static void assertVersionFiltering(RestFixture rest, CustomEndpointDelegate script) {

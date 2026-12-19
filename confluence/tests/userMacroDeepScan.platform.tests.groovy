@@ -101,6 +101,7 @@ final class UserMacroPlatformSuite {
         assert emptyReport.get('diagnostics') == [] && empty.individualReads == []
         exportsKeepPostedMarksAndFormat(get, post, fixture, components)
         shadowComparesTheWholeLibrary(get, fixture, components)
+        unavailableShadowStoresDoNotInvalidateReadableMacros(get, fixture)
         singleDefinitionFailuresDoNotEraseReadableRows(get, fixture, components)
         println "User macro HTTP behavior passed (${args[0]})"
     }
@@ -175,6 +176,45 @@ final class UserMacroPlatformSuite {
         Map<?, ?> named = (Map<?, ?>) fromNamedStore.get('shadowCheck')
         assert named.get('readVia') == 'PluginSettings' && named.get('hiddenMacroNames') == ['hidden']
         assert discovered.size() == 2
+    }
+
+    private static void unavailableShadowStoresDoNotInvalidateReadableMacros(CustomEndpointDelegate.Endpoint get,
+                                                                             RestFixture fixture) {
+        Components components = new Components()
+        Store store = new Store()
+        store.configs.put('known', config('known', 'Known macro', 'readable definition'))
+        components.library = new UserMacroLibrary(store, null, null)
+        List<String> attempts = new ArrayList<String>()
+        components.settings = [createGlobalSettings: { ->
+            attempts.add('named store')
+            throw new IllegalStateException('fixture settings unavailable')
+        }] as PluginSettingsFactory
+        components.bandana = [getKeys: { BandanaContext context ->
+            assert context.is(ConfluenceBandanaContext.GLOBAL_CONTEXT)
+            attempts.add('key discovery')
+            throw new IllegalStateException('fixture key discovery unavailable')
+        }, getValue: { BandanaContext context, String key ->
+            throw new AssertionError('No key can be read when enumeration failed')
+        }] as BandanaManager
+
+        Map<?, ?> report = json(request(get, fixture, [format: 'json', shadowCheck: 'true'], '', components), 200)
+        assert report.get('readComplete') == true && report.get('count') == 1
+        assert ((Map<?, ?>) ((List<?>) report.get('macros')).first()).get('name') == 'known'
+        Map<?, ?> shadow = (Map<?, ?>) report.get('shadowCheck')
+        assert shadow.get('scanned') == false && shadow.get('reason').toString().contains('Hidden macros UNKNOWN, not zero')
+        assert !shadow.containsKey('storedMacroCount')
+        List<?> notes = (List<?>) shadow.get('notes')
+        assert notes.any { Object note -> note.toString().contains('fixture settings unavailable') }
+        assert notes.any { Object note -> note.toString().startsWith('key discovery failed:') }
+
+        RestFixture.Reply html = request(get, fixture, [format: 'html', shadowCheck: 'true'], '', components)
+        assert html.status() == 200 && html.type() == 'text/html; charset=utf-8'
+        assert html.entity().toString().contains('Completeness UNKNOWN.') && html.entity().toString().contains('Known macro')
+        RestFixture.Reply markdown = request(get, fixture, [format: 'markdown', shadowCheck: 'true'], '', components)
+        assert markdown.status() == 200 && markdown.type() == 'text/markdown; charset=utf-8'
+        assert markdown.entity().toString().contains('Hidden macros remain UNKNOWN.')
+        assert markdown.entity().toString().contains('Known macro')
+        assert attempts == ['named store', 'key discovery', 'named store', 'key discovery', 'named store', 'key discovery']
     }
 
     private static void singleDefinitionFailuresDoNotEraseReadableRows(CustomEndpointDelegate.Endpoint get,

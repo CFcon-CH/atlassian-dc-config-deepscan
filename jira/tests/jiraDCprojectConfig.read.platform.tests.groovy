@@ -226,6 +226,7 @@ final class ProjectConfigPlatformSuite {
         assertMinimalRepresentations(rest, script)
         assertMinimalSharedInventory(rest, script)
         assertVersionFiltering(rest, script)
+        assertFullReportRepresentations(rest, script)
         assertIssueSecurity(rest, script)
         assertServiceDeskUnavailable(rest, script)
         String jsmApi = System.getenv('JSM_API_JAR')
@@ -787,9 +788,8 @@ final class ProjectConfigPlatformSuite {
         assert people[1].get('label') == 'Operator 2 (operator2)' && people[1].get('value') == 'inactive'
     }
 
-    private static Map<String, Map> sections(RestFixture rest, CustomEndpointDelegate script, boolean includeInactive,
-                                             String projectType = 'software', Closure serviceDesk = null, Closure issueSecurity = null,
-                                             boolean hasFormConfiguration = false) {
+    private static JiraProjectRead fullProjectFixture(String projectType, Closure serviceDesk, Closure issueSecurity,
+                                                       boolean hasFormConfiguration) {
         JiraProjectRead fixture = new JiraProjectRead()
         fixture.readHeader(false)
         Project project = getters(Project, [getId: 54L, getKey: 'DEV', getName: 'Development',
@@ -825,7 +825,13 @@ final class ProjectConfigPlatformSuite {
         expectComponents(fixture, hasFormConfiguration)
         fixture.expect('Worker.getComponent', [JsonEntityPropertyManager], null)
         if (serviceDesk != null) serviceDesk.call(fixture, project)
+        return fixture
+    }
 
+    private static Map<String, Map> sections(RestFixture rest, CustomEndpointDelegate script, boolean includeInactive,
+                                             String projectType = 'software', Closure serviceDesk = null, Closure issueSecurity = null,
+                                             boolean hasFormConfiguration = false) {
+        JiraProjectRead fixture = fullProjectFixture(projectType, serviceDesk, issueSecurity, hasFormConfiguration)
         RestFixture.Reply reply = send(rest, script, fixture, [project: 'dev', format: 'json', includeInactive: Boolean.toString(includeInactive)])
         assert reply.status() == 200
         assert reply.type().startsWith('application/json')
@@ -836,6 +842,28 @@ final class ProjectConfigPlatformSuite {
             assert byKind.put((String) section.get('kind'), section) == null
         }
         return byKind
+    }
+
+    private static void assertFullReportRepresentations(RestFixture rest, CustomEndpointDelegate script) {
+        JiraProjectRead csvFixture = fullProjectFixture('software', null, null, false)
+        RestFixture.Reply csv = send(rest, script, csvFixture, [project: 'dev', format: 'CSV', includeInactive: 'false'])
+        assert csv.status() == 200 && csv.type().startsWith('text/csv')
+        assert csv.disposition() == 'attachment; filename="project-config-DEV.csv"'
+        String rows = csv.entity().toString()
+        assert rows.startsWith('path;kind;label;value;id;state;deepLink;linkNote;diagnostics\n')
+        assert rows.contains('Current release train') && rows.contains('component catalogue unavailable')
+        assert !rows.contains('Parked')
+
+        JiraProjectRead htmlFixture = fullProjectFixture('software', null, null, false)
+        htmlFixture.expect('Worker.getOSGiComponentInstanceOfType', [PluginSettingsFactory], null)
+        htmlFixture.expect('Worker.getComponent', [PluginSettingsFactory], null)
+        RestFixture.Reply html = send(rest, script, htmlFixture, [project: 'dev', depth: 'full'])
+        assert html.status() == 200 && html.type().startsWith('text/html')
+        assert !html.disposition()
+        String page = html.entity().toString()
+        assert page.contains('class="section-head" role="button" tabindex="0" aria-expanded="true"')
+        assert page.contains('The export log could not be read, so an earlier export is not shown')
+        assert page.contains('Current release train') && page.contains('component catalogue unavailable')
     }
 
     private static void expectRoles(JiraProjectRead fixture, Project project, boolean configured) {

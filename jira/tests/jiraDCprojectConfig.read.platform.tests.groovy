@@ -7,6 +7,9 @@ import com.atlassian.jira.issue.customfields.manager.OptionsManager
 import com.atlassian.jira.issue.fields.OrderableField
 import com.atlassian.jira.issue.fields.config.manager.IssueTypeSchemeManager
 import com.atlassian.jira.issue.fields.config.manager.PrioritySchemeManager
+import com.atlassian.jira.issue.fields.layout.field.FieldConfigurationScheme
+import com.atlassian.jira.issue.fields.layout.field.FieldLayout
+import com.atlassian.jira.issue.fields.layout.field.FieldLayoutItem
 import com.atlassian.jira.issue.fields.layout.field.FieldLayoutManager
 import com.atlassian.jira.issue.fields.screen.FieldScreen
 import com.atlassian.jira.issue.fields.screen.FieldScreenLayoutItem
@@ -244,6 +247,7 @@ final class ProjectConfigPlatformSuite {
         assert filtered.last().get('kind') == 'filtered'
         assert filtered.last().get('value') == '2 released or archived versions are not shown'
         assertScreenScheme(all.get('issueTypeScreenScheme'))
+        assertFieldLayout(all.get('fieldConfigurationScheme'))
         assert active.get('issueTypeScreenScheme').get('state') == 'unreadable'
         for (Map<String, Map> report : [all, active]) {
             Map components = report.get('components')
@@ -541,7 +545,7 @@ final class ProjectConfigPlatformSuite {
 
     private static Map<String, Map> sections(RestFixture rest, CustomEndpointDelegate script, boolean includeInactive,
                                              String projectType = 'software', Closure serviceDesk = null, Closure issueSecurity = null,
-                                             boolean hasScreens = false) {
+                                             boolean hasFormConfiguration = false) {
         JiraProjectRead fixture = new JiraProjectRead()
         fixture.readHeader(false)
         Project project = getters(Project, [getId: 54L, getKey: 'DEV', getName: 'Development',
@@ -557,11 +561,13 @@ final class ProjectConfigPlatformSuite {
         IssueTypeSchemeManager typeManager = fixture.proxy(IssueTypeSchemeManager)
         fixture.expect('Worker.getComponent', [IssueTypeSchemeManager], typeManager)
         fixture.expect('IssueTypeSchemeManager.getConfigScheme', [project], null)
-        expectScreens(fixture, project, hasScreens)
-        for (Class manager : [FieldLayoutManager, CustomFieldManager, OptionsManager, PrioritySchemeManager]) {
+        expectScreens(fixture, project, hasFormConfiguration)
+        IssueType task = getters(IssueType, [getId: 'task', getName: 'Task'])
+        expectFieldLayouts(fixture, project, typeManager, task, hasFormConfiguration)
+        for (Class manager : [CustomFieldManager, OptionsManager, PrioritySchemeManager]) {
             fixture.expect('Worker.getComponent', [manager], null)
         }
-        expectWorkflow(fixture, project, typeManager)
+        expectWorkflow(fixture, project, typeManager, task, !hasFormConfiguration)
         for (Class manager : [PermissionSchemeManager, NotificationSchemeManager]) {
             fixture.expect('Worker.getComponent', [manager], null)
         }
@@ -634,13 +640,53 @@ final class ProjectConfigPlatformSuite {
         assert field.get('label') == 'Summary' && field.get('value') == 'summary (position 2)'
     }
 
-    private static void expectWorkflow(JiraProjectRead fixture, Project project, IssueTypeSchemeManager typeManager) {
+    private static void expectFieldLayouts(JiraProjectRead fixture, Project project, IssueTypeSchemeManager typeManager,
+                                           IssueType task, boolean available) {
+        fixture.expect('Worker.getComponent', [FieldLayoutManager], available ? fixture.proxy(FieldLayoutManager) : null)
+        if (!available) return
+        FieldConfigurationScheme scheme = getters(FieldConfigurationScheme, [getId: 58L, getName: 'Editorial fields',
+            getDescription: 'Used for authored work'])
+        IssueType story = getters(IssueType, [getId: 'story', getName: 'Story'])
+        IssueType orphan = getters(IssueType, [getId: 'orphan', getName: 'Unmapped'])
+        IssueType failed = getters(IssueType, [getId: 'failed', getName: 'Unavailable'])
+        FieldLayoutItem summary = layoutItem('Summary', true, false, 'What changed?')
+        FieldLayoutItem privateNote = layoutItem('Private note', false, true, null)
+        FieldLayout layout = getters(FieldLayout, [getId: 59L, getName: 'Authoring', getDescription: 'Common field layout',
+            getFieldLayoutItems: [summary, privateNote]])
+        fixture.expect('FieldLayoutManager.getFieldConfigurationScheme', [project], scheme)
+        fixture.expect('Worker.getComponent', [IssueTypeSchemeManager], typeManager)
+        fixture.expect('IssueTypeSchemeManager.getIssueTypesForProject', [project], [task, story, orphan, failed])
+        fixture.expect('FieldLayoutManager.getFieldLayout', [project, 'task'], layout)
+        fixture.expect('FieldLayoutManager.getFieldLayout', [project, 'story'], layout)
+        fixture.expect('FieldLayoutManager.getFieldLayout', [project, 'orphan'], null)
+        fixture.expect('FieldLayoutManager.getFieldLayout', [project, 'failed'], new IllegalStateException('layout inaccessible'))
+    }
+
+    private static FieldLayoutItem layoutItem(String name, boolean required, boolean hidden, String description) {
+        return getters(FieldLayoutItem, [getOrderableField: getters(OrderableField, [getName: name]),
+            isRequired: required, isHidden: hidden, getRendererType: null, getRawFieldDescription: description])
+    }
+
+    private static void assertFieldLayout(Map section) {
+        assert section.get('id') == '58' && section.get('value') == 'Used for authored work'
+        assert ((List<String>) section.get('diagnostics')).first().contains('layout inaccessible')
+        List<Map> layouts = (List<Map>) section.get('children')
+        assert layouts.size() == 2 && layouts[0].get('id') == '59'
+        assert layouts[1].get('state') == 'absent'
+        assert ((List<Map>) layouts[1].get('children')).last().get('value') == 'Unmapped'
+        List<Map> fields = (List<Map>) layouts[0].get('children')
+        assert fields.collect { Map row -> row.get('label') } == ['Private note', 'Summary', 'Applies to issue types']
+        assert fields.collect { Map row -> row.get('value') } == ['optional, hidden', 'required, visible', 'Task, Story']
+        assert ((List<Map>) fields[1].get('children')).first().get('value') == 'What changed?'
+    }
+
+    private static void expectWorkflow(JiraProjectRead fixture, Project project, IssueTypeSchemeManager typeManager,
+                                       IssueType task, boolean needsIssueTypes) {
         Map<String, String> mappings = new LinkedHashMap<String, String>()
         mappings.put(null, 'Delivery flow')
         mappings.put('retired-type', 'Old flow')
         AssignableWorkflowScheme scheme = getters(AssignableWorkflowScheme, [getName: 'Delivery', getId: 61L,
             getDescription: 'Default delivery workflow', getMappings: mappings, getActualDefaultWorkflow: 'Delivery flow'])
-        IssueType task = getters(IssueType, [getId: 'task', getName: 'Task'])
         StatusCategory category = getters(StatusCategory, [getName: 'In Progress'])
         Status status = getters(Status, [getId: 'work', getName: 'In progress', getStatusCategory: category])
         DescriptorFactory factory = DescriptorFactory.getFactory()
@@ -659,8 +705,10 @@ final class ProjectConfigPlatformSuite {
         fixture.expect('Worker.getComponent', [WorkflowSchemeManager], fixture.proxy(WorkflowSchemeManager))
         fixture.expect('Worker.getComponent', [WorkflowManager], fixture.proxy(WorkflowManager))
         fixture.expect('WorkflowSchemeManager.getWorkflowSchemeObj', [project], scheme)
-        fixture.expect('Worker.getComponent', [IssueTypeSchemeManager], typeManager)
-        fixture.expect('IssueTypeSchemeManager.getIssueTypesForProject', [project], [task])
+        if (needsIssueTypes) {
+            fixture.expect('Worker.getComponent', [IssueTypeSchemeManager], typeManager)
+            fixture.expect('IssueTypeSchemeManager.getIssueTypesForProject', [project], [task])
+        }
         fixture.expect('WorkflowSchemeManager.hasDraft', [scheme], false)
         fixture.expect('WorkflowManager.getWorkflow', ['Delivery flow'], fixture.proxy(JiraWorkflow))
         fixture.expect('JiraWorkflow.isActive', [], true)

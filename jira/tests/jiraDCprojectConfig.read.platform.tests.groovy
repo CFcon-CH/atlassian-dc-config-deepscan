@@ -1193,7 +1193,38 @@ final class ProjectConfigPlatformSuite {
         fixture.expect('JiraWorkflow.getDescriptor', [], descriptor)
         fixture.expect('JiraWorkflow.getDescriptor', [], descriptor)
         fixture.expect('JiraWorkflow.getLinkedStatus', [step], status)
-        fixture.expect('WorkflowManager.getWorkflow', ['Old flow'], null)
+        if (configured) expectRetainedWorkflow(fixture, factory)
+        else fixture.expect('WorkflowManager.getWorkflow', ['Old flow'], null)
+    }
+
+    private static void expectRetainedWorkflow(JiraProjectRead fixture, DescriptorFactory factory) {
+        Status archived = getters(Status, [getId: 'archived', getName: 'Archived', getStatusCategory: null])
+        Status detached = getters(Status, [getId: 'detached', getName: 'Detached', getStatusCategory: null])
+        StepDescriptor archivedStep = factory.createStepDescriptor()
+        archivedStep.setId(81)
+        StepDescriptor detachedStep = factory.createStepDescriptor()
+        detachedStep.setId(82)
+        ActionDescriptor resume = factory.createActionDescriptor()
+        resume.setId(83)
+        resume.setName('Resume old work')
+        ResultDescriptor missingTarget = factory.createResultDescriptor()
+        missingTarget.setStep(999)
+        resume.setUnconditionalResult(missingTarget)
+        detachedStep.getActions().add(resume)
+        WorkflowDescriptor descriptor = factory.createWorkflowDescriptor()
+        descriptor.addStep(archivedStep)
+        descriptor.addStep(detachedStep)
+        fixture.expect('WorkflowManager.getWorkflow', ['Old flow'], fixture.proxy(JiraWorkflow))
+        fixture.expect('JiraWorkflow.isActive', [], false)
+        fixture.expect('JiraWorkflow.isSystemWorkflow', [], false)
+        fixture.expect('JiraWorkflow.hasDraftWorkflow', [], false)
+        fixture.expect('JiraWorkflow.getDescription', [], null)
+        fixture.expect('JiraWorkflow.getLinkedStatusObjects', [], [archived, detached])
+        fixture.expect('JiraWorkflow.getLinkedStep', [archived], archivedStep)
+        fixture.expect('JiraWorkflow.getDescriptor', [], descriptor)
+        fixture.expect('JiraWorkflow.getLinkedStep', [detached], detachedStep)
+        fixture.expect('JiraWorkflow.getDescriptor', [], descriptor)
+        fixture.expect('JiraWorkflow.getDescriptor', [], descriptor)
     }
 
     private static ActionDescriptor initialTransition(DescriptorFactory factory) {
@@ -1272,7 +1303,19 @@ final class ProjectConfigPlatformSuite {
         assert action.get('value') == 'stays in the status it started from'
         assertInitialTransition(transitions.last())
         assert ((List<String>) layers.last().get('notes')).first().contains('not in the issue type scheme')
-        assert ((List<Map>) layers.last().get('children')).first().get('state') == 'unreadable'
+        Map retained = nodesOfKind(layers.last(), 'workflow').first()
+        if (configured) {
+            assert retained.get('value') == 'inactive, custom'
+            List<Map> results = nodesOfKind(retained, 'workflowStatus')
+            assert results.collect { Map node -> node.get('id') } == ['archived', 'detached']
+            Map deadEnd = nodesOfKind(results.first(), 'workflowTransition').first()
+            assert deadEnd.get('state') == 'absent' && deadEnd.get('value').toString().contains('this status cannot leave it')
+            Map dangling = nodesOfKind(results.last(), 'workflowTransition').first()
+            assert dangling.get('id') == '83' && dangling.get('value') == 'target step 999 is not in this workflow'
+            assert nodesOfKind(retained, 'workflowTransitionGroup').first().get('state') == 'absent'
+        } else {
+            assert retained.get('state') == 'unreadable'
+        }
     }
 
     private static void assertInitialTransition(Map action) {

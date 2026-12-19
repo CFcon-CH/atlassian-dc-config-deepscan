@@ -130,6 +130,8 @@ final class SpaceConfigPlatformSuite {
         propertyValuesRespectAttributionAndRedaction(endpoint, fixture)
         csvKeepsPartialReadsExplicit(endpoint, fixture)
         minimalExportSavesOnlyItsOverview(endpoint, fixture)
+        minimalExportCreatesOrRejectsOverview(endpoint, fixture, true)
+        minimalExportCreatesOrRejectsOverview(endpoint, fixture, false)
         fullExportRequiresReadback(endpoint, fixture, true)
         fullExportRequiresReadback(endpoint, fixture, false)
         macroUsagePreservesPartialLowerBounds(endpoint, fixture)
@@ -437,6 +439,68 @@ final class SpaceConfigPlatformSuite {
         assert saved.get('parentTitle') == 'Overview' && saved.get('minimalKeys') == ['DOC']
         assert saved.get('exports') == [] && inspection.requested == [PageService]
         assert savedStorage.size() == 1 && transaction.committed == 1 && readIds.last() == 42L
+    }
+
+    private static void minimalExportCreatesOrRejectsOverview(CustomEndpointDelegate endpoint, RestFixture fixture,
+                                                               boolean readAfterCreate) {
+        ReadOnly read = new ReadOnly(database(true, 'minimal.sql'))
+        RecordingTransaction transaction = new RecordingTransaction(read)
+        Space space = new Space('DOC')
+        List<Page> created = new ArrayList<Page>()
+        List<String> operations = new ArrayList<String>()
+        PageManager manager = [saveContentEntity: { Object... arguments ->
+            assert transaction.active && arguments.last().is(DefaultSaveContext.SUPPRESS_NOTIFICATIONS)
+            Page page = (Page) arguments[0]
+            assert page.space.is(space) && page.title == 'New overview'
+            if (arguments.length == 2) {
+                assert page.version == 1 && page.parent == null && page.bodyAsString
+                page.setId(72L)
+                created.add(page)
+                operations.add('create')
+            } else {
+                assert arguments.length == 3 && page.is(created.first())
+                Page original = (Page) arguments[1]
+                assert !original.is(page) && original.id == 72L && original.version == 1
+                assert page.bodyAsString.contains('Documentation &amp; Operations')
+                page.setVersion(2)
+                operations.add('update')
+            }
+        }] as PageManager
+        PageService pages = [getTitleAndSpaceKeyPageLocator: { String key, String title ->
+            assert transaction.active && key == 'DOC' && title == 'New overview'
+            operations.add('title')
+            return { -> readAfterCreate && !created.isEmpty() ? created.first() : null } as PageLocator
+        }, getIdPageLocator: { long id ->
+            assert transaction.active && id == 72L && !created.isEmpty()
+            operations.add('id')
+            return { -> created.first() } as PageLocator
+        }] as PageService
+        SpaceService spaces = [getKeySpaceLocator: { String key ->
+            assert transaction.active && key == 'DOC'
+            operations.add('space')
+            return { -> space } as SpaceLocator
+        }] as SpaceService
+        Components components = services(read)
+        components.values.put(PageService, pages)
+        components.values.put(PageManager, manager)
+        components.values.put(SpaceService, spaces)
+        components.values.put(TransactionTemplate, transaction)
+        String request = '{"action":"minimal","spaceKey":"DOC","parentTitle":"New overview","keys":["DOC"]}'
+        Map<?, ?> answer = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), readAfterCreate ? 200 : 500)
+        assert created.size() == 1
+        if (readAfterCreate) {
+            assert answer.get('written') == true && answer.get('parentAction') == 'created'
+            assert answer.get('parentPageId') == '72' && answer.get('keys') == ['DOC']
+            assert ((Map<?, ?>) answer.get('table')).get('pageVersion') == 2
+            assert operations == ['title', 'space', 'create', 'title', 'id', 'update', 'id']
+            assert transaction.committed == 1 && transaction.rejected == 0
+        } else {
+            assert answer.get('written') == false && answer.get('stage') == 'parent'
+            assert answer.get('error').toString().contains('not readable after the save')
+            assert operations == ['title', 'space', 'create', 'title']
+            assert transaction.committed == 0 && transaction.rejected == 1
+        }
+        assertFinished(read)
     }
 
     private static void fullExportRequiresReadback(CustomEndpointDelegate endpoint, RestFixture fixture, boolean readable) {

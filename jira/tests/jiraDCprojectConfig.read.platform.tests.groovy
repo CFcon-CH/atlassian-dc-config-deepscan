@@ -55,7 +55,9 @@ import com.atlassian.jira.security.JiraAuthenticationContext
 import com.atlassian.jira.security.groups.GroupManager
 import com.atlassian.jira.security.plugin.ProjectPermissionTypesManager
 import com.atlassian.jira.security.roles.ProjectRole
+import com.atlassian.jira.security.roles.ProjectRoleActors
 import com.atlassian.jira.security.roles.ProjectRoleManager
+import com.atlassian.jira.security.roles.RoleActor
 import com.atlassian.jira.user.ApplicationUser
 import com.atlassian.jira.util.BuildUtilsInfo
 import com.atlassian.jira.util.Page
@@ -301,6 +303,7 @@ final class ProjectConfigPlatformSuite {
         assertNotificationEvents(all.get('notificationScheme'))
         assertPermissionGroups(all.get('permissionScheme'))
         assertComponentRecords(all.get('components'))
+        assertRoleAssignments(all.get('projectRoles'))
         assert active.get('issueTypeScreenScheme').get('state') == 'unreadable'
         Map components = active.get('components')
         assert components.get('state') == 'unreadable'
@@ -634,7 +637,7 @@ final class ProjectConfigPlatformSuite {
         expectNotifications(fixture, project, hasFormConfiguration)
         if (issueSecurity == null) fixture.expect('Worker.getComponent', [IssueSecuritySchemeManager], null)
         else issueSecurity.call(fixture, project)
-        fixture.expect('Worker.getComponent', [ProjectRoleManager], null)
+        expectRoles(fixture, project, hasFormConfiguration)
         fixture.expect('Worker.getComponent', [VersionManager], fixture.proxy(VersionManager))
         fixture.expect('VersionManager.getVersions', [54L], [version(101L, 'Next', false, false, 4L, 'Current release train'),
             version(102L, 'Last', true, false, null, null), version(103L, 'Parked', false, true, null, null)])
@@ -652,6 +655,34 @@ final class ProjectConfigPlatformSuite {
             assert byKind.put((String) section.get('kind'), section) == null
         }
         return byKind
+    }
+
+    private static void expectRoles(JiraProjectRead fixture, Project project, boolean configured) {
+        ProjectRoleManager manager = configured ? fixture.proxy(ProjectRoleManager) : null
+        fixture.expect('Worker.getComponent', [ProjectRoleManager], manager)
+        if (!configured) return
+        ProjectRole delivery = getters(ProjectRole, [getId: 17L, getName: 'Delivery leads', getDescription: 'Owns delivery'])
+        ProjectRole vacant = getters(ProjectRole, [getId: 18L, getName: 'Reviewers', getDescription: null])
+        RoleActor operator = getters(RoleActor, [getId: 171L, getDescriptor: 'delivery-leads',
+            getType: 'atlassian-group-role-actor', isActive: true])
+        RoleActor former = getters(RoleActor, [getId: 172L, getDescriptor: 'former-lead',
+            getType: 'atlassian-user-role-actor', isActive: false])
+        Set<RoleActor> actors = new LinkedHashSet<RoleActor>([operator, former])
+        fixture.expect('ProjectRoleManager.getProjectRoles', [], [delivery, vacant])
+        fixture.expect('ProjectRoleManager.getProjectRoleActors', [delivery, project], getters(ProjectRoleActors, [getRoleActors: actors]))
+        fixture.expect('ProjectRoleManager.getProjectRoleActors', [vacant, project], getters(ProjectRoleActors, [getRoleActors: Collections.emptySet()]))
+    }
+
+    private static void assertRoleAssignments(Map section) {
+        List<Map> roles = nodesOfKind(section, 'projectRole')
+        assert roles.collect { Map role -> role.get('id') } == ['17', '18']
+        assert roles.first().get('label') == 'Delivery leads' && roles.first().get('value') == 'Owns delivery'
+        List<Map> actors = nodesOfKind(roles.first(), 'roleActor')
+        assert actors.collect { Map actor -> actor.get('label') } == ['delivery-leads', 'former-lead']
+        assert actors.collect { Map actor -> actor.get('value') } == ['atlassian-group-role-actor', 'atlassian-user-role-actor']
+        assert !actors.first().containsKey('notes')
+        assert actors.last().get('notes') == ['This actor is marked inactive.']
+        assert roles.last().get('state') == 'absent' && roles.last().get('value') == 'Nobody holds this role in this project.'
     }
 
     private static void expectComponents(JiraProjectRead fixture, boolean configured) {
@@ -1112,7 +1143,9 @@ final class ProjectConfigPlatformSuite {
     }
 
     private static <T> T getters(Class<T> api, Map<String, Object> values) {
-        InvocationHandler handler = { Object ignored, Method method, Object[] args ->
+        InvocationHandler handler = { Object proxy, Method method, Object[] args ->
+            if (method.declaringClass == Object && method.name == 'hashCode') return System.identityHashCode(proxy)
+            if (method.declaringClass == Object && method.name == 'equals') return proxy.is(args[0])
             if (method.parameterCount != 0 || !values.containsKey(method.name)) {
                 throw new AssertionError((Object) (api.simpleName + '.' + method.name))
             }

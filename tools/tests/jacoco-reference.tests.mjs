@@ -12,6 +12,7 @@ const cli = jar(/^org\.jacoco\.cli-.*-nodeps\.jar$/)
 const agent = jar(/^org\.jacoco\.agent-.*-runtime\.jar$/)
 const tool = fileURLToPath(new URL('../jacoco-reference.mjs', import.meta.url))
 const options = { skip: !cli || !agent ? 'JaCoCo CLI and agent are required' : false }
+const java = process.env.JAVA_HOME ? join(process.env.JAVA_HOME, 'bin', process.platform === 'win32' ? 'java.exe' : 'java') : '/usr/bin/java'
 
 function run(command, args) {
   return spawnSync(command, args, { encoding: 'utf8' })
@@ -57,7 +58,7 @@ function fixture(t) {
 }
 
 function invoke(...args) {
-  return run(process.execPath, [tool, ...args])
+  return run(process.execPath, [tool, java, ...args])
 }
 
 function decision(xml, file) {
@@ -92,11 +93,20 @@ test('a different class id is rejected even when matching probes are also presen
 })
 
 test('requires complete CLI arguments before running JaCoCo', () => {
+  const missing = run(process.execPath, [tool])
+  assert.equal(missing.status, 1)
+  assert.match(missing.stderr, /Usage: jacoco-reference\.mjs/)
   for (const args of [[], ['cli.jar'], ['cli.jar', 'classes'], ['cli.jar', 'classes', 'report.xml']]) {
     const result = invoke(...args)
     assert.equal(result.status, 1)
     assert.match(result.stderr, /Usage: jacoco-reference\.mjs/)
   }
+})
+
+test('rejects Java executable names resolved through PATH', () => {
+  const result = run(process.execPath, [tool, 'java', 'cli.jar', 'classes', 'report.xml', 'run.exec'])
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /absolute path to the JDK java executable/)
 })
 
 test('refuses an empty reference and conflicting class definitions in the reference', options, t => {

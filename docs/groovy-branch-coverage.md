@@ -13,7 +13,7 @@ Keep the class directory, source revision and probe files together. Do not
 substitute the agent's class dump for the precompiled class directory.
 
 ```sh
-node tools/jacoco-reference.mjs "$JACOCO_CLI" \
+node tools/jacoco-reference.mjs "$JAVA_HOME/bin/java" "$JACOCO_CLI" \
   "$REFERENCE_CLASSES" "$COMPARISON_XML" "$FIRST_EXEC" "$SECOND_EXEC"
 ```
 
@@ -24,7 +24,8 @@ outside the selected directory are counted but cannot contribute coverage to
 it. Normal Groovy execution can generate call-site classes not found in the
 compiled inventory. The command cannot tell whether the caller accidentally
 omitted a production class, so preserve and verify the original compilation
-output. It does not choose ownership of source lines shared across endpoints;
+output. Give the trusted JDK executable as an absolute path; the collector
+does not search `PATH`. It does not choose ownership of source lines shared across endpoints;
 for those, do not add or take maxima of per-line counts from distinct builds.
 
 `mb` and `cb` in the resulting XML are **bytecode branch** counts for a line.

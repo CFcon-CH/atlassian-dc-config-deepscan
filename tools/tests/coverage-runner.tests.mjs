@@ -168,6 +168,23 @@ printf 'corrupt' > "$2"
   assert.throws(() => readFileSync(join(root, 'fixture-out', 'lib', 'fixture.jar')), { code: 'ENOENT' })
 })
 
+test('the ABI loader refuses malformed pins before starting any download', posix, t => {
+  const root = mkdtempSync(join(tmpdir(), 'jira-pin-test-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  mkdirSync(join(root, 'tools', 'tests'), { recursive: true })
+  writeFileSync(join(root, 'tools', 'tests', 'jira-coverage-abi.lock'), [
+    `${'0'.repeat(64)} https://repo.maven.apache.org/maven2/valid.jar`,
+    `${'0'.repeat(62)} https://repo.maven.apache.org/maven2/truncated.jar`,
+  ].join('\n') + '\n')
+  writeFileSync(join(root, 'curl'), '#!/usr/bin/env bash\n: > download-started\nexit 45\n', { mode: 0o755 })
+  const result = spawnSync('bash', [abiLoader, 'fixture-out'], {
+    cwd: root, encoding: 'utf8', env: { ...process.env, PATH: `${root}${delimiter}${process.env.PATH}` },
+  })
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /Malformed SHA-256 pin on line 2/)
+  assert.throws(() => readFileSync(join(root, 'download-started')), { code: 'ENOENT' })
+})
+
 test('a second coverage invocation cannot inherit the first run’s probes or class dumps', posix, t => {
   const run = fixture(t)
   const first = run('first')

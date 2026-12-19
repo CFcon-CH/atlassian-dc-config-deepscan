@@ -3,6 +3,7 @@ b438351ef8b7b65d101cabfe561d2c1da1ad373da7e32160b1f52cc5eb4f19ed https://maven.a
 57e732d8517961c696bc8cd6fe87f8be0c1d30f9a3304d551ac43d3f1f338444 https://maven.artifacts.atlassian.com/com/atlassian/application/atlassian-application-api/3.0.1/atlassian-application-api-3.0.1.jar
 a8695386f2a1940dfd2875a61d08ffea6d0402514b1ab0d9c2d5aff6177ca5ae https://maven.artifacts.atlassian.com/com/atlassian/mail/atlassian-mail/8.0.1/atlassian-mail-8.0.1.jar
 bef2f974f659125f2301ef6f17e62747e2a490bfbf1f7a470c4ef456755e9bdc https://maven.artifacts.atlassian.com/com/atlassian/plugins/atlassian-plugins-api/9.1.1/atlassian-plugins-api-9.1.1.jar
+1c803fbccfa18ecd691bbd4b289102a07473455c81c21912f241c1cb24ac53d6 https://maven.artifacts.atlassian.com/com/atlassian/plugins/atlassian-plugins-webfragment-api/8.0.1/atlassian-plugins-webfragment-api-8.0.1.jar
 fbe753c1453f85680dfeada12445792a1b54f737c7f72651e29f2c1f8de6c523 https://maven.artifacts.atlassian.com/com/atlassian/plugins/atlassian-plugins-webresource-api/8.0.1/atlassian-plugins-webresource-api-8.0.1.jar
 7ac7ed2c18b822ccef324fa07c933c57e9f8c85eae4c8be94701ce0df9d64063 https://maven.artifacts.atlassian.com/com/atlassian/velocity/atlassian-velocity/2.0.0/atlassian-velocity-2.0.0.jar
 eeeae917917144a68a741d4c0dff66aa5c5c5fd85593ff217bced3fc8ca783b8 https://repo.maven.apache.org/maven2/commons-collections/commons-collections/3.2.2/commons-collections-3.2.2.jar

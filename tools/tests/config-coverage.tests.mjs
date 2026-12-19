@@ -418,6 +418,43 @@ test('maps whole standalone endpoint lines beyond its offline cut', () => {
   }
 })
 
+test('maps whole Structure Doctor reports to the controller and separately compiled modules', () => {
+  const dir = scratchDir()
+  const output = 'dist/structuredoctor/structureIssueDoctor.groovy'
+  const controller = 'jira/structureIssueDoctor.groovy'
+  const module = 'jira/structuredoctor/LiveJiraGateway.groovy'
+  const marker = 'if (actor == null) return ReadResult.failed'
+  const moduleMarker = 'return ReadResult.unavailable(\'The batched Jira relationship API'
+  const find = (path, text) => {
+    const number = readFileSync(join(repoRoot, path), 'utf8').split('\n').findIndex(line => line.includes(text)) + 1
+    assert.ok(number > 0, `missing ${text} in ${path}`)
+    return number
+  }
+  const line = (nr, hit) => `<line nr="${nr}" mi="${Number(!hit)}" ci="${Number(hit)}"/>`
+  const reportFor = (source, pkg, lines) => `<report><package name="${pkg}"><sourcefile name="${source}">${lines}</sourcefile></package></report>`
+  try {
+    const whole = join(dir, 'doctor.xml')
+    const standalone = join(dir, 'module.xml')
+    const report = join(dir, 'coverage.xml')
+    writeFileSync(whole, reportFor('structureIssueDoctor.groovy', '',
+      line(find(output, marker), true) + line(find(output, moduleMarker), false)))
+    writeFileSync(standalone, reportFor('LiveJiraGateway.groovy', 'structuredoctor', line(find(module, moduleMarker), true)))
+    run(['report', report, `whole:${output}=${whole}`, standalone], repoRoot, () => {})
+    const xml = readFileSync(report, 'utf8')
+    for (const [file, text] of [[controller, marker], [module, moduleMarker]]) {
+      assert.ok(xml.includes(`<file path="${file}">\n    <lineToCover lineNumber="${find(file, text)}" covered="true"/>`))
+    }
+    assert.ok(!xml.includes(`<file path="${output}">`))
+
+    writeFileSync(whole, reportFor('structureIssueDoctor.groovy', '', line(1, true)))
+    expectFailure(() => run(['report', report, `whole:${output}=${whole}`], repoRoot, () => {}),
+      /unmapped Structure Doctor coverage line: 1/)
+    assert.equal(readFileSync(report, 'utf8'), xml)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('refuses what it cannot do', () => {
   expectFailure(() => run(['cut', 'dist/confluence/tools/spaceConfigReachabilityProbe.groovy', 'x'], repoRoot),
     /has no offline suite to cut for/)

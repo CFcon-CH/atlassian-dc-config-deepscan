@@ -74,14 +74,15 @@ export function parseGroovySource(root, file, isController) {
   const imports = lines
     .filter(line => /^\s*import\s+/.test(line))
     .map(line => line.trim())
-  const bodyLines = lines.filter(line => !/^\s*(?:package|import)\s+/.test(line))
-  while (bodyLines.length && !bodyLines[0].trim()) bodyLines.shift()
-  while (bodyLines.length && !bodyLines.at(-1).trim()) bodyLines.pop()
+  const bodyLines = lines.map((text, index) => ({ text, line: index + 1 }))
+    .filter(({ text }) => !/^\s*(?:package|import)\s+/.test(text))
+  while (bodyLines.length && !bodyLines[0].text.trim()) bodyLines.shift()
+  while (bodyLines.length && !bodyLines.at(-1).text.trim()) bodyLines.pop()
   // No package or import line can remain: bodyLines drops every line that
   // starts with one, so the bundle never carries a declaration twice.
-  const body = bodyLines.join('\n')
+  const body = bodyLines.map(({ text }) => text).join('\n')
   if (!body) throw new Error(`Empty body: ${relativePath}`)
-  return { relativePath, normalized, imports: [...new Set(imports)], body }
+  return { relativePath, normalized, imports: [...new Set(imports)], body, bodyLines }
 }
 
 function fingerprint(sources) {
@@ -95,7 +96,7 @@ function fingerprint(sources) {
   return hash.digest('hex')
 }
 
-export function renderBundle(controller, modules) {
+function bundleSections(controller, modules) {
   const manifestOrder = [controller, ...modules]
   const bodyOrder = [...modules, controller]
   const imports = [...new Set(manifestOrder.flatMap(source => source.imports))]
@@ -112,16 +113,36 @@ export function renderBundle(controller, modules) {
     ` * INPUT_SHA256 ${fingerprint(manifestOrder)}`,
     ' */',
   ].join('\n')
-  const bodies = bodyOrder.map(source => `// SOURCE: ${source.relativePath}\n${source.body}`)
-  return [header, imports.join('\n'), ...bodies]
-    .filter(section => section.length > 0)
-    .join('\n\n') + '\n'
+  const bodies = bodyOrder.map(source => ({ text: `// SOURCE: ${source.relativePath}\n${source.body}`, source }))
+  return [{ text: header }, { text: imports.join('\n') }, ...bodies].filter(({ text }) => text.length > 0)
+}
+
+function renderSections(sections) {
+  return sections.map(({ text }) => text).join('\n\n') + '\n'
+}
+
+export function renderBundle(controller, modules) {
+  return renderSections(bundleSections(controller, modules))
+}
+
+export const STRUCTURE_DOCTOR_OUTPUT = 'dist/structuredoctor/structureIssueDoctor.groovy'
+
+export function buildDoctorCoverageOrigins(root) {
+  const { controllerPath, modulePaths } = discoverSources(root)
+  const controller = parseGroovySource(root, controllerPath, true)
+  const modules = modulePaths.map(file => parseGroovySource(root, file, false))
+  const sections = bundleSections(controller, modules)
+  // The generated SOURCE marker and separator have no maintained source line.
+  const origins = sections.flatMap(({ text: section, source }) => source
+    ? [null, ...source.bodyLines.map(({ line }) => ({ path: source.relativePath, line })), null]
+    : Array.from({ length: section.split('\n').length + 1 }, () => null))
+  return { output: STRUCTURE_DOCTOR_OUTPUT, text: renderSections(sections), origins }
 }
 
 /* The committed artifact under root by default; a relative --output is taken
  * from cwd. */
 export function resolveOutput(root, cwd, value) {
-  if (!value) return join(root, 'dist', 'structuredoctor', 'structureIssueDoctor.groovy')
+  if (!value) return join(root, STRUCTURE_DOCTOR_OUTPUT)
   return isAbsolute(value) ? value : resolve(cwd, value)
 }
 

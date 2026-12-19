@@ -50,6 +50,7 @@ import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { BuildError, ENDPOINTS, buildAll, repoRoot } from './build-config-endpoints.mjs'
+import { STRUCTURE_DOCTOR_OUTPUT, buildDoctorCoverageOrigins } from './build-structure-doctor-bundle.mjs'
 
 export const CUT_IMPORTS = [
   'import groovy.json.JsonOutput',
@@ -172,7 +173,8 @@ function measured(root, built, reports) {
   }
   const runs = new Map()
   for (const file of reports) {
-    const generated = built.find(result => basename(result.output) === file.name)
+    const generated = built.find(result => basename(result.output) === file.name &&
+      (result.output !== STRUCTURE_DOCTOR_OUTPUT || file.whole))
     const dir = PACKAGE_DIRS[file.pkg] ?? file.pkg
     const path = generated?.output ?? (dir ? `${dir}/${file.name}` : SCRIPT_PATHS[file.name] ?? file.name)
     if (!generated && (path.includes('/tests/') || !existsSync(join(root, path)))) continue
@@ -285,7 +287,7 @@ function write(path, text) {
 }
 
 function wholeReport(endpoint, xml) {
-  const known = ENDPOINTS.some(entry => entry.output === endpoint) ||
+  const known = endpoint === STRUCTURE_DOCTOR_OUTPUT || ENDPOINTS.some(entry => entry.output === endpoint) ||
     CUTS.some(entry => entry.output === endpoint && SCRIPT_PATHS[basename(endpoint)] === endpoint)
   if (!known) fail(`unknown whole endpoint: ${endpoint}`)
   const files = parseJacoco(xml)
@@ -293,7 +295,23 @@ function wholeReport(endpoint, xml) {
   if (files.length !== 1 || file.pkg !== '' || file.name !== basename(endpoint) || file.lines.length === 0) {
     fail(`expected only the measured source of ${endpoint} in its whole report`)
   }
-  return { ...file, whole: true }
+  return { ...file, whole: true, endpoint }
+}
+
+function includeDoctorOrigins(root, built, reports) {
+  const doctorReports = reports.filter(file => file.endpoint === STRUCTURE_DOCTOR_OUTPUT)
+  if (!doctorReports.length) return
+  let doctor
+  try {
+    doctor = buildDoctorCoverageOrigins(root)
+  } catch (error) {
+    fail(`cannot map Structure Doctor coverage: ${error.message}`)
+  }
+  for (const report of doctorReports) {
+    const unmapped = report.lines.find(({ nr }) => !doctor.origins[nr - 1])
+    if (unmapped) fail(`unmapped Structure Doctor coverage line: ${unmapped.nr}`)
+  }
+  built.push(doctor)
 }
 
 export function run(argv, root, log = message => process.stdout.write(`${message}\n`)) {
@@ -322,6 +340,7 @@ export function run(argv, root, log = message => process.stdout.write(`${message
       else reports.push(...parseJacoco(readFileSync(input, 'utf8')))
     }
     const built = buildAll(root, ENDPOINTS)
+    includeDoctorOrigins(root, built, reports)
     /* The runs measured the files on disk; their lines only map back through
      * the build if the build still produces exactly those files. */
     const stale = built.filter(result => readFileSync(join(root, result.output), 'utf8') !== result.text)

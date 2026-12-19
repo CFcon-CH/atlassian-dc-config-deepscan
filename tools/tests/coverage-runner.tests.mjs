@@ -31,6 +31,9 @@ test -f "$H2_JAR"
   suite('spaceconfig-platform', 'javax jakarta', confluenceChecks)
   suite('spaceconfig-probe-platform', 'javax jakarta', confluenceChecks)
   suite('usermacro-platform', 'javax jakarta', confluenceChecks)
+  suite('structure-doctor-platform', 'doctor', `test -n "$STRUCTURE_API_JAR"
+test -n "$STRUCTURE_INTEGERS_JAR"
+if [[ "$RUN" == doctor-fails ]]; then exit 44; fi`)
   suite('jira-project-read-platform', 'javax jakarta', `if [[ "$JIRA_LIB_DIR" != fixture ]]; then
   test -f "$JIRA_CORE_JAR"
   test -f "$JSM_API_JAR"
@@ -96,18 +99,31 @@ touch "$1/jira-core-11.3.1.jar" "$1/jira-servicedesk-api-11.3.8.jar"
     fi
     shift
   done`)
-  return (run, { jira = '', github = '' } = {}) => {
+  return (run, { jira = '', github = '', structure = '' } = {}) => {
     const result = spawnSync('bash', [runner], {
       cwd: root, encoding: 'utf8',
       env: { ...process.env, GROOVY_CP: 'fixture', JACOCO_DIR: jars, PATH: `${bin}${delimiter}${process.env.PATH}`, RUN: run,
         JIRA_LIB_DIR: jira, JIRA_CORE_JAR: jira, CONFLUENCE_LIB_DIR: '', H2_JAR: '',
-        GITHUB_ACTIONS: github, JAVA_HOME_21_X64: java21 },
+        GITHUB_ACTIONS: github, JAVA_HOME_21_X64: java21,
+        STRUCTURE_API_JAR: structure, STRUCTURE_INTEGERS_JAR: structure },
     })
     return { result, read: path => readFileSync(join(root, path), 'utf8') }
   }
 }
 
 const posix = { skip: process.platform === 'win32' }
+
+test('an opt-in Structure Doctor report participates in the same atomic publication', posix, t => {
+  const run = fixture(t)
+  const options = { jira: 'fixture', structure: 'fixture' }
+  const success = run('first', options)
+  assert.equal(success.result.status, 0, success.result.stderr)
+  assert.match(success.read('whole-reports.txt'), /whole:dist\/structuredoctor\/structureIssueDoctor\.groovy/)
+  assert.match(success.read('platform-probes.txt'), /\/doctor\.exec\n/)
+  const failure = run('doctor-fails', options)
+  assert.equal(failure.result.status, 44, failure.result.stderr)
+  assert.equal(failure.read('build/coverage/groovy.xml'), 'first\n')
+})
 
 test('platform reports enter the same atomic publication with all profile probes', posix, t => {
   const run = fixture(t)

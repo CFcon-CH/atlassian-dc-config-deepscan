@@ -600,6 +600,50 @@ final class SpaceConfigPlatformSuite {
         assert response.get('parentAction') == 'found' && response.get('parentApplied') == 'true'
         assert ((Map<?, ?>) response.get('overview')).get('state') == 'updated'
         assert operations == ['detail', 'move', 'overview'] && transaction.committed == 1
+        rebuildOverviewFromCurrentExports(endpoint, fixture, existing, parent)
+    }
+
+    private static void rebuildOverviewFromCurrentExports(CustomEndpointDelegate endpoint, RestFixture fixture,
+                                                           Page detail, Page parent) {
+        String introduction = '<p>Operator-written index introduction.</p>'
+        parent.setBodyAsString(introduction)
+        Page notes = page(51L, 'DOC', 'Manual notes')
+        notes.setBodyAsString('<p>Not an export.</p>')
+        Page removed = page(52L, 'DOC', 'Old snapshot')
+        removed.setContentStatus('deleted')
+        removed.setBodyAsString(detail.bodyAsString)
+        parent.setChildren([detail, notes, removed])
+        RecordingTransaction transaction = new RecordingTransaction(null)
+        PageService pages = [getIdPageLocator: { long id ->
+            assert transaction.active && id == parent.id
+            return { -> parent } as PageLocator
+        }] as PageService
+        List<String> writes = new ArrayList<String>()
+        PageManager manager = [saveContentEntity: { ContentEntityObject updated, ContentEntityObject original, SaveContext context ->
+            assert transaction.active && context.is(DefaultSaveContext.SUPPRESS_NOTIFICATIONS)
+            assert updated.is(parent) && original.id == parent.id && original.bodyAsString == introduction
+            writes.add(updated.bodyAsString)
+            updated.setVersion(original.getVersion() + 1)
+        }] as PageManager
+        Components components = new Components()
+        components.values.put(PageService, pages)
+        components.values.put(PageManager, manager)
+        components.values.put(TransactionTemplate, transaction)
+        String request = '{"action":"rebuild-overview","spaceKey":"DOC","parentPageId":"43"}'
+        Map<?, ?> rebuilt = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), 200)
+        assert rebuilt.get('complete') == true && rebuilt.get('children') == 3
+        assert ((Map<?, ?>) rebuilt.get('overview')).get('state') == 'updated'
+        assert rebuilt.get('counts') == [added: 1, present: 0, skipped: 2, unread: 0, unconfirmed: 0]
+        for (Map<?, ?> result : (List<Map<?, ?>>) rebuilt.get('pages')) {
+            if (result.get('pageId') == '51') assert result.get('reason').toString().contains('export marker')
+            if (result.get('pageId') == '52') assert result.get('reason').toString().contains('not current')
+        }
+        assert writes.size() == 1 && writes.first().contains(introduction) && writes.first().contains('Snapshot')
+        assert !writes.first().contains('Manual notes') && !writes.first().contains('Old snapshot')
+        Map<?, ?> unchanged = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), 200)
+        assert ((Map<?, ?>) unchanged.get('overview')).get('state') == 'unchanged'
+        assert unchanged.get('counts') == [added: 0, present: 1, skipped: 2, unread: 0, unconfirmed: 0]
+        assert transaction.committed == 2 && transaction.rejected == 0 && writes.size() == 1
     }
 
     private static void macroUsagePreservesPartialLowerBounds(CustomEndpointDelegate endpoint, RestFixture fixture) {

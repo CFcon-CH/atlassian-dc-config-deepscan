@@ -2,6 +2,8 @@ import com.atlassian.jira.bc.project.component.ProjectComponentManager
 import com.atlassian.jira.component.ComponentAccessor
 import com.atlassian.jira.config.properties.ApplicationProperties
 import com.atlassian.jira.entity.property.JsonEntityPropertyManager
+import com.atlassian.jira.event.type.EventType
+import com.atlassian.jira.event.type.EventTypeManager
 import com.atlassian.jira.issue.CustomFieldManager
 import com.atlassian.jira.issue.customfields.CustomFieldType
 import com.atlassian.jira.issue.customfields.manager.OptionsManager
@@ -35,6 +37,8 @@ import com.atlassian.jira.issue.security.IssueSecurityTypeManager
 import com.atlassian.jira.issue.status.Status
 import com.atlassian.jira.issue.status.category.StatusCategory
 import com.atlassian.jira.notification.NotificationSchemeManager
+import com.atlassian.jira.notification.NotificationType
+import com.atlassian.jira.notification.NotificationTypeManager
 import com.atlassian.jira.permission.PermissionSchemeManager
 import com.atlassian.jira.project.Project
 import com.atlassian.jira.project.ProjectManager
@@ -46,6 +50,7 @@ import com.atlassian.jira.scheme.Scheme
 import com.atlassian.jira.scheme.SchemeEntity
 import com.atlassian.jira.security.JiraAuthenticationContext
 import com.atlassian.jira.security.groups.GroupManager
+import com.atlassian.jira.security.roles.ProjectRole
 import com.atlassian.jira.security.roles.ProjectRoleManager
 import com.atlassian.jira.user.ApplicationUser
 import com.atlassian.jira.util.BuildUtilsInfo
@@ -257,6 +262,7 @@ final class ProjectConfigPlatformSuite {
         assertFieldLayout(all.get('fieldConfigurationScheme'))
         assertCustomFields(all.get('customFields'))
         assertPriorityOrder(all.get('priorityScheme'))
+        assertNotificationEvents(all.get('notificationScheme'))
         assert active.get('issueTypeScreenScheme').get('state') == 'unreadable'
         for (Map<String, Map> report : [all, active]) {
             Map components = report.get('components')
@@ -576,9 +582,8 @@ final class ProjectConfigPlatformSuite {
         expectCustomFields(fixture, project, task, hasFormConfiguration)
         expectPriorities(fixture, project, hasFormConfiguration)
         expectWorkflow(fixture, project, typeManager, task, !hasFormConfiguration)
-        for (Class manager : [PermissionSchemeManager, NotificationSchemeManager]) {
-            fixture.expect('Worker.getComponent', [manager], null)
-        }
+        fixture.expect('Worker.getComponent', [PermissionSchemeManager], null)
+        expectNotifications(fixture, project, hasFormConfiguration)
         if (issueSecurity == null) fixture.expect('Worker.getComponent', [IssueSecuritySchemeManager], null)
         else issueSecurity.call(fixture, project)
         fixture.expect('Worker.getComponent', [ProjectRoleManager], null)
@@ -698,6 +703,47 @@ final class ProjectConfigPlatformSuite {
         assert priorities.collect { Map row -> row.get('label') } == ['Minor', 'priority 99', 'Major', 'Blocker']
         assert priorities.collect { Map row -> row.get('state') } == ['read', 'unreadable', 'read', 'read']
         assert priorities[2].get('value') == 'default for new issues - Standard work'
+    }
+
+    private static void expectNotifications(JiraProjectRead fixture, Project project, boolean available) {
+        NotificationSchemeManager manager = available ? fixture.proxy(NotificationSchemeManager) : null
+        fixture.expect('Worker.getComponent', [NotificationSchemeManager], manager)
+        if (!available) return
+
+        Long customId = 961L
+        Long missingId = 987L
+        SchemeEntity assignee = new SchemeEntity(941L, 'Current_Assignee', null, EventType.ISSUE_CREATED_ID, null, 940L)
+        SchemeEntity reporter = new SchemeEntity(942L, 'Reporter', null, EventType.ISSUE_CREATED_ID, null, 940L)
+        SchemeEntity role = new SchemeEntity(943L, 'Project_Role', '17', customId, null, 940L)
+        SchemeEntity raw = new SchemeEntity(944L, 'Project_Role', 'obsolete', missingId, null, 940L)
+        Scheme scheme = new Scheme(940L, 'NotificationScheme', 'Delivery events', 'Notification routing', [assignee, reporter, role, raw])
+        NotificationTypeManager registry = new NotificationTypeManager()
+        registry.setSchemeTypes(['Current_Assignee': getters(NotificationType, [getDisplayName: 'Current assignee'])])
+        fixture.expect('SchemeManager.getSchemeFor', [project], scheme)
+        fixture.expect('Worker.getComponent', [NotificationTypeManager], registry)
+        fixture.expect('Worker.getComponent', [EventTypeManager], fixture.proxy(EventTypeManager))
+        EventType created = new EventType(EventType.ISSUE_CREATED_ID, 'Issue created', null, null) {
+            @Override boolean isSystemEventType() { true }
+        }
+        fixture.expect('EventTypeManager.getEventType', [EventType.ISSUE_CREATED_ID], created)
+        fixture.expect('EventTypeManager.getEventType', [EventType.ISSUE_CREATED_ID], created)
+        fixture.expect('EventTypeManager.getEventType', [customId], new EventType(customId, 'Deployment finished', null, null))
+        fixture.expect('EventTypeManager.getEventType', [missingId], null)
+        ProjectRoleManager roleManager = fixture.proxy(ProjectRoleManager)
+        fixture.expect('Worker.getComponent', [ProjectRoleManager], roleManager)
+        fixture.expect('ProjectRoleManager.getProjectRole', [17L], getters(ProjectRole, [getName: 'Delivery leads']))
+        fixture.expect('Worker.getComponent', [ProjectRoleManager], roleManager)
+    }
+
+    private static void assertNotificationEvents(Map scheme) {
+        assert scheme.get('id') == '940'
+        assert scheme.get('value') == 'Notification routing'
+        List<Map> events = nodesOfKind(scheme, 'event')
+        assert events.collect { Map event -> event.get('label') } == ['Issue created', 'Deployment finished (custom event)', 'event 987']
+        assert events.collect { Map event -> event.get('value') } == ['2 recipients', '1 recipient', '1 recipient']
+        assert nodesOfKind(events[0], 'grant').collect { Map grant -> grant.get('label') } == ['Current assignee', 'Reporter']
+        assert nodesOfKind(events[1], 'grant').first().get('value') == 'project role Delivery leads'
+        assert nodesOfKind(events[2], 'grant').first().get('value') == 'obsolete'
     }
 
     private static void expectScreens(JiraProjectRead fixture, Project project, boolean available) {

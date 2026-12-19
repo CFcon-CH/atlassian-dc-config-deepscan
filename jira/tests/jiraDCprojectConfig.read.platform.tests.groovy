@@ -193,7 +193,9 @@ final class ProjectConfigPlatformSuite {
         assertServiceDeskUnavailable(rest, script)
         String jsmApi = System.getenv('JSM_API_JAR')
         if (jsmApi) {
-            try (URLClassLoader jsm = new URLClassLoader([new File(jsmApi).toURI().toURL()] as URL[], loader)) {
+            // Build a file URI from the local fixture, never from a remote URL.
+            URL jsmJar = URL.of(new File(jsmApi).toURI(), null)
+            try (URLClassLoader jsm = new URLClassLoader([jsmJar] as URL[], loader)) {
                 assertServiceDeskFailureStates(rest, script, jsm)
                 assertServiceDeskPortal(rest, script, jsm, false)
                 assertServiceDeskPortal(rest, script, jsm, true)

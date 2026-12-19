@@ -105,7 +105,7 @@ final class JiraProjectRead implements InvocationHandler {
             throw new AssertionError((Object) ("Unexpected Jira call: ${observed}; expected ${next?.method}".toString()))
         }
         pending.removeFirst()
-        if (next.result instanceof RuntimeException) throw (RuntimeException) next.result
+        if (next.result instanceof Throwable) throw (Throwable) next.result
         return next.result
     }
 
@@ -194,6 +194,7 @@ final class ProjectConfigPlatformSuite {
         String jsmApi = System.getenv('JSM_API_JAR')
         if (jsmApi) {
             try (URLClassLoader jsm = new URLClassLoader([new File(jsmApi).toURI().toURL()] as URL[], loader)) {
+                assertServiceDeskFailureStates(rest, script, jsm)
                 assertServiceDeskPortal(rest, script, jsm, false)
                 assertServiceDeskPortal(rest, script, jsm, true)
             }
@@ -256,6 +257,42 @@ final class ProjectConfigPlatformSuite {
         assert desk.get('state') == 'absent'
         assert ((List<String>) desk.get('notes')).any { String note -> note.contains('The project type could not be read') }
         assert !desk.containsKey('children')
+    }
+
+    private static void assertServiceDeskFailureStates(RestFixture rest, CustomEndpointDelegate script, URLClassLoader jsm) {
+        String api = 'com.atlassian.servicedesk.api.'
+        Class messageType = jsm.loadClass(api + 'ExceptionMessage')
+        Object message = messageType.getConstructor(String, String).newInstance('desk.missing', 'No desk for this project')
+        Throwable missing = (Throwable) jsm.loadClass(api + 'NoSuchEntityException').getConstructor(messageType).newInstance(message)
+        for (Object result : [missing, null]) {
+            Map absent = serviceDeskWith(rest, script, jsm, true, result)
+            assert absent.get('state') == 'absent'
+            assert absent.get('value') == 'This project carries no service desk.'
+            assert !absent.containsKey('children')
+        }
+        Map missingService = serviceDeskWith(rest, script, jsm, false, null)
+        assert missingService.get('state') == 'unreadable'
+        assert ((List<String>) missingService.get('diagnostics')).first().contains('could not be obtained from the plugin system')
+        Map broken = serviceDeskWith(rest, script, jsm, true, new LinkageError('JSM ABI unavailable'))
+        assert broken.get('state') == 'unreadable'
+        assert broken.get('diagnostics') == ['Read failed: LinkageError - JSM ABI unavailable']
+    }
+
+    private static Map serviceDeskWith(RestFixture rest, CustomEndpointDelegate script, URLClassLoader jsm,
+                                       boolean registered, Object result) {
+        Class service = jsm.loadClass('com.atlassian.servicedesk.api.ServiceDeskService')
+        Plugin plugin = getters(Plugin, [getClassLoader: jsm])
+        ApplicationUser user = getters(ApplicationUser, [getKey: 'agent'])
+        return sections(rest, script, false, 'service_desk', { JiraProjectRead fixture, Project project ->
+            expectJsmPlugin(fixture, plugin)
+            expectJsmPlugin(fixture, plugin)
+            fixture.expect('Worker.getOSGiComponentInstanceOfType', [service], registered ? fixture.proxy(service) : null)
+            if (registered) {
+                fixture.expect('Worker.getComponent', [JiraAuthenticationContext], fixture.proxy(JiraAuthenticationContext))
+                fixture.expect('JiraAuthenticationContext.getLoggedInUser', [], user)
+                fixture.expect('ServiceDeskService.getServiceDeskForProject', [user, project], result)
+            }
+        }).get('serviceDesk')
     }
 
     private static void assertServiceDeskPortal(RestFixture rest, CustomEndpointDelegate script, URLClassLoader jsm,

@@ -185,7 +185,8 @@ final class ProjectConfigPlatformSuite {
         String jsmApi = System.getenv('JSM_API_JAR')
         if (jsmApi) {
             try (URLClassLoader jsm = new URLClassLoader([new File(jsmApi).toURI().toURL()] as URL[], loader)) {
-                assertServiceDeskPortal(rest, script, jsm)
+                assertServiceDeskPortal(rest, script, jsm, false)
+                assertServiceDeskPortal(rest, script, jsm, true)
             }
         }
         println "ProjectConfig GET platform contracts passed: ${profile}"
@@ -246,29 +247,29 @@ final class ProjectConfigPlatformSuite {
         assert !desk.containsKey('children')
     }
 
-    private static void assertServiceDeskPortal(RestFixture rest, CustomEndpointDelegate script, URLClassLoader jsm) {
+    private static void assertServiceDeskPortal(RestFixture rest, CustomEndpointDelegate script, URLClassLoader jsm,
+                                                 boolean hasMetrics) {
         String api = 'com.atlassian.servicedesk.api.'
         Class deskService = jsm.loadClass(api + 'ServiceDeskService')
         Class portalService = jsm.loadClass(api + 'portal.PortalService')
         assert deskService.classLoader.is(jsm)
         Plugin plugin = getters(Plugin, [getClassLoader: jsm])
         ApplicationUser user = getters(ApplicationUser, [getKey: 'agent'])
+        Object jsmDesk = getters(jsm.loadClass(api + 'ServiceDesk'), [getId: 17])
         Map desk = sections(rest, script, false, 'service_desk', { JiraProjectRead fixture, Project project ->
             expectJsmPlugin(fixture, plugin)
             expectJsmPlugin(fixture, plugin)
             fixture.expect('Worker.getOSGiComponentInstanceOfType', [deskService], fixture.proxy(deskService))
             fixture.expect('Worker.getComponent', [JiraAuthenticationContext], fixture.proxy(JiraAuthenticationContext))
             fixture.expect('JiraAuthenticationContext.getLoggedInUser', [], user)
-            fixture.expect('ServiceDeskService.getServiceDeskForProject', [user, project],
-                getters(jsm.loadClass(api + 'ServiceDesk'), [getId: 17]))
+            fixture.expect('ServiceDeskService.getServiceDeskForProject', [user, project], jsmDesk)
             expectJsmPlugin(fixture, plugin)
             fixture.expect('Worker.getOSGiComponentInstanceOfType', [portalService], fixture.proxy(portalService))
             fixture.expect('PortalService.getPortalForProject', [user, project],
                 getters(jsm.loadClass(api + 'portal.Portal'), [getId: 18, getName: 'Help & Support', getDescription: 'For our customers']))
             expectJsmRequestTypes(fixture, jsm, plugin, user)
             expectJsmQueues(fixture, jsm, plugin, user)
-            expectJsmPlugin(fixture, plugin)
-            fixture.expect('Worker.getOSGiComponentInstanceOfType', [jsm.loadClass(api + 'sla.metrics.TimeMetricService')], null)
+            expectSla(fixture, jsm, plugin, user, jsmDesk, hasMetrics)
         }).get('serviceDesk')
         assert desk.get('id') == '17'
         List<Map> sections = (List<Map>) desk.get('children')
@@ -278,7 +279,8 @@ final class ProjectConfigPlatformSuite {
         assert portal.get('id') == '18' && portal.get('value') == 'Help & Support'
         assert ((List<Map>) portal.get('children')).first().get('value') == 'For our customers'
         assertRequestTypes(sections[1])
-        assert sections[3].get('state') == 'unreadable'
+        if (hasMetrics) assertSlaMetrics(sections[3])
+        else assert sections[3].get('state') == 'unreadable'
         Map queues = sections[2]
         assert queues.get('state') == 'truncated'
         assert ((List<String>) queues.get('notes')).any { String note -> note.contains('More than 100 queues') }
@@ -286,6 +288,29 @@ final class ProjectConfigPlatformSuite {
         assert queue.get('id') == '22' && queue.get('label') == 'Waiting for support'
         assert ((List<Map>) queue.get('children')).collect { Map node -> node.get('value') } ==
             ['project = DEV', 'key, summary']
+    }
+
+    private static void expectSla(JiraProjectRead fixture, URLClassLoader jsm, Plugin plugin, ApplicationUser user, Object desk,
+                                  boolean hasMetrics) {
+        String pkg = 'com.atlassian.servicedesk.api.sla.metrics.'
+        Class service = jsm.loadClass(pkg + 'TimeMetricService')
+        expectJsmPlugin(fixture, plugin)
+        fixture.expect('Worker.getOSGiComponentInstanceOfType', [service], hasMetrics ? fixture.proxy(service) : null)
+        if (!hasMetrics) return
+        Class metric = jsm.loadClass(pkg + 'TimeMetric')
+        fixture.expect('TimeMetricService.getTimeMetrics', [user, desk], [
+            getters(metric, [getId: 81, getName: 'First response', isCustomerVisible: true, getCustomFieldId: 862L]),
+            getters(metric, [getId: 82, getName: 'Resolution', isCustomerVisible: false, getCustomFieldId: null])])
+    }
+
+    private static void assertSlaMetrics(Map sla) {
+        assert sla.get('state') == 'read' && sla.get('value') == '2 time metrics'
+        assert ((List<String>) sla.get('notes')).first().contains('not exposed by the Service Management API')
+        List<Map> metrics = (List<Map>) sla.get('children')
+        assert metrics.collect { Map node -> node.get('id') } == ['81', '82']
+        assert metrics.collect { Map node -> node.get('label') } == ['First response', 'Resolution']
+        assert metrics.collect { Map node -> node.get('value') } == ['visible to customers: yes, custom field 862',
+            'visible to customers: no']
     }
 
     private static void expectJsmQueues(JiraProjectRead fixture, URLClassLoader jsm, Plugin plugin, ApplicationUser user) {

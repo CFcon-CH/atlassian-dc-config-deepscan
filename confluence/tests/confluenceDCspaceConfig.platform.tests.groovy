@@ -135,6 +135,7 @@ final class SpaceConfigPlatformSuite {
         macroUsagePreservesPartialLowerBounds(endpoint, fixture)
         permissionGrantsStayScopedAndAttributed(endpoint, fixture)
         templatesStaySeparatedByOwnership(endpoint, fixture)
+        rejectedExportsDoNotResolveWriteServices(endpoint, fixture)
         println "SpaceConfig GET and POST behavior passed (${namespace})"
     }
 
@@ -612,6 +613,36 @@ final class SpaceConfigPlatformSuite {
         List<Map<?, ?>> styles = (List<Map<?, ?>>) style.get('children')
         assert styles.find { Map<?, ?> item -> item.get('label') == 'Space theme' }.get('value') == 'fixture:removed-theme'
         assert styles.find { Map<?, ?> item -> item.get('label') == 'Global theme' }.get('state') == 'absent'
+        assertFinished(read)
+    }
+
+    private static void rejectedExportsDoNotResolveWriteServices(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        Map<String, String> rejected = [
+            '{"action":"minimal"}': 'No space was selected',
+            '{"action":"minimal","spaceKey":"DOC","parentPageId":"42","parentTitle":"Another"}':
+                'exactly one of the two',
+            '{"action":"minimal","spaceKey":"DOC","parentPageId":"not an id"}': 'is not a number',
+            '{"spaceKey":"DOC"}': 'No page title was given',
+            '{"spaceKey":"DOC","title":"Export without sections"}': 'carries no section',
+        ]
+        for (Map.Entry<String, String> rejectedRequest : rejected.entrySet()) {
+            Components unavailable = new Components()
+            Map<?, ?> refusal = json(sendRequest(endpoint, fixture, 'POST', [:], rejectedRequest.key, unavailable), 400)
+            assert refusal.get('error').toString().contains(rejectedRequest.value)
+            assert refusal.get('written') == false && unavailable.requested.isEmpty()
+        }
+
+        ReadOnly read = new ReadOnly(database(true, 'minimal.sql'))
+        Components missing = services(read)
+        missing.values.put(PageService, [getIdPageLocator: { long id ->
+            throw new AssertionError('An empty selection must not look up the write target')
+        }] as PageService)
+        missing.values.put(PageManager, [:] as PageManager)
+        String none = '{"action":"minimal","spaceKey":"DOC","parentPageId":"42","keys":["GONE"]}'
+        Map<?, ?> noSpaces = json(sendRequest(endpoint, fixture, 'POST', [:], none, missing), 404)
+        assert noSpaces.get('stage') == 'minimal' && noSpaces.get('written') == false
+        assert noSpaces.get('error').toString().contains('None of the selected spaces was found: GONE')
+        assert !missing.requested.contains(TransactionTemplate)
         assertFinished(read)
     }
 

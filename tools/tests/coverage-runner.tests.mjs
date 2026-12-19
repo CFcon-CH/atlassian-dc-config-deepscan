@@ -15,17 +15,41 @@ function fixture(t) {
   const jars = join(root, 'jars')
   mkdirSync(bin)
   mkdirSync(jars)
+  const suites = join(root, 'tools', 'tests')
+  mkdirSync(suites, { recursive: true })
+  const suite = (name, profiles) => writeFileSync(join(suites, `${name}.sh`), `set -eu
+test -f "$JACOCO_AGENT"
+mkdir -p "$1/endpoint"
+for profile in ${profiles}; do touch "$1/$profile.exec"; done
+`)
+  suite('spaceinfo-platform', 'javax jakarta both no-sal')
+  suite('jira-project-read-platform', 'javax jakarta')
   writeFileSync(join(jars, 'org.jacoco.agent-test-runtime.jar'), '')
   writeFileSync(join(jars, 'org.jacoco.cli-test-nodeps.jar'), '')
   const shim = (name, commands) => writeFileSync(join(bin, name), `#!/usr/bin/env bash\nset -eu\n${commands}\n`, { mode: 0o755 })
   shim('git', 'printf "%s\\n" tools/executable-lines.groovy')
-  shim('node', `case "$2" in
+  shim('node', `if [[ "$1" == tools/jacoco-reference.mjs ]]; then
+    [[ -x "$2" && -f "$3" && -d "$4" ]]
+    for probe in "\${@:6}"; do test -f "$probe"; done
+    printf '%s\\n' "\${@:6}" >> platform-probes.txt
+    touch "$5"
+    exit
+  fi
+  case "$2" in
     --check) exit 0;;
     cut) printf 'cut\\n' > "$4";;
     endpoints) echo 'jira/jiraDCprojectConfig.groovy dist/jira/jiraDCprojectConfig.groovy';;
     report)
-      printf '%s\\n' "$3" >> publications.txt
-      printf '%s\\n' "$RUN" > "$3"
+      out="$3"
+      shift 3
+      for input; do
+        if [[ "$input" == whole:* ]]; then
+          test -f "\${input#*=}"
+          printf '%s\\n' "\${input%%=*}" >> whole-reports.txt
+        fi
+      done
+      printf '%s\\n' "$out" >> publications.txt
+      printf '%s\\n' "$RUN" > "$out"
       if [[ "$RUN" == fail ]]; then exit 42; fi;;
     *) exit 3;;
   esac`)
@@ -46,16 +70,30 @@ function fixture(t) {
     fi
     shift
   done`)
-  return run => {
+  return (run, jira = '') => {
     const result = spawnSync('bash', [runner], {
       cwd: root, encoding: 'utf8',
-      env: { ...process.env, GROOVY_CP: 'fixture', JACOCO_DIR: jars, PATH: `${bin}${delimiter}${process.env.PATH}`, RUN: run },
+      env: { ...process.env, GROOVY_CP: 'fixture', JACOCO_DIR: jars, PATH: `${bin}${delimiter}${process.env.PATH}`, RUN: run,
+        JIRA_LIB_DIR: jira, JIRA_CORE_JAR: jira },
     })
     return { result, read: path => readFileSync(join(root, path), 'utf8') }
   }
 }
 
 const posix = { skip: process.platform === 'win32' }
+
+test('platform reports enter the same atomic publication with all profile probes', posix, t => {
+  const run = fixture(t)
+  const normal = run('first')
+  assert.equal(normal.result.status, 0, normal.result.stderr)
+  const space = 'whole:dist/confluence/confluenceDCspaceInfo.groovy'
+  assert.equal(normal.read('whole-reports.txt'), `${space}\n`)
+  const withJira = run('second', 'fixture')
+  assert.equal(withJira.result.status, 0, withJira.result.stderr)
+  assert.equal(withJira.read('whole-reports.txt'), `${space}\n${space}\nwhole:dist/jira/jiraDCprojectConfig.groovy\n`)
+  assert.deepEqual(withJira.read('platform-probes.txt').trim().split('\n').map(path => path.split('/').at(-1)),
+    ['javax.exec', 'jakarta.exec', 'both.exec', 'no-sal.exec', 'javax.exec', 'jakarta.exec', 'both.exec', 'no-sal.exec', 'javax.exec', 'jakarta.exec'])
+})
 
 test('a second coverage invocation cannot inherit the first run’s probes or class dumps', posix, t => {
   const run = fixture(t)

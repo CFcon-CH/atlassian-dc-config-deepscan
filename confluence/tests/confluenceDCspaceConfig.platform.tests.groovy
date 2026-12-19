@@ -478,11 +478,64 @@ final class SpaceConfigPlatformSuite {
             assert response.get('parentAction') == 'none' && response.get('parentPageId') == null
             assert ((Map<?, ?>) response.get('overview')).get('state') == 'skipped'
             assert transaction.committed == 1 && transaction.rejected == 0
+            existingFullExportCanMoveWithoutLosingItsHistory(endpoint, fixture, space, saves.first(), request)
         } else {
             assert response.get('written') == false && response.get('stage') == 'write'
             assert response.get('error').toString().contains('not readable after the save')
             assert transaction.committed == 0 && transaction.rejected == 1
         }
+    }
+
+    private static void existingFullExportCanMoveWithoutLosingItsHistory(CustomEndpointDelegate endpoint,
+                                                                         RestFixture fixture, Space space,
+                                                                         Page existing, String request) {
+        Page parent = page(43L, 'DOC', 'Report index')
+        parent.setVersion(2)
+        parent.setBodyAsString('<p>Keep the overview introduction.</p>')
+        String previousDetail = existing.bodyAsString
+        RecordingTransaction transaction = new RecordingTransaction(null)
+        List<String> operations = new ArrayList<String>()
+        PageService pages = [getTitleAndSpaceKeyPageLocator: { String key, String title ->
+            assert key == 'DOC' && title == 'Snapshot' && transaction.active
+            return { -> existing } as PageLocator
+        }, getIdPageLocator: { long id ->
+            assert id == 43L && transaction.active
+            return { -> parent } as PageLocator
+        }] as PageService
+        SpaceService spaces = [getKeySpaceLocator: { String key ->
+            assert key == 'DOC' && transaction.active
+            return { -> space } as SpaceLocator
+        }] as SpaceService
+        PageManager manager = [saveContentEntity: { ContentEntityObject updated, ContentEntityObject previous, SaveContext context ->
+            assert transaction.active && context.is(DefaultSaveContext.SUPPRESS_NOTIFICATIONS)
+            assert updated.id == previous.id && !updated.is(previous)
+            if (updated.is(existing)) {
+                assert previous.version == 1 && previous.bodyAsString == previousDetail
+                operations.add('detail')
+            } else {
+                assert updated.is(parent) && previous.version == 2
+                assert updated.bodyAsString.contains('Keep the overview introduction.')
+                operations.add('overview')
+            }
+            updated.setVersion(previous.getVersion() + 1)
+        }, movePageAsChild: { Page detail, Page target ->
+            assert transaction.active && detail.is(existing) && target.is(parent)
+            assert operations == ['detail']
+            operations.add('move')
+            detail.setParentPage(parent)
+            detail.setAncestors(Collections.singletonList(parent))
+        }] as PageManager
+        Components components = new Components()
+        components.values.put(PageService, pages)
+        components.values.put(PageManager, manager)
+        components.values.put(SpaceService, spaces)
+        components.values.put(TransactionTemplate, transaction)
+        Map<?, ?> response = json(sendRequest(endpoint, fixture, 'POST', [:],
+            request.replace('"title":"Snapshot"', '"title":"Snapshot","parentPageId":"43"'), components), 200)
+        assert response.get('action') == 'updated' && response.get('pageId') == '71' && response.get('pageVersion') == 2
+        assert response.get('parentAction') == 'found' && response.get('parentApplied') == 'true'
+        assert ((Map<?, ?>) response.get('overview')).get('state') == 'updated'
+        assert operations == ['detail', 'move', 'overview'] && transaction.committed == 1
     }
 
     private static void macroUsagePreservesPartialLowerBounds(CustomEndpointDelegate endpoint, RestFixture fixture) {

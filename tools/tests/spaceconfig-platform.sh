@@ -21,6 +21,9 @@ case ${2:-config} in
   probe)  endpoint=dist/confluence/tools/spaceConfigReachabilityProbe.groovy
           suite=confluence/tests/spaceConfigReachabilityProbe.platform.tests.groovy
           main=SpaceConfigReachabilityPlatformSuite ;;
+  macros) endpoint=confluence/userMacroDeepScan.groovy
+          suite=confluence/tests/userMacroDeepScan.platform.tests.groovy
+          main=UserMacroPlatformSuite ;;
   *) printf '%s\n' 'Unknown Confluence platform suite.' >&2; exit 1 ;;
 esac
 cp="$GROOVY_CP:$H2_JAR"

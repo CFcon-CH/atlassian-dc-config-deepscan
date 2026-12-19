@@ -10,6 +10,36 @@ The classes free of every Jira type are `Pc`, `Http`, `Dl`, `Nd`, `Report`, `Ren
 `RemarkRead` and `ExportOutcome`. They are the block between `class Pc {` and the
 `END OF THE JIRA-FREE BLOCK` banner in the endpoint file.
 
+## Whole-script GET platform suite
+
+The separate platform suite statically checks and compiles the unchanged
+`dist/jira/jiraDCprojectConfig.groovy` with Jira 11.3.1 binaries and runs the same
+product class files in isolated `javax` and `jakarta` JVMs. It uses Jira's real
+`ComponentAccessor` worker interface and typed API proxies to control reads.
+The ScriptRunner registration fixture checks routes, arity and groups, not
+ScriptRunner's authorization enforcement. HAPI user lookup is not part of
+these cases and the fixture refuses it. No Jira process, database or network
+service is contacted by the suite.
+
+Use JDK 21, the Groovy 3.0.21 classpath, the `atlassian-jira/WEB-INF/lib`
+directory from [Jira Software Data Center 11.3.1](https://product-downloads.atlassian.com/software/jira/downloads/atlassian-jira-software-11.3.1.tar.gz),
+and the matching [`com.atlassian.jira:jira-core:11.3.1`](https://maven.artifacts.atlassian.com/com/atlassian/jira/jira-core/11.3.1/jira-core-11.3.1.jar)
+binary from Atlassian's Maven repository.
+Neither the distribution nor its libraries are checked in. From the repo root:
+
+```sh
+GROOVY_CP=/path/to/groovy-classpath \
+JIRA_LIB_DIR=/path/to/atlassian-jira/WEB-INF/lib \
+JIRA_CORE_JAR=/path/to/jira-core-11.3.1.jar \
+bash tools/tests/jira-project-read-platform.sh build/jira-project-read
+```
+
+Use a fresh output directory. Set `JACOCO_AGENT` to the JaCoCo runtime JAR
+to retain one execution file per namespace. Use only the `endpoint` class
+directory for whole-script reporting; neither the suite nor the fixture
+classes are product inputs. This optional platform run does not change the
+default CI coverage import or qualify export writes.
+
 ## What is covered
 
 ### The one distinction the whole report rests on

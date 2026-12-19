@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 const runner = fileURLToPath(new URL('../coverage.sh', import.meta.url))
+const abiLoader = fileURLToPath(new URL('./jira-coverage-abi.sh', import.meta.url))
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'groovy-coverage-test-'))
@@ -17,13 +18,27 @@ function fixture(t) {
   mkdirSync(jars)
   const suites = join(root, 'tools', 'tests')
   mkdirSync(suites, { recursive: true })
-  const suite = (name, profiles) => writeFileSync(join(suites, `${name}.sh`), `set -eu
+  const suite = (name, profiles, checks = '') => writeFileSync(join(suites, `${name}.sh`), `set -eu
 test -f "$JACOCO_AGENT"
+${checks}
 mkdir -p "$1/endpoint"
 for profile in ${profiles}; do touch "$1/$profile.exec"; done
 `)
   suite('spaceinfo-platform', 'javax jakarta both no-sal')
-  suite('jira-project-read-platform', 'javax jakarta')
+  suite('jira-project-read-platform', 'javax jakarta', `if [[ "$JIRA_LIB_DIR" != fixture ]]; then
+  test -f "$JIRA_CORE_JAR"
+  test -f "$JSM_API_JAR"
+  test -d "$JIRA_LIB_DIR"
+  [[ $(command -v java) == "$JAVA_HOME_21_X64/bin/java" ]]
+fi`)
+  writeFileSync(join(suites, 'jira-coverage-abi.sh'), `set -eu
+if [[ "$RUN" == download-fails ]]; then exit 43; fi
+mkdir -p "$1/lib"
+touch "$1/jira-core-11.3.1.jar" "$1/jira-servicedesk-api-11.3.8.jar"
+`)
+  const java21 = join(root, 'jdk21')
+  mkdirSync(join(java21, 'bin'), { recursive: true })
+  writeFileSync(join(java21, 'bin', 'java'), '#!/usr/bin/env bash\n', { mode: 0o755 })
   writeFileSync(join(jars, 'org.jacoco.agent-test-runtime.jar'), '')
   writeFileSync(join(jars, 'org.jacoco.cli-test-nodeps.jar'), '')
   const shim = (name, commands) => writeFileSync(join(bin, name), `#!/usr/bin/env bash\nset -eu\n${commands}\n`, { mode: 0o755 })
@@ -70,11 +85,11 @@ for profile in ${profiles}; do touch "$1/$profile.exec"; done
     fi
     shift
   done`)
-  return (run, jira = '') => {
+  return (run, { jira = '', github = '' } = {}) => {
     const result = spawnSync('bash', [runner], {
       cwd: root, encoding: 'utf8',
       env: { ...process.env, GROOVY_CP: 'fixture', JACOCO_DIR: jars, PATH: `${bin}${delimiter}${process.env.PATH}`, RUN: run,
-        JIRA_LIB_DIR: jira, JIRA_CORE_JAR: jira },
+        JIRA_LIB_DIR: jira, JIRA_CORE_JAR: jira, GITHUB_ACTIONS: github, JAVA_HOME_21_X64: java21 },
     })
     return { result, read: path => readFileSync(join(root, path), 'utf8') }
   }
@@ -88,11 +103,41 @@ test('platform reports enter the same atomic publication with all profile probes
   assert.equal(normal.result.status, 0, normal.result.stderr)
   const space = 'whole:dist/confluence/confluenceDCspaceInfo.groovy'
   assert.equal(normal.read('whole-reports.txt'), `${space}\n`)
-  const withJira = run('second', 'fixture')
+  const withJira = run('second', { jira: 'fixture' })
   assert.equal(withJira.result.status, 0, withJira.result.stderr)
   assert.equal(withJira.read('whole-reports.txt'), `${space}\n${space}\nwhole:dist/jira/jiraDCprojectConfig.groovy\n`)
   assert.deepEqual(withJira.read('platform-probes.txt').trim().split('\n').map(path => path.split('/').at(-1)),
     ['javax.exec', 'jakarta.exec', 'both.exec', 'no-sal.exec', 'javax.exec', 'jakarta.exec', 'both.exec', 'no-sal.exec', 'javax.exec', 'jakarta.exec'])
+})
+
+test('GitHub runs the pinned Jira matrix on Java 21 and a provisioning failure cannot publish', posix, t => {
+  const run = fixture(t)
+  const github = { github: 'true' }
+  const successful = run('first', github)
+  assert.equal(successful.result.status, 0, successful.result.stderr)
+  assert.match(successful.read('whole-reports.txt'), /whole:dist\/jira\/jiraDCprojectConfig\.groovy/)
+  const failed = run('download-fails', github)
+  assert.equal(failed.result.status, 43, failed.result.stderr)
+  assert.equal(failed.read('build/coverage/groovy.xml'), 'first\n')
+})
+
+test('the ABI loader refuses corrupted downloads before exposing a JAR', posix, t => {
+  const root = mkdtempSync(join(tmpdir(), 'jira-abi-test-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  mkdirSync(join(root, 'tools', 'tests'), { recursive: true })
+  writeFileSync(join(root, 'tools', 'tests', 'jira-coverage-abi.lock'),
+    `${'0'.repeat(64)} https://repo.maven.apache.org/maven2/fixture.jar\n`)
+  writeFileSync(join(root, 'curl'), `#!/usr/bin/env bash
+set -eu
+while [[ "$1" != -o ]]; do shift; done
+printf 'corrupt' > "$2"
+`, { mode: 0o755 })
+  const result = spawnSync('bash', [abiLoader, 'fixture-out'], {
+    cwd: root, encoding: 'utf8', env: { ...process.env, PATH: `${root}${delimiter}${process.env.PATH}` },
+  })
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /checksum mismatch: fixture\.jar/)
+  assert.throws(() => readFileSync(join(root, 'fixture-out', 'lib', 'fixture.jar')), { code: 'ENOENT' })
 })
 
 test('a second coverage invocation cannot inherit the first run’s probes or class dumps', posix, t => {

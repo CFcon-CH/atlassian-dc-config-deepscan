@@ -5,8 +5,8 @@
 # Needs: java, node, GROOVY_CP (the Groovy classpath, ':' or ';' separated, as
 # the CI workflows build it) and JACOCO_DIR (holding the JaCoCo agent and CLI
 # jars, org.jacoco.agent-*-runtime.jar and org.jacoco.cli-*-nodeps.jar).
-# SpaceInfo also needs javac. For Jira ProjectConfig, use Java 21 and supply
-# both JIRA_LIB_DIR (the Jira WEB-INF/lib) and JIRA_CORE_JAR (matching core).
+# SpaceInfo also needs javac. Outside GitHub Actions, Jira ProjectConfig needs
+# Java 21, JIRA_LIB_DIR (Jira WEB-INF/lib) and JIRA_CORE_JAR (matching core).
 # Run it from the repository root. A suite that fails fails the script.
 set -euo pipefail
 
@@ -114,6 +114,14 @@ platform_coverage() {
 platform_coverage spaceinfo-platform dist/confluence/confluenceDCspaceInfo.groovy javax jakarta both no-sal
 if [[ -n ${JIRA_LIB_DIR:-} || -n ${JIRA_CORE_JAR:-} ]]; then
   platform_coverage jira-project-read-platform dist/jira/jiraDCprojectConfig.groovy javax jakarta
+elif [[ ${GITHUB_ACTIONS:-} == true ]]; then
+  # Keep the rest of the coverage run on the workflow JDK; only Jira needs 21.
+  JAVA_21=${JAVA_HOME_21_X64:?GitHub runner must provide a Java 21 JDK}
+  abi="$OUT/jira-abi"
+  bash tools/tests/jira-coverage-abi.sh "$abi"
+  PATH="$JAVA_21/bin:$PATH" JAVA_HOME="$JAVA_21" JIRA_LIB_DIR="$abi/lib" \
+    JIRA_CORE_JAR="$abi/jira-core-11.3.1.jar" JSM_API_JAR="$abi/jira-servicedesk-api-11.3.8.jar" \
+    platform_coverage jira-project-read-platform dist/jira/jiraDCprojectConfig.groovy javax jakarta
 else
   printf '%s\n' 'Jira ProjectConfig platform coverage not run (JIRA_LIB_DIR and JIRA_CORE_JAR not set).'
 fi

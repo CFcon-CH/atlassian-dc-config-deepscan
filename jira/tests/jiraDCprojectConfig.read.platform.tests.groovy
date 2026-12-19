@@ -8,7 +8,10 @@ import com.atlassian.jira.issue.fields.config.manager.IssueTypeSchemeManager
 import com.atlassian.jira.issue.fields.config.manager.PrioritySchemeManager
 import com.atlassian.jira.issue.fields.layout.field.FieldLayoutManager
 import com.atlassian.jira.issue.fields.screen.issuetype.IssueTypeScreenSchemeManager
+import com.atlassian.jira.issue.issuetype.IssueType
 import com.atlassian.jira.issue.security.IssueSecuritySchemeManager
+import com.atlassian.jira.issue.status.Status
+import com.atlassian.jira.issue.status.category.StatusCategory
 import com.atlassian.jira.notification.NotificationSchemeManager
 import com.atlassian.jira.permission.PermissionSchemeManager
 import com.atlassian.jira.project.Project
@@ -20,10 +23,16 @@ import com.atlassian.jira.project.version.VersionManager
 import com.atlassian.jira.security.JiraAuthenticationContext
 import com.atlassian.jira.security.roles.ProjectRoleManager
 import com.atlassian.jira.util.BuildUtilsInfo
+import com.atlassian.jira.workflow.AssignableWorkflowScheme
+import com.atlassian.jira.workflow.JiraWorkflow
 import com.atlassian.jira.workflow.WorkflowManager
 import com.atlassian.jira.workflow.WorkflowSchemeManager
 import com.atlassian.sal.api.pluginsettings.PluginSettingsFactory
 import com.onresolve.scriptrunner.runner.rest.common.CustomEndpointDelegate
+import com.opensymphony.workflow.loader.ActionDescriptor
+import com.opensymphony.workflow.loader.DescriptorFactory
+import com.opensymphony.workflow.loader.StepDescriptor
+import com.opensymphony.workflow.loader.WorkflowDescriptor
 import groovy.json.JsonSlurper
 import groovy.transform.TypeChecked
 import platform.fixture.http.RestFixture
@@ -197,6 +206,7 @@ final class ProjectConfigPlatformSuite {
             assert components.get('diagnostics') == ['Read failed: IllegalStateException - component catalogue unavailable']
             assert !components.containsKey('children')
             assert !report.containsKey('serviceDesk')
+            assertWorkflow(report.get('workflowScheme'))
         }
     }
 
@@ -208,13 +218,22 @@ final class ProjectConfigPlatformSuite {
             getProjectLead: null, getAssigneeType: 0L, getProjectTypeKey: new ProjectTypeKey('software'),
             getProjectCategoryObject: null, getAvatar: null, getCreatedAt: null, getLastUpdatedAt: null,
             getLastUpdatedBy: null, isArchived: false])
-        // Qualify one complete section and one failed read. Unrelated services are
+        // Qualify successful sections alongside a failed read. Unrelated services are
         // explicitly absent; an unexpected lookup or write fails the fixture.
         fixture.expect('ProjectManager.getProjectObjByKeyIgnoreCase', ['dev'], project)
-        for (Class manager : [ProjectTypeManager, JiraAuthenticationContext, IssueTypeSchemeManager,
-            IssueTypeScreenSchemeManager, FieldLayoutManager, CustomFieldManager, OptionsManager,
-            PrioritySchemeManager, WorkflowSchemeManager, WorkflowManager, PermissionSchemeManager,
-            NotificationSchemeManager, IssueSecuritySchemeManager, ProjectRoleManager]) {
+        for (Class manager : [ProjectTypeManager, JiraAuthenticationContext]) {
+            fixture.expect('Worker.getComponent', [manager], null)
+        }
+        IssueTypeSchemeManager typeManager = fixture.proxy(IssueTypeSchemeManager)
+        fixture.expect('Worker.getComponent', [IssueTypeSchemeManager], typeManager)
+        fixture.expect('IssueTypeSchemeManager.getConfigScheme', [project], null)
+        for (Class manager : [IssueTypeScreenSchemeManager, FieldLayoutManager, CustomFieldManager,
+            OptionsManager, PrioritySchemeManager]) {
+            fixture.expect('Worker.getComponent', [manager], null)
+        }
+        expectWorkflow(fixture, project, typeManager)
+        for (Class manager : [PermissionSchemeManager, NotificationSchemeManager, IssueSecuritySchemeManager,
+            ProjectRoleManager]) {
             fixture.expect('Worker.getComponent', [manager], null)
         }
         fixture.expect('Worker.getComponent', [VersionManager], fixture.proxy(VersionManager))
@@ -234,6 +253,66 @@ final class ProjectConfigPlatformSuite {
             assert byKind.put((String) section.get('kind'), section) == null
         }
         return byKind
+    }
+
+    private static void expectWorkflow(JiraProjectRead fixture, Project project, IssueTypeSchemeManager typeManager) {
+        Map<String, String> mappings = new LinkedHashMap<String, String>()
+        mappings.put(null, 'Delivery flow')
+        mappings.put('retired-type', 'Old flow')
+        AssignableWorkflowScheme scheme = getters(AssignableWorkflowScheme, [getName: 'Delivery', getId: 61L,
+            getDescription: 'Default delivery workflow', getMappings: mappings, getActualDefaultWorkflow: 'Delivery flow'])
+        IssueType task = getters(IssueType, [getId: 'task', getName: 'Task'])
+        StatusCategory category = getters(StatusCategory, [getName: 'In Progress'])
+        Status status = getters(Status, [getId: 'work', getName: 'In progress', getStatusCategory: category])
+        DescriptorFactory factory = DescriptorFactory.getFactory()
+        StepDescriptor step = factory.createStepDescriptor()
+        step.setId(14)
+        step.getMetaAttributes().put('jira.status.id', 'work')
+        ActionDescriptor action = factory.createActionDescriptor()
+        action.setId(27)
+        action.setName('Refresh')
+        action.setUnconditionalResult(factory.createResultDescriptor())
+        WorkflowDescriptor descriptor = factory.createWorkflowDescriptor()
+        descriptor.getGlobalActions().add(action)
+
+        fixture.expect('Worker.getComponent', [WorkflowSchemeManager], fixture.proxy(WorkflowSchemeManager))
+        fixture.expect('Worker.getComponent', [WorkflowManager], fixture.proxy(WorkflowManager))
+        fixture.expect('WorkflowSchemeManager.getWorkflowSchemeObj', [project], scheme)
+        fixture.expect('Worker.getComponent', [IssueTypeSchemeManager], typeManager)
+        fixture.expect('IssueTypeSchemeManager.getIssueTypesForProject', [project], [task])
+        fixture.expect('WorkflowSchemeManager.hasDraft', [scheme], false)
+        fixture.expect('WorkflowManager.getWorkflow', ['Delivery flow'], fixture.proxy(JiraWorkflow))
+        fixture.expect('JiraWorkflow.isActive', [], true)
+        fixture.expect('JiraWorkflow.isSystemWorkflow', [], false)
+        fixture.expect('JiraWorkflow.hasDraftWorkflow', [], false)
+        fixture.expect('JiraWorkflow.getDescription', [], null)
+        fixture.expect('JiraWorkflow.getLinkedStatusObjects', [], [status])
+        fixture.expect('JiraWorkflow.getLinkedStep', [status], step)
+        fixture.expect('JiraWorkflow.getDescriptor', [], descriptor)
+        fixture.expect('JiraWorkflow.getDescriptor', [], descriptor)
+        fixture.expect('WorkflowManager.getWorkflow', ['Old flow'], null)
+    }
+
+    private static void assertWorkflow(Map scheme) {
+        assert scheme.get('label') == 'Workflows: Delivery'
+        List<Map> layers = (List<Map>) scheme.get('children')
+        assert layers.collect { Map node -> node.get('label') } == ['Unpublished draft',
+            'Layer: default (every other issue type)', 'Layer: issue type retired-type']
+        assert layers.first().get('state') == 'absent'
+        Map workflow = ((List<Map>) layers[1].get('children')).first()
+        assert workflow.get('value') == 'active, custom'
+        List<Map> nodes = (List<Map>) workflow.get('children')
+        Map status = nodes.first()
+        assert status.get('value') == 'category In Progress'
+        List<Map> statusChildren = (List<Map>) status.get('children')
+        assert statusChildren.first().get('value') == 'jira.status.id = work'
+        assert statusChildren.last().get('state') == 'read'
+        assert statusChildren.last().get('value').toString().contains('1 global or initial transition')
+        Map action = ((List<Map>) nodes.last().get('children')).first()
+        assert action.get('label') == 'Transition: Refresh'
+        assert action.get('value') == 'stays in the status it started from'
+        assert ((List<String>) layers.last().get('notes')).first().contains('not in the issue type scheme')
+        assert ((List<Map>) layers.last().get('children')).first().get('state') == 'unreadable'
     }
 
     private static Version version(Long id, String name, boolean released, boolean archived, Long sequence, String description) {

@@ -246,12 +246,19 @@ export function merge(root, built, reports, executableLines, read) {
 const escapeXml = text => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
 const byText = (left, right) => Number(left > right) - Number(left < right)
 
-export function genericXml(sources) {
+export function genericXml(sources, branches = new Map()) {
   const out = ['<coverage version="1">']
-  for (const path of [...sources.keys()].sort(byText)) {
+  const paths = new Set([...sources.keys(), ...branches.keys()])
+  for (const path of [...paths].sort(byText)) {
     out.push(`  <file path="${escapeXml(path)}">`)
-    for (const [nr, covered] of [...sources.get(path).entries()].sort((left, right) => left[0] - right[0])) {
-      out.push(`    <lineToCover lineNumber="${nr}" covered="${covered}"/>`)
+    const lines = sources.get(path) ?? new Map()
+    const conditions = branches.get(path) ?? new Map()
+    const numbers = new Set([...lines.keys(), ...conditions.keys()])
+    for (const nr of [...numbers].sort((left, right) => left - right)) {
+      const decision = conditions.get(nr)
+      const covered = lines.get(nr) === true || decision?.executed === true
+      const counts = decision ? ` branchesToCover="${decision.total}" coveredBranches="${decision.covered}"` : ''
+      out.push(`    <lineToCover lineNumber="${nr}" covered="${covered}"${counts}/>`)
     }
     out.push('  </file>')
   }

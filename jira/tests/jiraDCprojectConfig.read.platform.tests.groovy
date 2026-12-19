@@ -288,6 +288,8 @@ final class ProjectConfigPlatformSuite {
         assert filtered.size() == 2
         assert filtered.last().get('kind') == 'filtered'
         assert filtered.last().get('value') == '2 released or archived versions are not shown'
+        assertIssueTypes(all.get('issueTypeScheme'))
+        assert active.get('issueTypeScheme').get('state') == 'absent'
         assertScreenScheme(all.get('issueTypeScreenScheme'))
         assertFieldLayout(all.get('fieldConfigurationScheme'))
         assertCustomFields(all.get('customFields'))
@@ -613,11 +615,12 @@ final class ProjectConfigPlatformSuite {
         if (projectType != null) fixture.expect('Worker.getComponent', [ProjectTypeManager], null)
         fixture.expect('Worker.getComponent', [JiraAuthenticationContext], null)
         IssueTypeSchemeManager typeManager = fixture.proxy(IssueTypeSchemeManager)
-        fixture.expect('Worker.getComponent', [IssueTypeSchemeManager], typeManager)
-        fixture.expect('IssueTypeSchemeManager.getConfigScheme', [project], null)
+        IssueType task = issueType('task', 'Task', false, 'Work to be delivered')
+        List<IssueType> issueTypes = [task, issueType('story', 'Story', false, null),
+            issueType('orphan', 'Unmapped', true, 'Child of another issue'), issueType('failed', 'Unavailable', false, null)]
+        expectIssueTypes(fixture, project, typeManager, issueTypes, hasFormConfiguration)
         expectScreens(fixture, project, hasFormConfiguration)
-        IssueType task = getters(IssueType, [getId: 'task', getName: 'Task'])
-        expectFieldLayouts(fixture, project, typeManager, task, hasFormConfiguration)
+        expectFieldLayouts(fixture, project, typeManager, issueTypes, hasFormConfiguration)
         expectCustomFields(fixture, project, task, hasFormConfiguration)
         expectPriorities(fixture, project, hasFormConfiguration)
         expectWorkflow(fixture, project, typeManager, task, hasFormConfiguration)
@@ -644,6 +647,35 @@ final class ProjectConfigPlatformSuite {
             assert byKind.put((String) section.get('kind'), section) == null
         }
         return byKind
+    }
+
+    private static IssueType issueType(String id, String name, boolean child, String description) {
+        return getters(IssueType, [getId: id, getName: name, isSubTask: child, getDescription: description])
+    }
+
+    private static void expectIssueTypes(JiraProjectRead fixture, Project project, IssueTypeSchemeManager manager,
+                                         List<IssueType> issueTypes, boolean available) {
+        fixture.expect('Worker.getComponent', [IssueTypeSchemeManager], manager)
+        FieldConfigScheme scheme = available ? getters(FieldConfigScheme,
+            [getId: 56L, getName: 'Delivery types', getDescription: 'Types for delivery work']) : null
+        fixture.expect('IssueTypeSchemeManager.getConfigScheme', [project], scheme)
+        if (available) {
+            fixture.expect('IssueTypeSchemeManager.getDefaultIssueType', [project], issueTypes[1])
+            fixture.expect('IssueTypeSchemeManager.getIssueTypesForProject', [project], issueTypes)
+        }
+    }
+
+    private static void assertIssueTypes(Map section) {
+        assert section.get('id') == '56'
+        assert section.get('label') == 'Issue types: Delivery types'
+        assert section.get('value') == 'Types for delivery work'
+        Map defaultType = nodesOfKind(section, 'issueTypeDefault').first()
+        assert defaultType.get('id') == 'story' && defaultType.get('value') == 'Story'
+        List<Map> types = nodesOfKind(section, 'issueType')
+        assert types.collect { Map node -> node.get('id') } == ['task', 'story', 'orphan', 'failed']
+        assert types.collect { Map node -> node.get('value') } == ['standard', 'standard', 'sub-task', 'standard']
+        assert nodesOfKind(types[2], 'issueTypeDescription').first().get('value') == 'Child of another issue'
+        assert !types[1].containsKey('children')
     }
 
     private static void expectCustomFields(JiraProjectRead fixture, Project project, IssueType task, boolean available) {
@@ -832,21 +864,18 @@ final class ProjectConfigPlatformSuite {
     }
 
     private static void expectFieldLayouts(JiraProjectRead fixture, Project project, IssueTypeSchemeManager typeManager,
-                                           IssueType task, boolean available) {
+                                           List<IssueType> issueTypes, boolean available) {
         fixture.expect('Worker.getComponent', [FieldLayoutManager], available ? fixture.proxy(FieldLayoutManager) : null)
         if (!available) return
         FieldConfigurationScheme scheme = getters(FieldConfigurationScheme, [getId: 58L, getName: 'Editorial fields',
             getDescription: 'Used for authored work'])
-        IssueType story = getters(IssueType, [getId: 'story', getName: 'Story'])
-        IssueType orphan = getters(IssueType, [getId: 'orphan', getName: 'Unmapped'])
-        IssueType failed = getters(IssueType, [getId: 'failed', getName: 'Unavailable'])
         FieldLayoutItem summary = layoutItem('Summary', true, false, 'What changed?')
         FieldLayoutItem privateNote = layoutItem('Private note', false, true, null)
         FieldLayout layout = getters(FieldLayout, [getId: 59L, getName: 'Authoring', getDescription: 'Common field layout',
             getFieldLayoutItems: [summary, privateNote]])
         fixture.expect('FieldLayoutManager.getFieldConfigurationScheme', [project], scheme)
         fixture.expect('Worker.getComponent', [IssueTypeSchemeManager], typeManager)
-        fixture.expect('IssueTypeSchemeManager.getIssueTypesForProject', [project], [task, story, orphan, failed])
+        fixture.expect('IssueTypeSchemeManager.getIssueTypesForProject', [project], issueTypes)
         fixture.expect('FieldLayoutManager.getFieldLayout', [project, 'task'], layout)
         fixture.expect('FieldLayoutManager.getFieldLayout', [project, 'story'], layout)
         fixture.expect('FieldLayoutManager.getFieldLayout', [project, 'orphan'], null)

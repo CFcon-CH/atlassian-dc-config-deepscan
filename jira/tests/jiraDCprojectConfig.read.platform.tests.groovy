@@ -259,8 +259,7 @@ final class ProjectConfigPlatformSuite {
             fixture.expect('Worker.getOSGiComponentInstanceOfType', [portalService], fixture.proxy(portalService))
             fixture.expect('PortalService.getPortalForProject', [user, project],
                 getters(jsm.loadClass(api + 'portal.Portal'), [getId: 18, getName: 'Help & Support', getDescription: 'For our customers']))
-            expectJsmPlugin(fixture, plugin)
-            fixture.expect('Worker.getOSGiComponentInstanceOfType', [jsm.loadClass(api + 'requesttype.RequestTypeService')], null)
+            expectJsmRequestTypes(fixture, jsm, plugin, user)
             expectJsmQueues(fixture, jsm, plugin, user)
             expectJsmPlugin(fixture, plugin)
             fixture.expect('Worker.getOSGiComponentInstanceOfType', [jsm.loadClass(api + 'sla.metrics.TimeMetricService')], null)
@@ -272,7 +271,7 @@ final class ProjectConfigPlatformSuite {
         Map portal = sections.first()
         assert portal.get('id') == '18' && portal.get('value') == 'Help & Support'
         assert ((List<Map>) portal.get('children')).first().get('value') == 'For our customers'
-        assert sections[1].get('state') == 'unreadable'
+        assertRequestTypes(sections[1])
         assert sections[3].get('state') == 'unreadable'
         Map queues = sections[2]
         assert queues.get('state') == 'truncated'
@@ -291,19 +290,80 @@ final class ProjectConfigPlatformSuite {
         Object queue = getters(jsm.loadClass(api + 'queue.Queue'), [getId: 22, getName: 'Waiting for support',
             getJql: 'project = DEV', getFields: ['key', 'summary']])
         Object response = getters(jsm.loadClass(api + 'util.paging.PagedResponse'), [getResults: [queue], hasNextPage: true])
-        Class page = jsm.loadClass(api + 'util.paging.SimplePagedRequest')
         expectJsmPlugin(fixture, plugin)
         fixture.expect('Worker.getOSGiComponentInstanceOfType', [service], fixture.proxy(service))
         fixture.expect('QueueService.newQueueQueryBuilder', [], builder)
         fixture.expect('Builder.serviceDeskId', [17], builder)
         fixture.expect('Builder.includeIssueCount', [false], builder)
+        expectJsmPage(fixture, jsm, plugin, builder)
+        fixture.expect('Builder.build', [], query)
+        fixture.expect('QueueService.getQueues', [user, query], response)
+    }
+
+    private static void expectJsmRequestTypes(JiraProjectRead fixture, URLClassLoader jsm, Plugin plugin, ApplicationUser user) {
+        String pkg = 'com.atlassian.servicedesk.api.requesttype.'
+        Class service = jsm.loadClass(pkg + 'RequestTypeService')
+        Object builder = fixture.proxy(jsm.loadClass(pkg + 'RequestTypeQuery$Builder'))
+        Object query = getters(jsm.loadClass(pkg + 'RequestTypeQuery'), [serviceDesk: Optional.of(17)])
+        Object group = getters(jsm.loadClass(pkg + 'RequestTypeGroup'), [getName: 'Access'])
+        Object restricted = jsm.loadClass(pkg + 'RequestTypeRestrictionStatus').getField('RESTRICTED').get(null)
+        Object type = getters(jsm.loadClass(pkg + 'RequestType'), [getId: 23, getName: 'New access', getDescription: 'Join a team',
+            getHelpText: null, getIssueTypeId: 301L, getGroups: [group], getRestrictionStatus: restricted])
+        Class paged = jsm.loadClass('com.atlassian.servicedesk.api.util.paging.PagedResponse')
+        Object response = getters(paged, [getResults: [type], hasNextPage: false])
+        expectJsmPlugin(fixture, plugin)
+        fixture.expect('Worker.getOSGiComponentInstanceOfType', [service], fixture.proxy(service))
+        fixture.expect('RequestTypeService.newQueryBuilder', [], builder)
+        fixture.expect('Builder.serviceDesk', [17], builder)
+        expectJsmPage(fixture, jsm, plugin, builder)
+        fixture.expect('Builder.build', [], query)
+        fixture.expect('RequestTypeService.getRequestTypes', [user, query], response)
+        expectJsmRequestFields(fixture, jsm, plugin, user)
+    }
+
+    private static void expectJsmRequestFields(JiraProjectRead fixture, URLClassLoader jsm, Plugin plugin, ApplicationUser user) {
+        String pkg = 'com.atlassian.servicedesk.api.field.'
+        Class service = jsm.loadClass(pkg + 'RequestTypeFieldService')
+        Object builder = fixture.proxy(jsm.loadClass(pkg + 'RequestTypeFieldQuery$Builder'))
+        Object query = getters(jsm.loadClass(pkg + 'RequestTypeFieldQuery'), [serviceDesk: 17, requestType: 23])
+        Object fieldId = jsm.loadClass(pkg + 'FieldId').getMethod('withId', String).invoke(null, 'customfield_25000')
+        Object option = getters(jsm.loadClass(pkg + 'RequestTypeFieldValue'), [label: 'Production'])
+        Object field = getters(jsm.loadClass(pkg + 'RequestTypeField'), [fieldId: fieldId, name: 'Environment',
+            required: true, description: 'Target system', validValues: [option]])
+        Object meta = getters(jsm.loadClass(pkg + 'CustomerRequestCreateMeta'), [canRaiseOnBehalfOf: false,
+            canAddRequestParticipants: true, requestTypeFields: [field]])
+        expectJsmPlugin(fixture, plugin)
+        fixture.expect('Worker.getOSGiComponentInstanceOfType', [service], fixture.proxy(service))
+        fixture.expect('RequestTypeFieldService.newQueryBuilder', [], builder)
+        fixture.expect('Builder.serviceDesk', [17], builder)
+        fixture.expect('Builder.requestType', [23], builder)
+        fixture.expect('Builder.build', [], query)
+        fixture.expect('RequestTypeFieldService.getCustomerRequestCreateMeta', [user, query], meta)
+    }
+
+    private static void expectJsmPage(JiraProjectRead fixture, URLClassLoader jsm, Plugin plugin, Object builder) {
+        Class page = jsm.loadClass('com.atlassian.servicedesk.api.util.paging.SimplePagedRequest')
         expectJsmPlugin(fixture, plugin)
         fixture.expectMatching('Builder.pagedRequest', { List<?> args ->
             args.size() == 1 && page.isInstance(args.first()) &&
                 page.getMethod('getStart').invoke(args.first()) == 0 && page.getMethod('getLimit').invoke(args.first()) == 100
         }, builder)
-        fixture.expect('Builder.build', [], query)
-        fixture.expect('QueueService.getQueues', [user, query], response)
+    }
+
+    private static void assertRequestTypes(Map section) {
+        assert section.get('state') == 'read' && section.get('value') == '1 request type'
+        Map type = ((List<Map>) section.get('children')).first()
+        assert type.get('id') == '23' && type.get('label') == 'New access'
+        List<Map> children = (List<Map>) type.get('children')
+        assert children.collect { Map node -> node.get('label') } == ['Description', 'Help text', 'Raises issue type',
+            'Portal groups', 'Visibility', 'Fields on the customer form']
+        assert children[0].get('value') == 'Join a team'
+        assert children[1].get('state') == 'absent'
+        assert children[2].get('id') == '301' && children[2].get('value') == 'Issue type 301'
+        assert children[3].get('value') == 'Access' && children[4].get('value') == 'RESTRICTED'
+        assert children[5].get('value') == '1 field, raise on behalf of: no, add participants: yes'
+        Map field = ((List<Map>) children[5].get('children')).first()
+        assert field.get('label') == 'Environment' && field.get('value') == 'required - Target system - values: Production'
     }
 
     private static void expectJsmPlugin(JiraProjectRead fixture, Plugin plugin) {

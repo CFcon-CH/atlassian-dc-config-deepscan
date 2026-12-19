@@ -278,7 +278,9 @@ function write(path, text) {
 }
 
 function wholeReport(endpoint, xml) {
-  if (!ENDPOINTS.some(entry => entry.output === endpoint)) fail(`unknown whole endpoint: ${endpoint}`)
+  const known = ENDPOINTS.some(entry => entry.output === endpoint) ||
+    CUTS.some(entry => entry.output === endpoint && SCRIPT_PATHS[basename(endpoint)] === endpoint)
+  if (!known) fail(`unknown whole endpoint: ${endpoint}`)
   const files = parseJacoco(xml)
   const [file] = files
   if (files.length !== 1 || file.pkg !== '' || file.name !== basename(endpoint) || file.lines.length === 0) {

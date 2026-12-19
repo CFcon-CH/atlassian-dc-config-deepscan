@@ -42,6 +42,14 @@ abstract class CustomEndpointDelegate extends Script {
         registerWithArity('spaceConfigProbe', config, handler, 2, 2)
     }
 
+    void userMacros(Map<String, ?> config, Closure<?> handler) {
+        Object verb = config.get('httpMethod')
+        if (verb != 'GET' && verb != 'POST') {
+            throw new IllegalArgumentException('Unexpected userMacros verb: ' + verb)
+        }
+        registerWithArity('userMacros', config, handler, 2, 2)
+    }
+
     void projectConfig(Map<String, ?> config, Closure<?> handler) {
         Object verb = config.get('httpMethod')
         if (verb == 'GET') {

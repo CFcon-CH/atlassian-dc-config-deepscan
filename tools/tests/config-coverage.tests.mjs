@@ -398,6 +398,26 @@ test('validates whole report identity before mapping it to maintained source', (
   }
 })
 
+test('maps whole standalone endpoint lines beyond its offline cut', () => {
+  const dir = scratchDir()
+  try {
+    const path = 'confluence/userMacroDeepScan.groovy'
+    const cut = CUTS.find(entry => entry.output === path)
+    const lines = readFileSync(join(repoRoot, path), 'utf8').split('\n')
+    const { end } = blockRange(lines, cut)
+    const line = lines.findIndex((text, index) => index >= end && text.startsWith('userMacros(httpMethod:')) + 1
+    assert.ok(line > end)
+    const input = join(dir, 'whole.xml')
+    const output = join(dir, 'out.xml')
+    writeFileSync(input, `<report><package name=""><sourcefile name="userMacroDeepScan.groovy"><line nr="${line}" mi="0" ci="1"/></sourcefile></package></report>`)
+    run(['report', output, `whole:${path}=${input}`], repoRoot, () => {})
+    assert.ok(readFileSync(output, 'utf8').includes(`<file path="${path}">\n    <lineToCover lineNumber="${line}" covered="true"/>`))
+    expectFailure(() => run(['report', output, `whole:other/userMacroDeepScan.groovy=${input}`], repoRoot), /unknown whole endpoint/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('refuses what it cannot do', () => {
   expectFailure(() => run(['cut', 'dist/confluence/tools/spaceConfigReachabilityProbe.groovy', 'x'], repoRoot),
     /has no offline suite to cut for/)

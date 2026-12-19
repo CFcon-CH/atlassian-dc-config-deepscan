@@ -180,6 +180,8 @@ final class SpaceConfigPlatformSuite {
         minimalExportCreatesOrRejectsOverview(endpoint, fixture, false)
         for (FullExport result : FullExport.values()) fullExportRequiresReadbackAndCommit(endpoint, fixture, result)
         detailExportRefusesUnverifiedDestination(endpoint, fixture)
+        detailExportReadsBackNewParentBeforeWritingChild(endpoint, fixture, true)
+        detailExportReadsBackNewParentBeforeWritingChild(endpoint, fixture, false)
         rebuildRejectsWrongSpaceOrUnreadableChildren(endpoint, fixture)
         macroUsagePreservesPartialLowerBounds(endpoint, fixture)
         permissionGrantsStayScopedAndAttributed(endpoint, fixture)
@@ -760,6 +762,73 @@ final class SpaceConfigPlatformSuite {
                     assert manual.bodyAsString == '<p>Existing author text must survive.</p>'
                 }
             }
+        }
+    }
+
+    private static void detailExportReadsBackNewParentBeforeWritingChild(CustomEndpointDelegate endpoint,
+                                                                         RestFixture fixture, boolean parentReadable) {
+        Space space = new Space('DOC')
+        RecordingTransaction transaction = new RecordingTransaction(null)
+        Map<String, Page> saved = new LinkedHashMap<String, Page>()
+        List<String> calls = new ArrayList<String>()
+        PageService pages = [getTitleAndSpaceKeyPageLocator: { String key, String title ->
+            assert transaction.active && key == 'DOC'
+            calls.add('lookup ' + title)
+            return { -> title == 'New overview' && !parentReadable ? null : saved.get(title) } as PageLocator
+        }, getIdPageLocator: { long id ->
+            assert transaction.active && id == 81L
+            calls.add('lookup overview by ID')
+            return { -> saved.get('New overview') } as PageLocator
+        }] as PageService
+        PageManager manager = [saveContentEntity: { Object... arguments ->
+            assert transaction.active && arguments.last().is(DefaultSaveContext.SUPPRESS_NOTIFICATIONS)
+            Page written = (Page) arguments[0]
+            assert written.space.is(space)
+            if (arguments.length == 3) {
+                Page original = (Page) arguments[1]
+                assert written.is(saved.get('New overview')) && !original.is(written)
+                assert original.id == 81L && original.version == 1
+                assert written.bodyAsString.contains('Snapshot')
+                written.setVersion(2)
+                calls.add('update overview')
+            } else {
+                assert arguments.length == 2 && written.version == 1 && !saved.containsKey(written.title)
+                if (written.title == 'New overview') {
+                    assert written.parent == null
+                    written.setId(81L)
+                } else {
+                    Page parent = saved.get('New overview')
+                    assert parentReadable && written.title == 'Snapshot' && written.parent.is(parent)
+                    assert written.ancestors == [parent] && parent.children == [written]
+                    written.setId(82L)
+                }
+                saved.put(written.title, written)
+                calls.add('create ' + written.title)
+            }
+        }] as PageManager
+        Components components = new Components()
+        components.values.put(PageService, pages)
+        components.values.put(PageManager, manager)
+        components.values.put(TransactionTemplate, transaction)
+        components.values.put(SpaceService, [getKeySpaceLocator: { String key ->
+            assert transaction.active && key == 'DOC'
+            return { -> space } as SpaceLocator
+        }] as SpaceService)
+        String request = '{"spaceKey":"DOC","title":"Snapshot","parentTitle":"New overview",' +
+            '"space":{"key":"DOC"},"sections":[{"kind":"details","label":"Details","children":[]}]}'
+        Map<?, ?> reply = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), parentReadable ? 200 : 500)
+        List<String> initial = ['lookup Snapshot', 'lookup New overview', 'create New overview', 'lookup New overview']
+        if (parentReadable) {
+            assert reply.get('written') == true && reply.get('parentAction') == 'created' && reply.get('parentApplied') == 'true'
+            assert reply.get('parentPageId') == '81' && reply.get('pageId') == '82'
+            assert ((Map<?, ?>) reply.get('overview')).get('state') == 'updated'
+            assert transaction.committed == 1 && transaction.rejected == 0
+            assert calls == initial + ['create Snapshot', 'lookup Snapshot', 'lookup overview by ID', 'update overview', 'lookup overview by ID']
+        } else {
+            assert reply.get('written') == false && reply.get('stage') == 'parent'
+            assert reply.get('error').toString().contains('not readable after the save')
+            assert saved.keySet() == (['New overview'] as Set<String>) && calls == initial
+            assert transaction.committed == 0 && transaction.rejected == 1
         }
     }
 

@@ -1095,12 +1095,22 @@ final class SpaceConfigPlatformSuite {
     }
 
     private static void rejectedExportsDoNotResolveWriteServices(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        String longTitle = 'x' * 256
+        String tooMany = (1..5001).collect { int index -> '"S' + Integer.toString(index) + '"' }.join(',')
+        String minimal = '{"action":"minimal","spaceKey":"DOC","parentPageId":"42","keys":'
+        String detail = '{"spaceKey":"DOC","title":"'
         Map<String, String> rejected = [
             '{"action":"minimal"}': 'No space was selected',
             '{"action":"minimal","spaceKey":"DOC","parentPageId":"42","parentTitle":"Another"}':
                 'exactly one of the two',
             '{"action":"minimal","spaceKey":"DOC","parentPageId":"not an id"}': 'is not a number',
+            ('{"action":"minimal","spaceKey":"DOC","parentTitle":"' + longTitle + '"}'): 'overview page title exceeds 255',
+            (minimal + '[]}'): 'No space was selected for the minimal table',
+            (minimal + '[' + tooMany + ']}'): 'More than 5000 spaces in one request',
             '{"spaceKey":"DOC"}': 'No page title was given',
+            '{"title":"Snapshot"}': 'No space was selected',
+            (detail + longTitle + '"}'): 'page title exceeds 255',
+            (detail + 'Snapshot","parentTitle":"' + longTitle + '"}'): 'parent page title exceeds 255',
             '{"spaceKey":"DOC","title":"Export without sections"}': 'carries no section',
         ]
         for (Map.Entry<String, String> rejectedRequest : rejected.entrySet()) {

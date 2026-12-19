@@ -25,6 +25,9 @@ The full ProjectConfig GET also compares both `includeInactive` settings on
 one project with active, released and archived versions. It checks the version
 order and hidden-count notice, while a component catalogue failure remains an
 unreadable section rather than deleting the successful version results.
+An OSWorkflow descriptor from the Jira distribution exercises the default
+workflow layer and a global transition. An obsolete mapping to an unreadable
+workflow is reported separately; the default layer is not duplicated.
 
 Use JDK 21, the Groovy 3.0.21 classpath, the `atlassian-jira/WEB-INF/lib`
 directory from [Jira Software Data Center 11.3.1](https://product-downloads.atlassian.com/software/jira/downloads/atlassian-jira-software-11.3.1.tar.gz),

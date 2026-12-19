@@ -137,6 +137,28 @@ test('maps JaCoCo lines of the block to the file and line they came from', () =>
   assert.equal(reported, 4 + 2 + 1 + 3)
 })
 
+test('whole reports add product hits without crediting a cut suite’s trailing lines', () => {
+  const built = buildAll(repoRoot)
+  const jira = built.find(result => result.output === JIRA.output)
+  const { start, end } = blockRange(jira.text.split('\n'), JIRA)
+  const code = text => text.startsWith('return ')
+  const inside = lineWhere(jira, start, end, code)
+  const hit = lineWhere(jira, end + 1, Infinity, code)
+  const miss = lineWhere(jira, hit + 1, Infinity, code)
+  const name = 'jiraDCprojectConfig.groovy'
+  const cut = { pkg: '', name, lines: [inside, miss].map(nr => ({ nr, covered: true })) }
+  const whole = { pkg: '', name, whole: true, lines: [{ nr: hit, covered: true }, { nr: miss, covered: false }] }
+  const statementLines = { [JIRA.output]: `${inside}\n${hit}\n${miss}\n` }
+  for (const reports of [[cut, whole], [whole, cut]]) {
+    const result = merge(repoRoot, built, reports, statementLines, text => text)
+    const covered = nr => {
+      const { path, line } = jira.origins[nr - 1]
+      return result.get(path).get(line)
+    }
+    assert.deepEqual([covered(inside), covered(hit), covered(miss)], [true, true, false])
+  }
+})
+
 test('the command-line tools with a suite are reported under their own paths', () => {
   const tools = ['config-overview-typecheck', 'executable-lines', 'parsecheck', 'scopecheck']
   assert.deepEqual(Object.keys(SCRIPT_PATHS).filter(name => !name.startsWith('userMacro')),
@@ -331,6 +353,32 @@ test('cut and report from the command line', () => {
       '1/1 tools/executable-lines.groovy',
       `COVERAGE 1/2 lines in 2 files -> ${report}`,
     ])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('validates whole report identity before mapping it to maintained source', () => {
+  const dir = scratchDir()
+  try {
+    const report = join(dir, 'out.xml')
+    const input = join(dir, 'whole.xml')
+    const tag = `whole:${JIRA.output}=${input}`
+    const reportFor = (name, pkg = '', lines = '<line nr="1" mi="1" ci="0"/>') =>
+      `<report><package name="${pkg}"><sourcefile name="${name}">${lines}</sourcefile></package></report>`
+    for (const xml of ['<report/>', reportFor('other.groovy'), reportFor('jiraDCprojectConfig.groovy', 'other'),
+      reportFor('jiraDCprojectConfig.groovy', '', '')]) {
+      writeFileSync(input, xml)
+      expectFailure(() => run(['report', report, tag], repoRoot), /expected only the measured source/)
+    }
+    const jira = buildAll(repoRoot).find(result => result.output === JIRA.output)
+    const { end } = blockRange(jira.text.split('\n'), JIRA)
+    const hit = lineWhere(jira, end + 1, Infinity, text => text.startsWith('return '))
+    writeFileSync(input, reportFor('jiraDCprojectConfig.groovy', '', `<line nr="${hit}" mi="0" ci="1"/>`))
+    expectFailure(() => run(['report', report, `whole:dist/unknown.groovy=${input}`], repoRoot), /unknown whole endpoint/)
+    run(['report', report, tag], repoRoot, () => {})
+    const { path, line } = jira.origins[hit - 1]
+    assert.ok(readFileSync(report, 'utf8').includes(`<file path="${path}">\n    <lineToCover lineNumber="${line}" covered="true"/>`))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

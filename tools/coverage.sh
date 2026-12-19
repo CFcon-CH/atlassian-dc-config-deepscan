@@ -76,6 +76,10 @@ done
 # The tool that finds those lines has its own suite.
 covered executable-lines "*" "" tools/tests/executable-lines.tests.groovy
 
+# This suite compiles the complete dashboard endpoint against offline Jira fixtures.
+covered dashboard-filter-editor 'dashboardFilterEditor*:DashboardFilter*' "" \
+  jira/tests/dashboardFilterEditor.compilation.tests.groovy
+
 # The checks CI runs on every endpoint, each run in process by its suite.
 for tool in parsecheck scopecheck config-overview-typecheck; do
   covered "$tool" "*" "" "tools/tests/$tool.tests.groovy"

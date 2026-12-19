@@ -1,0 +1,219 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, join } from 'node:path'
+import { test } from 'node:test'
+
+import { buildAll, repoRoot } from '../build-config-endpoints.mjs'
+import { CUTS, CoverageError, blockRange, cutText, genericXml } from '../config-coverage.mjs'
+import { mapGeneratedBranches } from '../config-branch-coverage.mjs'
+
+const builds = buildAll(repoRoot)
+const [jira, confluence, spaceInfo] = builds
+const text = path => readFileSync(join(repoRoot, path), 'utf8')
+const sha = value => createHash('sha256').update(value).digest('hex')
+const line = (nr, missed, hit, instructions = hit) =>
+  `<line nr="${nr}" mi="1" ci="${instructions}" mb="${missed}" cb="${hit}"/>`
+
+const counter = (missed, covered) => `<counter type="BRANCH" missed="${missed}" covered="${covered}"/>`
+const classXml = (name, source, slots, methods = '') =>
+  `<class name="${name}" sourcefilename="${source}">${methods}${counter(...slots)}</class>`
+const report = (source, classes, lines) =>
+  `<report name="reference"><package name="">${classes}<sourcefile name="${source}">${lines.join('')}</sourcefile></package></report>`
+
+function measurement(build, cut, lines, slots = [0, 0], methods) {
+  const mode = cut ? 'cut' : 'whole'
+  const source = cut ? cutText(build.text, cut, text(cut.suite)) : build.text
+  const name = basename(build.output)
+  const xml = report(name, classXml('Example', name, slots, methods), lines)
+  return { output: build.output, mode, sourceSha256: sha(source), reportSha256: sha(xml), xml }
+}
+
+test('rejects unreconciled missed and covered counters before clipping or producing XML', () => {
+  const cut = CUTS.find(c => c.output === spaceInfo.output)
+  const { start } = blockRange(spaceInfo.text.split('\n'), cut)
+  for (const raw of [[10, 0], [0, 2]]) {
+    const data = measurement(spaceInfo, cut, [line(start - 1, 2, 0)], raw)
+    assert.throws(() => genericXml(new Map(), map([data])), error =>
+      error instanceof CoverageError && /BRANCH.*Example.*raw.*line/.test(error.message))
+  }
+})
+
+test('checks method-level BRANCH counters when the XML reports methods', () => {
+  const nr = firstOrigin(spaceInfo, value => value === 'class P {')
+  const method = (slots, lineAttr) => `<method name="decide" desc="(Z)I"${lineAttr}>${counter(...slots)}</method>`
+  const data = (slots, lineAttr = ` line="${nr}"`) => measurement(spaceInfo, undefined,
+    [line(nr, 1, 1)], [1, 1], method(slots, lineAttr))
+  assert.throws(() => map([data([2, 0])]), /method.*BRANCH/)
+  assert.throws(() => map([data([1, 1], '')]), /decide\(Z\)I.*line/)
+  assert.equal(getBranch(map([data([1, 1])]), spaceInfo, nr).total, 2)
+})
+
+test('never nets BRANCH differences across classes sharing one source', () => {
+  const nr = firstOrigin(spaceInfo, value => value === 'class P {')
+  const source = basename(spaceInfo.output)
+  const a = classXml('A', source, [1, 1])
+  const b = classXml('B', source, [1, 1])
+  const rows = [line(nr, 2, 0), line(nr + 1, 0, 2)]
+  const xml = report(source, a + b, rows)
+  const data = { ...measurement(spaceInfo, undefined, []), xml, reportSha256: sha(xml) }
+  assert.throws(() => map([data]), /class-scoped/)
+  const classReport = xml => ({ xml, reportSha256: sha(xml) })
+  const netted = [classReport(report(source, a, rows.slice(0, 1))), classReport(report(source, b, rows.slice(1)))]
+  assert.throws(() => map([{ ...data, classReports: netted }]), /BRANCH.*A.*raw.*line/)
+  const reconciledRows = [line(nr, 1, 1), line(nr + 1, 1, 1)]
+  const reconciled = report(source, a + b, reconciledRows)
+  const isolated = [
+    classReport(report(source, a, reconciledRows.slice(0, 1))),
+    classReport(report(source, b, reconciledRows.slice(1))),
+  ]
+  const good = { ...data, ...classReport(reconciled), classReports: isolated }
+  assert.equal(getBranch(map([good]), spaceInfo, nr).covered, 1)
+  assert.throws(() => map([{ ...good, classReports: [isolated[0]] }]), /missing class-scoped/)
+  assert.throws(() => map([{ ...good, classReports: [isolated[0], isolated[0]] }]), /inconsistent class-scoped/)
+  assert.throws(() => map([{ ...good, classReports: [{ ...isolated[0], reportSha256: 'wrong' }] }]), /class-scoped report hash mismatch/)
+  assert.throws(() => map([{ ...data, classReports: isolated }]), /class-scoped BRANCH lines disagree/)
+})
+
+test('conserves SpaceInfo cut slots and hits individually before clipping', () => {
+  const cut = CUTS.find(c => c.output === spaceInfo.output)
+  const { start, end } = blockRange(spaceInfo.text.split('\n'), cut)
+  const data = measurement(spaceInfo, cut, [line(start, 154, 92), line(end + 1, 153, 125)], [307, 217])
+  const result = map([data])
+  assert.deepEqual(getBranch(result, spaceInfo, start), { total: 246, covered: 92, executed: true })
+  assert.equal([...result.values()].flatMap(rows => [...rows]).length, 1)
+})
+
+test('real JaCoCo 0.8.13 rejects a class with branches and no LineNumberTable', { skip: !process.env.JACOCO_DIR }, t => {
+  const dir = mkdtempSync(join(tmpdir(), 'branch-lines-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const run = (program, ...args) => execFileSync(program, args, { cwd: dir, encoding: 'utf8' })
+  const agent = join(process.env.JACOCO_DIR, 'org.jacoco.agent-0.8.13-runtime.jar')
+  const cli = join(process.env.JACOCO_DIR, 'org.jacoco.cli-0.8.13-nodeps.jar')
+  const source = `public class Example {
+  static int decide(boolean x) { return x ? 1 : 0; }
+  public static void main(String[] args) { decide(true); Hidden.decide(true); }
+}
+class Hidden {
+  static int decide(boolean x) { return x ? 1 : 0; }
+}
+`
+  writeFileSync(join(dir, 'Example.java'), source)
+  run('javac', '-g', '-d', 'classes', 'Example.java')
+  run('javac', '-g:source', '-d', 'lineless', 'Example.java')
+  copyFileSync(join(dir, 'lineless', 'Hidden.class'), join(dir, 'classes', 'Hidden.class'))
+  assert.match(run('javap', '-l', '-classpath', 'classes', 'Example'), /LineNumberTable:/)
+  assert.doesNotMatch(run('javap', '-l', '-classpath', 'classes', 'Hidden'), /LineNumberTable:/)
+  run('java', `-javaagent:${agent}=destfile=fixture.exec`, '-cp', 'classes', 'Example')
+  run('java', '-jar', cli, 'report', 'fixture.exec', '--classfiles', 'classes', '--xml', 'fixture.xml')
+  const xml = readFileSync(join(dir, 'fixture.xml'), 'utf8')
+  for (const cls of ['Example', 'Hidden']) {
+    const block = xml.match(new RegExp(`<class name="${cls}" sourcefilename="Example.java">([^]*?)</class>`))[1]
+    assert.ok(block.slice(block.lastIndexOf('</method>')).includes(counter(1, 1)))
+  }
+  const lineSlots = [...xml.matchAll(/<line [^>]*mb="(\d+)" cb="(\d+)"/g)]
+  assert.deepEqual(lineSlots.reduce(([m, c], [, mb, cb]) => [m + Number(mb), c + Number(cb)], [0, 0]), [1, 1])
+  const output = 'Example.java'
+  const fixture = { output, text: source, inputs: [], origins: source.split('\n').map((_, index) => ({ path: output, line: index + 1 })) }
+  const data = { output, mode: 'whole', xml, sourceSha256: sha(source), reportSha256: sha(xml) }
+  assert.throws(() => genericXml(new Map(), map([data], new Map(), [fixture])), error =>
+    error instanceof CoverageError && /Hidden\.decide\(Z\)I.*BRANCH.*LineNumberTable/.test(error.message))
+})
+
+function map(measurements, owners = new Map(), built = builds) {
+  return mapGeneratedBranches(built, measurements, owners, text)
+}
+
+function firstOrigin(build, needle) {
+  const nr = build.text.split('\n').findIndex(needle) + 1
+  assert.ok(build.origins[nr - 1], `${build.output}:${nr}`)
+  return nr
+}
+
+function getBranch(branches, build, nr) {
+  const { path, line: sourceLine } = build.origins[nr - 1]
+  return branches.get(path).get(sourceLine)
+}
+
+test('clips the cut before origin mapping and emits 0/2, 1/2 and 2/2 without erasing legacy lines', () => {
+  const cut = CUTS.find(c => c.output === spaceInfo.output)
+  const { start, end } = blockRange(spaceInfo.text.split('\n'), cut)
+  const branches = map([measurement(spaceInfo, cut, [line(1, 2, 0), line(start, 2, 0),
+    line(start + 1, 1, 1), line(start + 2, 0, 2), line(end + 1, 2, 0), line(end + 5000, 1, 1)], [8, 4])])
+  const { path, line: first } = spaceInfo.origins[start - 1]
+  const xml = genericXml(new Map([[path, new Map([[first, true], [first + 10, true]])]]), branches)
+  for (const [nr, covered, hit] of [[first, true, 0], [first + 1, true, 1], [first + 2, true, 2]]) {
+    assert.ok(xml.includes(`<lineToCover lineNumber="${nr}" covered="${covered}" branchesToCover="2" coveredBranches="${hit}"/>`), xml)
+  }
+  assert.ok(xml.includes(`<lineToCover lineNumber="${first + 10}" covered="true"/>`))
+  assert.equal([...branches.values()].reduce((sum, records) => sum + records.size, 0), 3)
+})
+
+test('whole reference owns branch data at the cut overlap and beyond it, regardless of order', () => {
+  const cut = CUTS.find(c => c.output === spaceInfo.output)
+  const { start, end } = blockRange(spaceInfo.text.split('\n'), cut)
+  const whole = measurement(spaceInfo, undefined, [line(start, 1, 1), line(end + 1, 2, 0)], [3, 1])
+  const cutRun = measurement(spaceInfo, cut, [line(start, 0, 2), line(start + 1, 0, 2)], [0, 4])
+  for (const runs of [[whole, cutRun], [cutRun, whole]]) {
+    const branches = map(runs)
+    assert.deepEqual(getBranch(branches, spaceInfo, start), { total: 2, covered: 1, executed: true })
+    assert.deepEqual(getBranch(branches, spaceInfo, end + 1), { total: 2, covered: 0, executed: false })
+    assert.equal(getBranch(branches, spaceInfo, start + 1), undefined)
+  }
+})
+
+test('shared lines require an explicit reference owner; counts from other builds never contribute', () => {
+  const marker = text('shared/configscan/Http.groovy').split('\n').find(value => value.includes('return build('))
+  assert.ok(marker)
+  const nrA = firstOrigin(jira, value => value === marker)
+  const nrB = firstOrigin(confluence, value => value === marker)
+  const source = jira.origins[nrA - 1].path
+  const a = measurement(jira, undefined, [line(nrA, 1, 1)], [1, 1])
+  const b = measurement(confluence, undefined, [line(nrB, 1, 1)], [1, 1])
+  assert.throws(() => map([a, b]), /no explicit branch owner for shared\/configscan\/Http\.groovy/)
+  const owner = new Map([[source, jira.output]])
+  for (const runs of [[a, b], [b, a]]) {
+    assert.deepEqual(getBranch(map(runs, owner), jira, nrA), { total: 2, covered: 1, executed: true })
+  }
+  const silentA = measurement(jira, undefined, [line(nrA, 0, 0)])
+  assert.throws(() => map([silentA, b], owner), /branch owner .* has no evidence/)
+  assert.throws(() => map([b], owner), /owner .* does not own/)
+  assert.throws(() => map([a, b], new Map([[source, spaceInfo.output]])), /owner .* does not own/)
+})
+
+test('fails mismatched report or build provenance and missing non-generated origins', () => {
+  const nr = firstOrigin(spaceInfo, value => value === 'class P {')
+  const data = measurement(spaceInfo, undefined, [line(nr, 0, 2)], [0, 2])
+  assert.throws(() => map([{ ...data, sourceSha256: 'wrong' }]), /source hash mismatch/)
+  assert.throws(() => map([{ ...data, reportSha256: 'wrong' }]), /report hash mismatch/)
+  assert.throws(() => map([{ ...data, output: 'other/confluenceDCspaceInfo.groovy' }]), /no matching generated output/)
+  assert.throws(() => map([{ ...data, mode: 'fallback' }]), /unsupported reference mode/)
+  assert.throws(() => map([data, data]), /duplicate whole report/)
+  const hole = { ...spaceInfo, origins: spaceInfo.origins.with(nr - 1, null) }
+  assert.throws(() => map([data], new Map(), [hole]), /missing origin/)
+  assert.throws(() => map([measurement(spaceInfo, undefined, [line(1, 2, 0)], [2, 0])]), /missing origin/)
+  assert.throws(() => map([measurement(spaceInfo, undefined, [line(spaceInfo.origins.length + 1, 2, 0)], [2, 0])]), /missing origin/)
+  const document = data.xml.replace(`<sourcefile name="${basename(spaceInfo.output)}"`, '<sourcefile name="same-shape-but-different.groovy"')
+  assert.throws(() => map([{ ...data, xml: document, reportSha256: sha(document) }]), /exactly one JaCoCo source/)
+})
+
+test('refuses incomplete counters and duplicate compiled or canonical branch rows', () => {
+  const nr = firstOrigin(spaceInfo, value => value === 'class P {')
+  const incomplete = `<line nr="${nr}" mi="0" ci="3"/>`
+  assert.throws(() => map([measurement(spaceInfo, undefined, [incomplete])]), /missing or invalid JaCoCo line counters/)
+  for (const lines of [[line(nr, 1, 1), line(nr, 1, 1)], [line(0, 2, 0)], [line(nr, 9007199254740991, 1)]]) {
+    assert.throws(() => map([measurement(spaceInfo, undefined, lines)]), /invalid or duplicate JaCoCo line/)
+  }
+  const overlap = { ...spaceInfo, origins: spaceInfo.origins.with(nr, spaceInfo.origins[nr - 1]) }
+  const duplicate = measurement(overlap, undefined, [line(nr, 1, 1), line(nr + 1, 1, 1)], [2, 2])
+  assert.throws(() => map([duplicate], new Map(), [overlap]), /duplicate branch origin/)
+})
+
+test('a branch on a generated brace line keeps the canonical line in alternative XML', () => {
+  const nr = firstOrigin(spaceInfo, value => value.trim() === '}')
+  const { path, line: original } = spaceInfo.origins[nr - 1]
+  const branches = map([measurement(spaceInfo, undefined, [line(nr, 2, 0)], [2, 0])])
+  assert.match(genericXml(new Map(), branches), new RegExp(`<file path="${path}">\\s*<lineToCover lineNumber="${original}" covered="false" branchesToCover="2" coveredBranches="0"/>`))
+})

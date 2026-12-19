@@ -3,6 +3,7 @@
 // bytes must be used by each suite. JaCoCo merges the original probes, never
 // the counts from separate XML reports.
 import { execFileSync } from 'node:child_process'
+import { isAbsolute } from 'node:path'
 
 const classRow = /^\s*(?:\d+\s+){5}class 0x([0-9a-f]{16})\s+(\S+)\s*$/
 const probeRow = /^([0-9a-f]{16})\s+\d+ of\s+\d+\s+(\S+)\s*$/
@@ -15,11 +16,12 @@ function rows(output, pattern, heading) {
   })
 }
 
-function referenceReport([cli, classes, output, ...runs]) {
-  if (!cli || !classes || !output || !runs.length) {
-    throw new Error('Usage: jacoco-reference.mjs <jacoco-cli.jar> <class-directory> <report.xml> <run.exec>...')
+function referenceReport([java, cli, classes, output, ...runs]) {
+  if (!java || !cli || !classes || !output || !runs.length) {
+    throw new Error('Usage: jacoco-reference.mjs <absolute-java> <jacoco-cli.jar> <class-directory> <report.xml> <run.exec>...')
   }
-  const jacoco = (...args) => execFileSync('java', ['-jar', cli, ...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+  if (!isAbsolute(java)) throw new Error('Supply the absolute path to the JDK java executable')
+  const jacoco = (...args) => execFileSync(java, ['-jar', cli, ...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
   const ids = new Map()
   for (const [id, name] of rows(jacoco('classinfo', classes), classRow, /^\s*INST\s/)) {
     const previous = ids.get(name)

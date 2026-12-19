@@ -24,7 +24,13 @@ final class SpaceConfigReachabilityPlatformSuite {
     static final class Components extends ComponentLocator {
         final Map<Class<?>, Object> values = new LinkedHashMap<Class<?>, Object>()
         final Map<Class<?>, RuntimeException> failures = new LinkedHashMap<Class<?>, RuntimeException>()
+        boolean failBandanaControl
+        int bandanaLookups
         @Override protected <T> T getComponentInternal(Class<T> type) {
+            if (type == BandanaManager) {
+                bandanaLookups++
+                if (failBandanaControl && bandanaLookups > 1) throw new IllegalStateException('Bandana control lookup failed')
+            }
             RuntimeException failure = failures.get(type)
             if (failure != null) throw failure
             return type.cast(values.get(type))
@@ -63,6 +69,7 @@ final class SpaceConfigReachabilityPlatformSuite {
         missingAndFailedReadsAreDistinct(route, fixture)
         partialSqlDoesNotEraseApiOrHealthyTables(route, fixture)
         discoveryFailureAndCatalogueFailureRemainSeparate(route, fixture)
+        failedBandanaControlDoesNotHideIndependentEvidence(route, fixture)
         println "SpaceConfig reachability behavior passed (${namespace})"
     }
 
@@ -171,6 +178,23 @@ final class SpaceConfigReachabilityPlatformSuite {
         } finally {
             connection.close()
         }
+    }
+
+    private static void failedBandanaControlDoesNotHideIndependentEvidence(CustomEndpointDelegate.Endpoint route,
+                                                                            RestFixture fixture) {
+        Components components = new Components(failBandanaControl: true)
+        List<String> contexts = new ArrayList<String>()
+        components.values.put(BandanaManager, [getKeys: { BandanaContext context ->
+            contexts.add(((ConfluenceBandanaContext) context).contextKey)
+            return ['layout']
+        }] as BandanaManager)
+        Map<?, ?> report = request(route, fixture, [spaces: 'DOC'], components)
+        assert components.bandanaLookups == 2 && contexts == ['DOC']
+        assert report.get('controlBandanaAcquired') == false
+        assert report.get('viaApi') == [[space: 'DOC', bandanaKeys: ['layout'],
+            pluginSettingsWhy: 'ExtendedPluginSettingsFactory not acquired']]
+        assert report.get('sqlFactory') == 'NULL' && report.get('viaSql') == null
+        assert report.get('viaSqlWhy').toString().contains('no statement was attempted')
     }
 
     private static Map<?, ?> request(CustomEndpointDelegate.Endpoint route, RestFixture fixture,

@@ -3,8 +3,14 @@ import com.atlassian.jira.component.ComponentAccessor
 import com.atlassian.jira.config.properties.ApplicationProperties
 import com.atlassian.jira.entity.property.JsonEntityPropertyManager
 import com.atlassian.jira.issue.CustomFieldManager
+import com.atlassian.jira.issue.customfields.CustomFieldType
 import com.atlassian.jira.issue.customfields.manager.OptionsManager
+import com.atlassian.jira.issue.customfields.option.Option
+import com.atlassian.jira.issue.customfields.option.OptionsImpl
+import com.atlassian.jira.issue.fields.CustomField
 import com.atlassian.jira.issue.fields.OrderableField
+import com.atlassian.jira.issue.fields.config.FieldConfig
+import com.atlassian.jira.issue.fields.config.FieldConfigScheme
 import com.atlassian.jira.issue.fields.config.manager.IssueTypeSchemeManager
 import com.atlassian.jira.issue.fields.config.manager.PrioritySchemeManager
 import com.atlassian.jira.issue.fields.layout.field.FieldConfigurationScheme
@@ -248,6 +254,7 @@ final class ProjectConfigPlatformSuite {
         assert filtered.last().get('value') == '2 released or archived versions are not shown'
         assertScreenScheme(all.get('issueTypeScreenScheme'))
         assertFieldLayout(all.get('fieldConfigurationScheme'))
+        assertCustomFields(all.get('customFields'))
         assert active.get('issueTypeScreenScheme').get('state') == 'unreadable'
         for (Map<String, Map> report : [all, active]) {
             Map components = report.get('components')
@@ -564,9 +571,8 @@ final class ProjectConfigPlatformSuite {
         expectScreens(fixture, project, hasFormConfiguration)
         IssueType task = getters(IssueType, [getId: 'task', getName: 'Task'])
         expectFieldLayouts(fixture, project, typeManager, task, hasFormConfiguration)
-        for (Class manager : [CustomFieldManager, OptionsManager, PrioritySchemeManager]) {
-            fixture.expect('Worker.getComponent', [manager], null)
-        }
+        expectCustomFields(fixture, project, task, hasFormConfiguration)
+        fixture.expect('Worker.getComponent', [PrioritySchemeManager], null)
         expectWorkflow(fixture, project, typeManager, task, !hasFormConfiguration)
         for (Class manager : [PermissionSchemeManager, NotificationSchemeManager]) {
             fixture.expect('Worker.getComponent', [manager], null)
@@ -592,6 +598,74 @@ final class ProjectConfigPlatformSuite {
             assert byKind.put((String) section.get('kind'), section) == null
         }
         return byKind
+    }
+
+    private static void expectCustomFields(JiraProjectRead fixture, Project project, IssueType task, boolean available) {
+        CustomFieldManager fields = available ? fixture.proxy(CustomFieldManager) : null
+        OptionsManager options = available ? fixture.proxy(OptionsManager) : null
+        fixture.expect('Worker.getComponent', [CustomFieldManager], fields)
+        fixture.expect('Worker.getComponent', [OptionsManager], options)
+        if (!available) return
+
+        FieldConfig regional = getters(FieldConfig, [getId: 201L, getName: 'Regional', getDescription: 'Inherited choice'])
+        FieldConfig general = getters(FieldConfig, [getId: 202L, getName: 'General', getDescription: null])
+        FieldConfig restricted = getters(FieldConfig, [getId: 203L, getName: 'Restricted', getDescription: null])
+        CustomFieldType type = fixture.proxy(CustomFieldType)
+        FieldConfigScheme local = getters(FieldConfigScheme, [getId: 301L, getName: 'Delivery', getDescription: 'Shared delivery context',
+            isGlobal: false, isAllProjects: false, getAssociatedProjectIds: [54L, 55L],
+            getAssociatedProjectObjects: [project, getters(Project, [getId: 55L, getKey: 'OPS', getName: 'Operations'])],
+            isAllIssueTypes: false, getAssociatedIssueTypes: [task, null], getConfigs: [task: regional, story: regional, unused: null]])
+        FieldConfigScheme elsewhere = getters(FieldConfigScheme, [isGlobal: false, isAllProjects: false, getAssociatedProjectIds: [73L]])
+        FieldConfigScheme global = getters(FieldConfigScheme, [getId: 302L, getName: 'Fallback', getDescription: null,
+            isGlobal: true, isAllIssueTypes: true, getConfigs: [defaultType: general, restrictedType: restricted]])
+        CustomField delivery = getters(CustomField, [getId: 'customfield_876', getIdAsLong: 876L, getName: 'Delivery channel',
+            getDescription: 'Choose a channel', getCustomFieldType: type, getCustomFieldSearcher: null,
+            getConfigurationSchemes: [elsewhere, local, global]])
+        CustomField onlyGlobal = getters(CustomField, [getName: 'Global field', getConfigurationSchemes: [global]])
+        fixture.expect('CustomFieldManager.getCustomFieldObjects', [54L, ['task', 'story', 'orphan', 'failed']], [onlyGlobal, delivery])
+
+        Option disabled = getters(Option, [getValue: 'Legacy lane', getOptionId: 902L, getDisabled: true, getChildOptions: null])
+        Option preferred = getters(Option, [getValue: 'Priority lane', getOptionId: 901L, getDisabled: false, getChildOptions: [disabled], getParentOption: null])
+        fixture.expect('CustomFieldType.getName', [], 'Delivery selector')
+        fixture.expect('CustomFieldType.getDefaultValue', [regional], [preferred, 'Manual'])
+        fixture.expect('OptionsManager.getOptions', [regional], new OptionsImpl([preferred], regional, options))
+        fixture.expect('CustomFieldType.getDefaultValue', [general], null)
+        fixture.expect('OptionsManager.getOptions', [general], new OptionsImpl(Collections.emptyList(), general, options))
+        fixture.expect('CustomFieldType.getDefaultValue', [restricted], preferred)
+        fixture.expect('OptionsManager.getOptions', [restricted], new IllegalStateException('options unavailable'))
+    }
+
+    private static void assertCustomFields(Map section) {
+        List<Map> groups = (List<Map>) section.get('children')
+        assert groups.size() == 2
+        assert groups.last().get('value').toString().startsWith('1 custom field, not listed here')
+        assert !groups.last().containsKey('children')
+        Map field = ((List<Map>) groups.first().get('children')).first()
+        assert field.get('id') == 'customfield_876'
+        assert field.get('value') == 'Delivery selector'
+        List<Map> contexts = nodesOfKind(field, 'customFieldContext')
+        assert contexts.collect { Map node -> node.get('id') } == ['301', '302']
+        Map local = contexts.first()
+        Map scope = nodesOfKind(local, 'contextScope').first()
+        assert nodesOfKind(scope, 'contextProject').collect { Map node -> node.get('value') } == ['Development - this project', 'Operations']
+        assert nodesOfKind(local, 'contextIssueTypes').first().get('value') == 'Task'
+        List<Map> configs = nodesOfKind(local, 'contextConfig')
+        assert configs.collect { Map node -> node.get('id') } == ['201']
+        assert nodesOfKind(configs.first(), 'contextDefault').first().get('value') == 'Priority lane, Manual'
+        Map option = nodesOfKind(nodesOfKind(configs.first(), 'contextOptions').first(), 'contextOption').first()
+        assert option.get('id') == '901'
+        assert nodesOfKind(option, 'contextOption').first().get('value') == 'disabled'
+        List<Map> fallback = nodesOfKind(contexts.last(), 'contextConfig')
+        assert nodesOfKind(fallback.first(), 'contextDefault').first().get('state') == 'absent'
+        assert nodesOfKind(fallback.first(), 'contextOptions').first().get('state') == 'absent'
+        assert nodesOfKind(fallback.last(), 'contextDefault').first().get('value') == 'Priority lane'
+        Map failedOptions = nodesOfKind(fallback.last(), 'contextOptions').first()
+        assert failedOptions.get('state') == 'unreadable'
+        assert failedOptions.get('diagnostics') == ['Read failed: IllegalStateException - options unavailable']
+    }
+
+    private static List<Map> nodesOfKind(Map parent, String kind) {
+        return ((List<Map>) parent.get('children')).findAll { Map node -> node.get('kind') == kind }
     }
 
     private static void expectScreens(JiraProjectRead fixture, Project project, boolean available) {

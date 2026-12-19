@@ -1,8 +1,27 @@
+import com.atlassian.jira.bc.project.component.ProjectComponentManager
 import com.atlassian.jira.component.ComponentAccessor
 import com.atlassian.jira.config.properties.ApplicationProperties
+import com.atlassian.jira.entity.property.JsonEntityPropertyManager
+import com.atlassian.jira.issue.CustomFieldManager
+import com.atlassian.jira.issue.customfields.manager.OptionsManager
+import com.atlassian.jira.issue.fields.config.manager.IssueTypeSchemeManager
+import com.atlassian.jira.issue.fields.config.manager.PrioritySchemeManager
+import com.atlassian.jira.issue.fields.layout.field.FieldLayoutManager
+import com.atlassian.jira.issue.fields.screen.issuetype.IssueTypeScreenSchemeManager
+import com.atlassian.jira.issue.security.IssueSecuritySchemeManager
+import com.atlassian.jira.notification.NotificationSchemeManager
+import com.atlassian.jira.permission.PermissionSchemeManager
 import com.atlassian.jira.project.Project
 import com.atlassian.jira.project.ProjectManager
+import com.atlassian.jira.project.type.ProjectTypeKey
+import com.atlassian.jira.project.type.ProjectTypeManager
+import com.atlassian.jira.project.version.Version
+import com.atlassian.jira.project.version.VersionManager
+import com.atlassian.jira.security.JiraAuthenticationContext
+import com.atlassian.jira.security.roles.ProjectRoleManager
 import com.atlassian.jira.util.BuildUtilsInfo
+import com.atlassian.jira.workflow.WorkflowManager
+import com.atlassian.jira.workflow.WorkflowSchemeManager
 import com.atlassian.sal.api.pluginsettings.PluginSettingsFactory
 import com.onresolve.scriptrunner.runner.rest.common.CustomEndpointDelegate
 import groovy.json.JsonSlurper
@@ -132,6 +151,7 @@ final class ProjectConfigPlatformSuite {
         assert html.contains('The export log is not available, so no project is marked from it')
         assertMissing(rest, script, false)
         assertMissing(rest, script, true)
+        assertVersionFiltering(rest, script)
         println "ProjectConfig GET platform contracts passed: ${profile}"
     }
 
@@ -155,6 +175,80 @@ final class ProjectConfigPlatformSuite {
         assert payload.get('ok') == false
         assert payload.get('error') == 'No project with key not-found was found, or it could not be read.'
         assert payload.get('diagnostics') == (failure ? ['Project lookup failed: IllegalStateException'] : [])
+    }
+
+    private static void assertVersionFiltering(RestFixture rest, CustomEndpointDelegate script) {
+        Map<String, Map> all = sections(rest, script, true)
+        Map<String, Map> active = sections(rest, script, false)
+        assert all.get('versions').get('state') == 'read'
+        assert active.get('versions').get('state') == 'read'
+        List<Map> original = (List<Map>) all.get('versions').get('children')
+        List<Map> filtered = (List<Map>) active.get('versions').get('children')
+        assert original.collect { Map row -> row.get('id') } == ['101', '102', '103']
+        assert original.collect { Map row -> row.get('value') } == ['unreleased, position 4', 'released', 'unreleased, archived']
+        assert ((List<Map>) original.first().get('children')).first().get('value') == 'Current release train'
+        assert filtered.first() == original.first()
+        assert filtered.size() == 2
+        assert filtered.last().get('kind') == 'filtered'
+        assert filtered.last().get('value') == '2 released or archived versions are not shown'
+        for (Map<String, Map> report : [all, active]) {
+            Map components = report.get('components')
+            assert components.get('state') == 'unreadable'
+            assert components.get('diagnostics') == ['Read failed: IllegalStateException - component catalogue unavailable']
+            assert !components.containsKey('children')
+            assert !report.containsKey('serviceDesk')
+        }
+    }
+
+    private static Map<String, Map> sections(RestFixture rest, CustomEndpointDelegate script, boolean includeInactive) {
+        JiraProjectRead fixture = new JiraProjectRead()
+        fixture.readHeader(false)
+        Project project = getters(Project, [getId: 54L, getKey: 'DEV', getName: 'Development',
+            getOriginalKey: 'DEV', getDescription: 'Development project', getUrl: null, getEmail: null,
+            getProjectLead: null, getAssigneeType: 0L, getProjectTypeKey: new ProjectTypeKey('software'),
+            getProjectCategoryObject: null, getAvatar: null, getCreatedAt: null, getLastUpdatedAt: null,
+            getLastUpdatedBy: null, isArchived: false])
+        // Qualify one complete section and one failed read. Unrelated services are
+        // explicitly absent; an unexpected lookup or write fails the fixture.
+        fixture.expect('ProjectManager.getProjectObjByKeyIgnoreCase', ['dev'], project)
+        for (Class manager : [ProjectTypeManager, JiraAuthenticationContext, IssueTypeSchemeManager,
+            IssueTypeScreenSchemeManager, FieldLayoutManager, CustomFieldManager, OptionsManager,
+            PrioritySchemeManager, WorkflowSchemeManager, WorkflowManager, PermissionSchemeManager,
+            NotificationSchemeManager, IssueSecuritySchemeManager, ProjectRoleManager]) {
+            fixture.expect('Worker.getComponent', [manager], null)
+        }
+        fixture.expect('Worker.getComponent', [VersionManager], fixture.proxy(VersionManager))
+        fixture.expect('VersionManager.getVersions', [54L], [version(101L, 'Next', false, false, 4L, 'Current release train'),
+            version(102L, 'Last', true, false, null, null), version(103L, 'Parked', false, true, null, null)])
+        fixture.expect('Worker.getComponent', [ProjectComponentManager], fixture.proxy(ProjectComponentManager))
+        fixture.expect('ProjectComponentManager.findAllForProject', [54L], new IllegalStateException('component catalogue unavailable'))
+        fixture.expect('Worker.getComponent', [JsonEntityPropertyManager], null)
+
+        RestFixture.Reply reply = send(rest, script, fixture, [project: 'dev', format: 'json', includeInactive: Boolean.toString(includeInactive)])
+        assert reply.status() == 200
+        assert reply.type().startsWith('application/json')
+        Map payload = (Map) new JsonSlurper().parseText(reply.entity().toString())
+        assert ((Map) payload.get('project')).get('key') == 'DEV'
+        Map<String, Map> byKind = new LinkedHashMap<String, Map>()
+        for (Map section : (List<Map>) payload.get('sections')) {
+            assert byKind.put((String) section.get('kind'), section) == null
+        }
+        return byKind
+    }
+
+    private static Version version(Long id, String name, boolean released, boolean archived, Long sequence, String description) {
+        return getters(Version, [getId: id, getName: name, isReleased: released, isArchived: archived,
+            getSequence: sequence, getStartDate: null, getReleaseDate: null, getDescription: description])
+    }
+
+    private static <T> T getters(Class<T> api, Map<String, Object> values) {
+        InvocationHandler handler = { Object ignored, Method method, Object[] args ->
+            if (method.parameterCount != 0 || !values.containsKey(method.name)) {
+                throw new AssertionError((Object) (api.simpleName + '.' + method.name))
+            }
+            return values.get(method.name)
+        } as InvocationHandler
+        return api.cast(Proxy.newProxyInstance(api.classLoader, [api] as Class[], handler))
     }
 
     private static RestFixture.Reply send(RestFixture rest, CustomEndpointDelegate script, JiraProjectRead jira,

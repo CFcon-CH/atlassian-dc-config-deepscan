@@ -22,14 +22,105 @@ const classXml = (name, source, slots, methods = '') =>
   `<class name="${name}" sourcefilename="${source}">${methods}${counter(...slots)}</class>`
 const report = (source, classes, lines) =>
   `<report name="reference"><package name="">${classes}<sourcefile name="${source}">${lines.join('')}</sourcefile></package></report>`
+const reportWithDigest = xml => ({ xml, reportSha256: sha(xml) })
+const methodXml = (name, nr, slots) => `<method name="${name}" desc="()I" line="${nr}">${counter(...slots)}</method>`
 
 function measurement(build, cut, lines, slots = [0, 0], methods) {
   const mode = cut ? 'cut' : 'whole'
   const source = cut ? cutText(build.text, cut, text(cut.suite)) : build.text
   const name = basename(build.output)
   const xml = report(name, classXml('Example', name, slots, methods), lines)
-  return { output: build.output, mode, sourceSha256: sha(source), reportSha256: sha(xml), xml }
+  return { output: build.output, mode, sourceSha256: sha(source), ...reportWithDigest(xml) }
 }
+
+const reportSource = basename(spaceInfo.output)
+const exampleClass = classXml('Example', reportSource, [1, 1])
+const hasMessage = message => error => error instanceof CoverageError && error.message === message
+
+for (const [scenario, classes, message] of [
+  ['malformed BRANCH counter', classXml('Example', reportSource, [-1, 1]),
+    'Example: invalid or duplicate BRANCH counter'],
+  ['out-of-range BRANCH counter', classXml('Example', reportSource, [Number.MAX_SAFE_INTEGER + 1, 0]),
+    'Example: invalid or duplicate BRANCH counter'],
+  ['duplicate BRANCH counter', exampleClass.replace('</class>', `${counter(1, 1)}</class>`),
+    'Example: invalid or duplicate BRANCH counter'],
+  ['BRANCH counter without SourceFile', exampleClass.replace(` sourcefilename="${reportSource}"`, ''),
+    'Example has BRANCH counters without SourceFile'],
+  ['missing class evidence', '', 'missing or malformed JaCoCo class evidence'],
+  ['malformed class evidence alongside a valid class', `${exampleClass}<class sourcefilename="${reportSource}"/>`,
+    'missing or malformed JaCoCo class evidence'],
+  ['duplicate class', exampleClass.repeat(2), 'duplicate JaCoCo class Example'],
+]) {
+  test(`rejects ${scenario}`, () => {
+    const data = { ...measurement(spaceInfo, undefined, []), ...reportWithDigest(report(reportSource, classes, [])) }
+    assert.throws(() => map([data]), hasMessage(`${spaceInfo.output}: ${message}`))
+  })
+}
+
+test('rejects duplicate or malformed JaCoCo method evidence', () => {
+  const method = methodXml('decide', 1, [1, 1])
+  for (const [methods, message] of [
+    [method.repeat(2), 'Example.decide()I: duplicate JaCoCo method'],
+    [method.replace(' line="1"', ' line="0"'), 'Example: malformed JaCoCo method'],
+  ]) {
+    const data = measurement(spaceInfo, undefined, [], [1, 1], methods)
+    assert.throws(() => map([data]), hasMessage(`${spaceInfo.output}: ${message}`))
+  }
+})
+
+test('rejects overflow when summing individually valid method counters', () => {
+  const methods = methodXml('first', 1, [Number.MAX_SAFE_INTEGER, 0]) + methodXml('second', 2, [1, 0])
+  assert.throws(() => map([measurement(spaceInfo, undefined, [], [0, 0], methods)]),
+    hasMessage('JaCoCo BRANCH counter overflow'))
+})
+
+test('rejects a missing default package', () => {
+  const data = measurement(spaceInfo, undefined, [])
+  const xml = data.xml.replace('<package name="">', '<package name="named">')
+  assert.throws(() => map([{ ...data, ...reportWithDigest(xml) }]),
+    hasMessage(`${spaceInfo.output}: expected exactly one JaCoCo source in the default package`))
+})
+
+test('accepts an empty sourcefile with relevant, foreign and source-less zero-slot classes', () => {
+  const classes = `<class name="Example" sourcefilename="${reportSource}"/><class name="Foreign" sourcefilename="Other.groovy"/>` +
+    '<class name="NoSource"/>'
+  const xml = report(reportSource, classes, []).replace('></sourcefile>', '/>')
+  assert.deepEqual(map([{ ...measurement(spaceInfo, undefined, []), ...reportWithDigest(xml) }]), new Map())
+})
+
+test('rejects missing or divergent isolated methods even when class totals match', () => {
+  const nr = firstOrigin(spaceInfo, value => value === 'class P {')
+  const methods = methodXml('first', nr, [1, 0]) + methodXml('second', nr, [0, 1])
+  const a = classXml('A', reportSource, [1, 1], methods)
+  const b = classXml('B', reportSource, [1, 1])
+  const rows = [line(nr, 1, 1), line(nr + 1, 1, 1)]
+  const data = { ...measurement(spaceInfo, undefined, []), ...reportWithDigest(report(reportSource, a + b, rows)) }
+  const scopedB = reportWithDigest(report(reportSource, b, [rows[1]]))
+  const withMethods = isolatedMethods => ({ ...data, classReports: [
+    reportWithDigest(report(reportSource, classXml('A', reportSource, [1, 1], isolatedMethods), [rows[0]])), scopedB,
+  ] })
+  assert.equal(getBranch(map([withMethods(methods)]), spaceInfo, nr).covered, 1)
+  for (const isolatedMethods of [methodXml('replacement', nr, [1, 1]),
+    methodXml('first', nr, [0, 1]) + methodXml('second', nr, [1, 0])]) {
+    assert.throws(() => map([withMethods(isolatedMethods)]),
+      hasMessage(`${spaceInfo.output}: inconsistent class-scoped method BRANCH report for A.first()I`))
+  }
+})
+
+test('distinguishes missing combined branch lines from unexpected isolated branch slots', () => {
+  const nr = firstOrigin(spaceInfo, value => value === 'class P {')
+  const a = classXml('A', reportSource, [1, 1])
+  const b = classXml('B', reportSource, [1, 1])
+  const scopedA = reportWithDigest(report(reportSource, a, [line(nr + 2, 1, 1)]))
+  for (const [rows, scopedLine, message] of [
+    [[line(nr, 2, 2)], nr, `${nr + 2}: class-scoped BRANCH lines disagree with combined report`],
+    [[line(nr, 1, 1), line(nr + 1, 1, 1)], nr + 1, `${nr}: missing class-scoped BRANCH line`],
+  ]) {
+    const data = { ...measurement(spaceInfo, undefined, []), ...reportWithDigest(report(reportSource, a + b, rows)),
+      classReports: [scopedA, reportWithDigest(report(reportSource, b, [line(scopedLine, 1, 1)]))] }
+    assert.throws(() => map([data]), hasMessage(`${spaceInfo.output}:${message}`))
+  }
+})
 
 test('rejects unreconciled missed and covered counters before clipping or producing XML', () => {
   const cut = CUTS.find(c => c.output === spaceInfo.output)

@@ -229,6 +229,7 @@ final class ProjectConfigPlatformSuite {
             URL jsmJar = URL.of(new File(jsmApi).toURI(), null)
             try (URLClassLoader jsm = new URLClassLoader([jsmJar] as URL[], loader)) {
                 assertServiceDeskFailureStates(rest, script, jsm)
+                assertServiceDeskMissingOptionalServices(rest, script, jsm)
                 assertServiceDeskPortal(rest, script, jsm, false)
                 assertServiceDeskPortal(rest, script, jsm, true)
                 assertServiceDeskPortal(rest, script, jsm, true, true)
@@ -487,6 +488,38 @@ final class ProjectConfigPlatformSuite {
         }).get('serviceDesk')
     }
 
+    private static void assertServiceDeskMissingOptionalServices(RestFixture rest, CustomEndpointDelegate script, URLClassLoader jsm) {
+        String api = 'com.atlassian.servicedesk.api.'
+        Class deskService = jsm.loadClass(api + 'ServiceDeskService')
+        Plugin plugin = getters(Plugin, [getClassLoader: jsm])
+        ApplicationUser user = getters(ApplicationUser, [getKey: 'agent'])
+        Object jsmDesk = getters(jsm.loadClass(api + 'ServiceDesk'), [getId: 17])
+        Map desk = sections(rest, script, false, 'service_desk', { JiraProjectRead fixture, Project project ->
+            expectDeskRead(fixture, deskService, plugin, user, project, jsmDesk)
+            for (String service : ['portal.PortalService', 'requesttype.RequestTypeService', 'queue.QueueService', 'sla.metrics.TimeMetricService']) {
+                expectJsmPlugin(fixture, plugin)
+                fixture.expect('Worker.getOSGiComponentInstanceOfType', [jsm.loadClass(api + service)], null)
+            }
+        }).get('serviceDesk')
+        assert desk.get('id') == '17' && desk.get('state') == 'read'
+        List<Map> subsections = (List<Map>) desk.get('children')
+        assert subsections.collect { Map node -> node.get('kind') } == ['serviceDeskPortal', 'serviceDeskRequestTypes', 'serviceDeskQueues', 'serviceDeskSla']
+        assert subsections.every { Map node -> node.get('state') == 'unreadable' && !node.containsKey('children') }
+        for (Map node : subsections) {
+            assert ((List<String>) node.get('diagnostics')).first().contains('could not be obtained from the plugin system')
+        }
+    }
+
+    private static void expectDeskRead(JiraProjectRead fixture, Class deskService, Plugin plugin, ApplicationUser user,
+                                       Project project, Object desk) {
+        expectJsmPlugin(fixture, plugin)
+        expectJsmPlugin(fixture, plugin)
+        fixture.expect('Worker.getOSGiComponentInstanceOfType', [deskService], fixture.proxy(deskService))
+        fixture.expect('Worker.getComponent', [JiraAuthenticationContext], fixture.proxy(JiraAuthenticationContext))
+        fixture.expect('JiraAuthenticationContext.getLoggedInUser', [], user)
+        fixture.expect('ServiceDeskService.getServiceDeskForProject', [user, project], desk)
+    }
+
     private static void assertServiceDeskPortal(RestFixture rest, CustomEndpointDelegate script, URLClassLoader jsm,
                                                  boolean hasMetrics, boolean empty = false) {
         String api = 'com.atlassian.servicedesk.api.'
@@ -497,12 +530,7 @@ final class ProjectConfigPlatformSuite {
         ApplicationUser user = getters(ApplicationUser, [getKey: 'agent'])
         Object jsmDesk = getters(jsm.loadClass(api + 'ServiceDesk'), [getId: 17])
         Map desk = sections(rest, script, false, 'service_desk', { JiraProjectRead fixture, Project project ->
-            expectJsmPlugin(fixture, plugin)
-            expectJsmPlugin(fixture, plugin)
-            fixture.expect('Worker.getOSGiComponentInstanceOfType', [deskService], fixture.proxy(deskService))
-            fixture.expect('Worker.getComponent', [JiraAuthenticationContext], fixture.proxy(JiraAuthenticationContext))
-            fixture.expect('JiraAuthenticationContext.getLoggedInUser', [], user)
-            fixture.expect('ServiceDeskService.getServiceDeskForProject', [user, project], jsmDesk)
+            expectDeskRead(fixture, deskService, plugin, user, project, jsmDesk)
             expectJsmPlugin(fixture, plugin)
             fixture.expect('Worker.getOSGiComponentInstanceOfType', [portalService], fixture.proxy(portalService))
             fixture.expect('PortalService.getPortalForProject', [user, project],

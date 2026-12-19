@@ -141,6 +141,10 @@ final class SpaceConfigPlatformSuite {
         }
     }
 
+    static final class UnreadableDetailPage extends Page {
+        @Override String getBodyAsString() { throw new IllegalStateException('fixture detail body unavailable') }
+    }
+
     static void main(String[] args) {
         ClassLoader loader = SpaceConfigPlatformSuite.class.classLoader
         def endpoint = CustomEndpointDelegate.cast(Class.forName('confluenceDCspaceConfig', true, loader)
@@ -175,6 +179,7 @@ final class SpaceConfigPlatformSuite {
         minimalExportCreatesOrRejectsOverview(endpoint, fixture, true)
         minimalExportCreatesOrRejectsOverview(endpoint, fixture, false)
         for (FullExport result : FullExport.values()) fullExportRequiresReadbackAndCommit(endpoint, fixture, result)
+        detailExportRefusesUnverifiedDestination(endpoint, fixture)
         rebuildRejectsWrongSpaceOrUnreadableChildren(endpoint, fixture)
         macroUsagePreservesPartialLowerBounds(endpoint, fixture)
         permissionGrantsStayScopedAndAttributed(endpoint, fixture)
@@ -701,6 +706,60 @@ final class SpaceConfigPlatformSuite {
             assert !response.containsKey('pageId') && !response.containsKey('exportLog')
             assert !components.requested.contains(PluginSettingsFactory) && journalCalls.isEmpty() && journal.isEmpty()
             assert transaction.committed == 0 && transaction.rejected == 1
+        }
+    }
+
+    enum InvalidDestination { OTHER_SPACE_PARENT, MANUAL_PAGE, UNREADABLE_PAGE }
+
+    private static void detailExportRefusesUnverifiedDestination(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        for (InvalidDestination failure : InvalidDestination.values()) {
+            RecordingTransaction transaction = new RecordingTransaction(null)
+            List<String> reads = new ArrayList<String>()
+            Space space = new Space('DOC')
+            Page manual = page(73L, 'DOC', 'Snapshot')
+            manual.setBodyAsString('<p>Existing author text must survive.</p>')
+            PageService pages = [getIdPageLocator: { long id ->
+                assert transaction.active && failure == InvalidDestination.OTHER_SPACE_PARENT && id == 74L
+                reads.add('parent')
+                return { -> page(74L, 'OTHER', 'Unrelated overview') } as PageLocator
+            }, getTitleAndSpaceKeyPageLocator: { String key, String title ->
+                assert transaction.active && key == 'DOC' && title == 'Snapshot'
+                reads.add('detail')
+                return { -> failure == InvalidDestination.UNREADABLE_PAGE ? new UnreadableDetailPage() : manual } as PageLocator
+            }] as PageService
+            SpaceService spaces = [getKeySpaceLocator: { String key ->
+                assert transaction.active && key == 'DOC'
+                reads.add('space')
+                return { -> space } as SpaceLocator
+            }] as SpaceService
+            PageManager noWrites = [saveContentEntity: { Object... ignored ->
+                throw new AssertionError('An unverified destination must not be written')
+            }] as PageManager
+            Components components = new Components()
+            components.values.put(PageService, pages)
+            components.values.put(SpaceService, spaces)
+            components.values.put(PageManager, noWrites)
+            components.values.put(TransactionTemplate, transaction)
+            boolean foreignParent = failure == InvalidDestination.OTHER_SPACE_PARENT
+            String parent = foreignParent ? '"parentPageId":"74",' : '"parentTitle":"New overview",'
+            String request = '{"spaceKey":"DOC","title":"Snapshot",' + parent +
+                '"space":{"key":"DOC"},"sections":[{"kind":"details","label":"Details","children":[]}]}'
+            Map<?, ?> refusal = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), foreignParent ? 400 : 409)
+            assert refusal.get('ok') == false && refusal.get('written') == false
+            assert !refusal.containsKey('exportLog') && !components.requested.contains(PluginSettingsFactory)
+            assert transaction.committed == 0 && transaction.rejected == 1
+            if (foreignParent) {
+                assert reads == ['space', 'parent'] && refusal.get('stage') == 'validate'
+                assert refusal.get('error').toString().contains('sits in space "OTHER", not in "DOC"')
+            } else {
+                // The operator's typed parent must not even be looked up after a failed remark read.
+                assert reads == ['space', 'detail'] && refusal.get('stage') == 'read'
+                if (failure == InvalidDestination.UNREADABLE_PAGE) {
+                    assert refusal.get('error').toString().contains('fixture detail body unavailable')
+                } else {
+                    assert manual.bodyAsString == '<p>Existing author text must survive.</p>'
+                }
+            }
         }
     }
 

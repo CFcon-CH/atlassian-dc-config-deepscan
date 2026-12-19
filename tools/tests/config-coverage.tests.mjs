@@ -139,7 +139,7 @@ test('maps JaCoCo lines of the block to the file and line they came from', () =>
 
 test('the command-line tools with a suite are reported under their own paths', () => {
   const tools = ['config-overview-typecheck', 'executable-lines', 'parsecheck', 'scopecheck']
-  assert.deepEqual(Object.keys(SCRIPT_PATHS).filter(name => !name.startsWith('userMacro')),
+  assert.deepEqual(Object.keys(SCRIPT_PATHS).filter(name => SCRIPT_PATHS[name].startsWith('tools/')),
     tools.map(name => `${name}.groovy`))
   const line = name => readFileSync(join(repoRoot, `tools/${name}.groovy`), 'utf8').split('\n')
     .findIndex(text => text.trim().startsWith('println')) + 1
@@ -147,6 +147,20 @@ test('the command-line tools with a suite are reported under their own paths', (
   const sources = merge(repoRoot, [], reports, {}, () => '')
   assert.deepEqual([...sources.keys()].sort(), tools.map(name => `tools/${name}.groovy`))
   for (const name of tools) assert.deepEqual([...sources.get(`tools/${name}.groovy`)], [[line(name), true]], name)
+})
+
+test('attributes the full dashboard script to its maintained Jira source, not its fixture', () => {
+  const path = 'jira/dashboardFilterEditor.groovy'
+  const lines = readFileSync(join(repoRoot, path), 'utf8').split('\n')
+  const registration = lines.findIndex(line => line.startsWith('dashboardFilterEditor(')) + 1
+  assert.ok(registration > 0)
+  const reports = parseJacoco(`<report><package name="">
+    <sourcefile name="dashboardFilterEditor.groovy"><line nr="${registration}" mi="0" ci="3" mb="0" cb="0"/></sourcefile>
+    <sourcefile name="dashboardFilterEditor.compilation.tests.groovy"><line nr="1" mi="0" ci="3" mb="0" cb="0"/></sourcefile>
+    </package></report>`)
+  const sources = merge(repoRoot, [], reports, { [path]: `${registration}\n` }, () => `${registration}\n`)
+  assert.deepEqual([...sources.keys()], [path])
+  assert.equal(sources.get(path).get(registration), true)
 })
 
 test('a line JaCoCo places past the end of the source is no line to cover', () => {

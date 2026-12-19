@@ -101,6 +101,17 @@ final class SpaceConfigPlatformSuite {
         }
     }
 
+    static final class UnreadableChildrenPage extends Page {
+        boolean throwOnRead
+        int childReads
+
+        @Override List<Page> getChildren() {
+            childReads++
+            if (throwOnRead) throw new IllegalStateException('child catalogue unavailable')
+            return null
+        }
+    }
+
     static void main(String[] args) {
         ClassLoader loader = SpaceConfigPlatformSuite.class.classLoader
         def endpoint = CustomEndpointDelegate.cast(Class.forName('confluenceDCspaceConfig', true, loader)
@@ -134,6 +145,7 @@ final class SpaceConfigPlatformSuite {
         minimalExportCreatesOrRejectsOverview(endpoint, fixture, false)
         fullExportRequiresReadback(endpoint, fixture, true)
         fullExportRequiresReadback(endpoint, fixture, false)
+        rebuildRejectsWrongSpaceOrUnreadableChildren(endpoint, fixture)
         macroUsagePreservesPartialLowerBounds(endpoint, fixture)
         permissionGrantsStayScopedAndAttributed(endpoint, fixture)
         templatesStaySeparatedByOwnership(endpoint, fixture)
@@ -644,6 +656,41 @@ final class SpaceConfigPlatformSuite {
         assert ((Map<?, ?>) unchanged.get('overview')).get('state') == 'unchanged'
         assert unchanged.get('counts') == [added: 0, present: 1, skipped: 2, unread: 0, unconfirmed: 0]
         assert transaction.committed == 2 && transaction.rejected == 0 && writes.size() == 1
+    }
+
+    private static void rebuildRejectsWrongSpaceOrUnreadableChildren(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        UnreadableChildrenPage overview = new UnreadableChildrenPage()
+        overview.setId(53L)
+        overview.setSpace(new Space('DOC'))
+        overview.setTitle('Overview')
+        overview.setBodyAsString('<p>Preserve the existing overview.</p>')
+        RecordingTransaction transaction = new RecordingTransaction(null)
+        PageService pages = [getIdPageLocator: { long id ->
+            assert transaction.active && id == 53L
+            return { -> overview } as PageLocator
+        }] as PageService
+        PageManager manager = [saveContentEntity: { Object... ignored ->
+            throw new AssertionError('A refused rebuild must not write to the overview')
+        }] as PageManager
+        Components components = new Components()
+        components.values.put(PageService, pages)
+        components.values.put(PageManager, manager)
+        components.values.put(TransactionTemplate, transaction)
+        String request = '{"action":"rebuild-overview","spaceKey":"DOC","parentPageId":"53"}'
+        Map<?, ?> foreign = json(sendRequest(endpoint, fixture, 'POST', [:], request.replace('"DOC"', '"OTHER"'), components), 400)
+        assert foreign.get('written') == false && foreign.get('stage') == 'validate'
+        assert foreign.get('error').toString().contains('sits in space "DOC", not in "OTHER"')
+        assert overview.childReads == 0
+        for (boolean throwsFromPage : [false, true]) {
+            overview.throwOnRead = throwsFromPage
+            Map<?, ?> refusal = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), 500)
+            assert refusal.get('written') == false && refusal.get('stage') == 'children'
+            String error = refusal.get('error').toString()
+            assert error.contains('That is a failed read, not a page without children.')
+            assert error.contains(throwsFromPage ? 'child catalogue unavailable' : 'no list at all')
+        }
+        assert overview.childReads == 2 && overview.bodyAsString == '<p>Preserve the existing overview.</p>'
+        assert transaction.committed == 0 && transaction.rejected == 3
     }
 
     private static void macroUsagePreservesPartialLowerBounds(CustomEndpointDelegate endpoint, RestFixture fixture) {

@@ -145,6 +145,10 @@ else
   printf '%s\n' 'Jira ProjectConfig platform coverage not run (JIRA_LIB_DIR and JIRA_CORE_JAR not set).'
 fi
 
+if [[ -n ${STRUCTURE_API_JAR:-} || -n ${STRUCTURE_INTEGERS_JAR:-} ]]; then
+  platform_coverage structure-doctor-platform dist/structuredoctor/structureIssueDoctor.groovy doctor
+fi
+
 node tools/config-coverage.mjs report "$OUT/groovy.xml" "${REPORTS[@]}" "${LINES[@]}"
 # Keep the last complete report until its replacement has finished writing.
 mv -f -- "$OUT/groovy.xml" "$RESULT"

@@ -18,3 +18,7 @@ Use a fresh output directory. Set `JACOCO_AGENT` to the JaCoCo runtime agent
 to obtain `doctor.exec`; the reference classes are in `endpoint/`. The suite
 compiles the unmodified bundle and tests the relationship read boundary. It does
 not instantiate the ScriptRunner endpoint or claim live plugin compatibility.
+
+To include the same evidence in the local generic coverage report, pass both
+Structure JAR variables and the Jira ABI variables to `tools/coverage.sh`
+with JDK 21. Without Structure JARs, the standard report is unchanged.

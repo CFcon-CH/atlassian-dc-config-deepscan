@@ -1,0 +1,146 @@
+import com.atlassian.bandana.BandanaContext
+import com.atlassian.bandana.BandanaManager
+import com.atlassian.confluence.api.service.settings.ExtendedPluginSettings
+import com.atlassian.confluence.api.service.settings.ExtendedPluginSettingsFactory
+import com.atlassian.confluence.setup.bandana.ConfluenceBandanaContext
+import com.atlassian.sal.api.component.ComponentLocator
+import com.atlassian.sal.api.rdbms.ConnectionCallback
+import com.atlassian.sal.api.rdbms.TransactionalExecutor
+import com.atlassian.sal.api.rdbms.TransactionalExecutorFactory
+import com.onresolve.scriptrunner.runner.rest.common.CustomEndpointDelegate
+import groovy.json.JsonSlurper
+import groovy.transform.TypeChecked
+import org.h2.tools.RunScript
+import platform.fixture.http.RestFixture
+
+import java.nio.file.Files
+import java.nio.file.Path
+import java.sql.Connection
+import java.sql.DriverManager
+import java.sql.SQLException
+
+@TypeChecked
+final class SpaceConfigReachabilityPlatformSuite {
+    static final class Components extends ComponentLocator {
+        final Map<Class<?>, Object> values = new LinkedHashMap<Class<?>, Object>()
+        @Override protected <T> T getComponentInternal(Class<T> type) { return type.cast(values.get(type)) }
+    }
+
+    static final class ReaderFactory implements TransactionalExecutorFactory, TransactionalExecutor {
+        final Connection connection
+        int readOnlyCount
+        int callbackCount
+        ReaderFactory(Connection connection) { this.connection = connection }
+        @Override TransactionalExecutor createReadOnly() { readOnlyCount++; return this }
+        @Override <A> A execute(ConnectionCallback<A> callback) {
+            callbackCount++
+            if (connection == null) throw new SQLException('Fixture pool unavailable')
+            try {
+                return callback.execute(connection)
+            } finally {
+                connection.close()
+            }
+        }
+    }
+
+    static void main(String[] args) {
+        String namespace = args[0]
+        ClassLoader loader = SpaceConfigReachabilityPlatformSuite.class.classLoader
+        def script = CustomEndpointDelegate.cast(Class.forName('spaceConfigReachabilityProbe', true, loader)
+            .getDeclaredConstructor().newInstance())
+        script.run()
+        assert script.routeKeys() == (['spaceConfigProbe GET'] as Set<String>)
+        def route = script.route('spaceConfigProbe', 'GET')
+        assert route.config.get('groups') == ['confluence-administrators']
+        assert route.handler.maximumNumberOfParameters == 2
+        def fixture = RestFixture.cast(Class.forName('platform.fixture.http.' + namespace + '.Provider', true, loader)
+            .getDeclaredConstructor().newInstance())
+        missingAndFailedReadsAreDistinct(route, fixture)
+        partialSqlDoesNotEraseApiOrHealthyTables(route, fixture)
+        println "SpaceConfig reachability behavior passed (${namespace})"
+    }
+
+    private static void missingAndFailedReadsAreDistinct(CustomEndpointDelegate.Endpoint route, RestFixture fixture) {
+        Map<?, ?> missing = request(route, fixture, [:], new Components())
+        assert missing.get('spacesProbed') == ['DEV', 'ENG', 'HR']
+        assert missing.get('controlBandanaAcquired') == false
+        assert missing.get('controlSettingsFactoryAcquired') == false
+        assert missing.get('sqlFactory') == 'NULL'
+        assert missing.get('viaSql') == null
+        assert missing.get('viaSqlWhy').toString().contains('no statement was attempted')
+
+        Components components = new Components()
+        ReaderFactory failedFactory = new ReaderFactory(null)
+        components.values.put(TransactionalExecutorFactory, failedFactory)
+        Map<?, ?> failed = request(route, fixture, [spaces: 'DOC'], components)
+        assert failed.get('sqlFactory').toString().startsWith('PRESENT: ')
+        assert failed.get('viaSql') == null
+        assert failed.get('viaSqlWhy').toString().contains('Fixture pool unavailable')
+        assert failed.get('verdict').toString().startsWith('SQL FACTORY ACQUIRED BUT THE STATEMENT FAILED')
+        assert failedFactory.readOnlyCount == 1
+        assert failedFactory.callbackCount == 1
+    }
+
+    private static void partialSqlDoesNotEraseApiOrHealthyTables(CustomEndpointDelegate.Endpoint route, RestFixture fixture) {
+        Components components = new Components()
+        List<String> acquired = new ArrayList<String>()
+        components.values.put(BandanaManager, [getKeys: { BandanaContext context ->
+            String key = ((ConfluenceBandanaContext) context).contextKey
+            acquired.add(key)
+            return key == 'DOC' ? ['layout'] : []
+        }] as BandanaManager)
+        ExtendedPluginSettings settings = [getKeys: { -> ['layout'] as Set<String> }] as ExtendedPluginSettings
+        components.values.put(ExtendedPluginSettingsFactory, [createSettingsForKey: { String key ->
+            return key == 'DOC' ? settings : [getKeys: { -> Collections.emptySet() }] as ExtendedPluginSettings
+        }] as ExtendedPluginSettingsFactory)
+        Connection connection = DriverManager.getConnection('jdbc:h2:mem:reachability;DATABASE_TO_LOWER=TRUE')
+        try {
+            for (String name : ['schema.sql', 'space.sql', 'probe.sql']) {
+                try (Reader script = Files.newBufferedReader(Path.of('confluence', 'tests', 'fixtures', 'spaceconfig', name))) {
+                    RunScript.execute(connection, script)
+                }
+            }
+            ReaderFactory factory = new ReaderFactory(connection)
+            components.values.put(TransactionalExecutorFactory, factory)
+            Map<?, ?> report = request(route, fixture, [spaces: ' DOC, ,OTHER '], components)
+            assert report.get('spacesProbed') == ['DOC', 'OTHER']
+            assert report.get('controlBandanaAcquired') == true
+            assert report.get('controlSettingsFactoryAcquired') == true
+            assert acquired == ['DOC', 'OTHER']
+            assert report.get('viaApi') == [
+                [space: 'DOC', pluginSettingsKeys: ['layout'], bandanaKeys: ['layout']],
+                [space: 'OTHER', pluginSettingsKeys: [], bandanaKeys: []]]
+            List<Map<?, ?>> rows = (List<Map<?, ?>>) ((Map<?, ?>) report.get('viaSql')).get('perSpace')
+            assert rows.first().get('pluginSettingNamespaces') == [
+                [namespace: 'DOC', setting_key: 'layout'], [namespace: 'example:DOC', setting_key: 'mode']]
+            assert rows.first().get('spaceDescriptionPropertiesWhy').toString().toLowerCase(Locale.ROOT).contains('contentproperties')
+            List<Map<?, ?>> grants = (List<Map<?, ?>>) rows.first().get('permissionGrants')
+            assert grants.size() == 1
+            assert grants.first().get('permgroupname') == 'readers'
+            assert grants.first().get('creator') == 'u1'
+            assert rows.last().get('permissionGrants') == []
+            assert factory.readOnlyCount == 1
+            assert factory.callbackCount == 1
+            assert connection.closed
+        } finally {
+            connection.close()
+        }
+    }
+
+    private static Map<?, ?> request(CustomEndpointDelegate.Endpoint route, RestFixture fixture,
+                                    Map<String, String> parameters, Components components) {
+        ComponentLocator.setComponentLocator(components)
+        AutoCloseable installed = fixture.install()
+        try {
+            Object raw = route.dispatch(fixture.query(parameters), '', null)
+            assert fixture.responseType().isInstance(raw)
+            RestFixture.Reply reply = fixture.snapshot(raw)
+            assert reply.status() == 200
+            assert reply.type() == 'application/json; charset=UTF-8'
+            return (Map<?, ?>) new JsonSlurper().parseText((String) reply.entity())
+        } finally {
+            installed.close()
+            ComponentLocator.setComponentLocator(null)
+        }
+    }
+}

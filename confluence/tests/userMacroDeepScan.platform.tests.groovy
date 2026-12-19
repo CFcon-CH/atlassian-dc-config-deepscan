@@ -1,7 +1,12 @@
+import com.atlassian.bandana.BandanaContext
+import com.atlassian.bandana.BandanaManager
 import com.atlassian.confluence.impl.renderer.persistence.UserMacroStore
 import com.atlassian.confluence.renderer.UserMacroConfig
 import com.atlassian.confluence.renderer.UserMacroLibrary
+import com.atlassian.confluence.setup.bandana.ConfluenceBandanaContext
 import com.atlassian.sal.api.component.ComponentLocator
+import com.atlassian.sal.api.pluginsettings.PluginSettings
+import com.atlassian.sal.api.pluginsettings.PluginSettingsFactory
 import com.onresolve.scriptrunner.runner.rest.common.CustomEndpointDelegate
 import groovy.json.JsonSlurper
 import groovy.transform.TypeChecked
@@ -31,8 +36,12 @@ final class UserMacroPlatformSuite {
 
     static final class Components extends ComponentLocator {
         UserMacroLibrary library
+        PluginSettingsFactory settings
+        BandanaManager bandana
         int reads
         @Override protected <T> T getComponentInternal(Class<T> type) {
+            if (type == PluginSettingsFactory) return type.cast(settings)
+            if (type == BandanaManager) return type.cast(bandana)
             if (type != UserMacroLibrary) throw new AssertionError('Unexpected component: ' + type.name)
             reads++
             return type.cast(library)
@@ -87,6 +96,7 @@ final class UserMacroPlatformSuite {
         assert emptyReport.get('readComplete') == true && emptyReport.get('count') == 0
         assert emptyReport.get('diagnostics') == [] && empty.individualReads == []
         exportsKeepPostedMarksAndFormat(get, post, fixture, components)
+        shadowComparesTheWholeLibrary(get, fixture, components)
         println "User macro HTTP behavior passed (${args[0]})"
     }
 
@@ -117,6 +127,49 @@ final class UserMacroPlatformSuite {
         assert html.entity().toString().contains('&lt;b&gt;Demo&lt;/b&gt;')
         assert !html.entity().toString().contains('<b>Demo</b>')
         assert html.disposition() == null && store.individualReads.isEmpty()
+    }
+
+    private static void shadowComparesTheWholeLibrary(CustomEndpointDelegate.Endpoint get, RestFixture fixture,
+                                                      Components components) {
+        Store visible = new Store()
+        visible.configs.put('healthy', config('healthy', 'Healthy', 'fixture'))
+        visible.configs.put('second', config('second', 'Second', 'fixture'))
+        components.library = new UserMacroLibrary(visible, null, null)
+        Map<String, UserMacroConfig> stored = [HEALTHY: visible.configs.get('healthy'),
+            SECOND: visible.configs.get('second'), hidden: config('hidden', 'Hidden', 'fixture')]
+        List<String> reads = new ArrayList<String>()
+        PluginSettings miss = [get: { String key -> reads.add(key); return null }] as PluginSettings
+        components.settings = [createGlobalSettings: { -> miss }] as PluginSettingsFactory
+        List<String> discovered = new ArrayList<String>()
+        components.bandana = [
+            getKeys: { BandanaContext context ->
+                assert context.is(ConfluenceBandanaContext.GLOBAL_CONTEXT)
+                return ['unrelated', 'stored-macros']
+            },
+            getValue: { BandanaContext context, String key ->
+                assert context.is(ConfluenceBandanaContext.GLOBAL_CONTEXT)
+                discovered.add(key)
+                return key == 'stored-macros' ? stored : null
+            }] as BandanaManager
+        Map<String, String> query = [format: 'json', name: 'healthy', template: 'false', analyze: 'false']
+        Map<?, ?> withoutOptIn = json(request(get, fixture, query, '', components), 200)
+        assert withoutOptIn.get('shadowCheck') == [:] && reads.isEmpty() && discovered.isEmpty()
+        query.put('shadowCheck', 'true')
+        Map<?, ?> report = json(request(get, fixture, query, '', components), 200)
+        assert report.get('count') == 1
+        Map<?, ?> shadow = (Map<?, ?>) report.get('shadowCheck')
+        assert shadow.get('scanned') == true && shadow.get('visibleMacroCount') == 2
+        assert shadow.get('storedMacroCount') == 3 && shadow.get('hiddenMacroNames') == ['hidden']
+        assert shadow.get('sourceKeys') == ['stored-macros']
+        assert shadow.get('readVia').toString().startsWith('BandanaManager')
+        assert reads == ['atlassian.confluence.user.macros'] && discovered == ['unrelated', 'stored-macros']
+
+        PluginSettings hit = [get: { String key -> assert key == 'atlassian.confluence.user.macros'; return stored }] as PluginSettings
+        components.settings = [createGlobalSettings: { -> hit }] as PluginSettingsFactory
+        Map<?, ?> fromNamedStore = json(request(get, fixture, query, '', components), 200)
+        Map<?, ?> named = (Map<?, ?>) fromNamedStore.get('shadowCheck')
+        assert named.get('readVia') == 'PluginSettings' && named.get('hiddenMacroNames') == ['hidden']
+        assert discovered.size() == 2
     }
 
     private static UserMacroConfig config(String name, String title, String template) {

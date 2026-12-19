@@ -109,7 +109,15 @@ final class ScriptedJdbc implements InvocationHandler {
         return handle(Connection)
     }
 
-    enum SpaceResult { MISSING, ONE_PAGE, MORE_PAGES, EMPTY, PAGE_READ_FAILED }
+    Connection incompatibleSchema() {
+        expect('Connection.getMetaData', [], handle(DatabaseMetaData))
+        catalog('content', ['contentid', 'contenttype', 'title', 'creator', 'creationdate', 'lastmodifier',
+            'lastmoddate', 'content_status', 'spaceid', 'version'])
+        expect('Connection.close')
+        return handle(Connection)
+    }
+
+    enum SpaceResult { MISSING, ONE_PAGE, MORE_PAGES, EMPTY, PAGE_READ_FAILED, HEADER_FAILED, COUNT_FAILED }
 
     Connection space(SpaceResult result) {
         readCatalog()
@@ -122,14 +130,15 @@ final class ScriptedJdbc implements InvocationHandler {
             creator: 'u1', creationdate: '2026-01-02', creatorname: 'editor', creatordisplay: 'Editor']
         List<Map<String, String>> headerRows = new ArrayList<Map<String, String>>()
         if (result != SpaceResult.MISSING) headerRows.add(spaceRow)
-        readQuery(header, ['DOC'], headerRows)
-        if (result != SpaceResult.MISSING) {
+        readQuery(header, ['DOC'], headerRows, result == SpaceResult.HEADER_FAILED ? 'space row unavailable' : null)
+        if (result != SpaceResult.MISSING && result != SpaceResult.HEADER_FAILED) {
             String counts = 'SELECT COUNT(CASE WHEN c.content_status = ? THEN 1 END) AS livepages, ' +
                 'COUNT(CASE WHEN c.content_status = ? THEN 1 END) AS trashpages FROM content c ' +
                 'JOIN spaces s ON s.spaceid = c.spaceid WHERE s.spacekey = ? AND c.contenttype = ? ' +
                 'AND c.prevver IS NULL AND (c.content_status = ? OR c.content_status = ?)'
             String livePages = result == SpaceResult.EMPTY ? '0' : result == SpaceResult.MORE_PAGES ? '2' : '1'
-            readQuery(counts, ['current', 'deleted', 'DOC', 'PAGE', 'current', 'deleted'], [[livepages: livePages, trashpages: '2']])
+            readQuery(counts, ['current', 'deleted', 'DOC', 'PAGE', 'current', 'deleted'], [[livepages: livePages, trashpages: '2']],
+                result == SpaceResult.COUNT_FAILED ? 'aggregate unavailable' : null)
             String pages = 'SELECT c.contentid, c.title, c.creator, c.creationdate, c.lastmodifier, c.lastmoddate, ' +
                 'uc.username AS creatorname, um.username AS modifiername, ' + creatorDisplay + ', ' + modifierDisplay +
                 ' FROM content c JOIN spaces s ON s.spaceid = c.spaceid ' +
@@ -398,6 +407,26 @@ static void emptyPagesAndFailedPagesAreNotInterchangeable(CustomEndpointDelegate
 }
 
 @TypeChecked
+static void schemaHeaderAndAggregateFailuresStayDistinct(CustomEndpointDelegate endpoint, RestFixture fixture) {
+    Map<String, String> query = [space: 'DOC', format: 'json']
+    ScriptedJdbc schema = new ScriptedJdbc()
+    Map<?, ?> incompatible = json(readReport(endpoint, fixture, query, schema, schema.incompatibleSchema()), 500)
+    assert incompatible.get('stage') == 'The database schema'
+    assert incompatible.get('error').toString().contains('does not carry the column prevver')
+
+    ScriptedJdbc header = new ScriptedJdbc()
+    Map<?, ?> unknown = json(readReport(endpoint, fixture, query, header, header.space(ScriptedJdbc.SpaceResult.HEADER_FAILED)), 500)
+    assert unknown.get('stage') == 'The space row'
+    assert unknown.get('error').toString().contains('Whether this space exists is UNKNOWN')
+
+    ScriptedJdbc count = new ScriptedJdbc()
+    Map<?, ?> partial = json(readReport(endpoint, fixture, query, count, count.space(ScriptedJdbc.SpaceResult.COUNT_FAILED)), 200)
+    Map<?, ?> counts = (Map<?, ?>) partial.get('counts')
+    assert counts.get('readable') == false && counts.get('error').toString().contains('aggregate unavailable')
+    assert !counts.containsKey('currentPages') && ((Map<?, ?>) partial.get('pages')).get('readable') == true
+}
+
+@TypeChecked
 void runProfile(String profile) {
     CustomEndpointDelegate endpoint = loadScript(getClass().classLoader)
     ClassLoader loader = endpoint.getClass().classLoader
@@ -438,6 +467,7 @@ void runProfile(String profile) {
     csvRequiresReadablePages(endpoint, fixture)
     pageLimitDistinguishesExactFitAndTruncation(endpoint, fixture)
     emptyPagesAndFailedPagesAreNotInterchangeable(endpoint, fixture)
+    schemaHeaderAndAggregateFailuresStayDistinct(endpoint, fixture)
     for (boolean broken : [false, true]) {
         ScriptedJdbc jdbc = new ScriptedJdbc()
         ReadOnlyExecutor readOnly = new ReadOnlyExecutor(connection: jdbc.find(broken))

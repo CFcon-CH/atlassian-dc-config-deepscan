@@ -112,16 +112,21 @@ platform_coverage() {
   REPORTS+=("whole:$endpoint=$report")
 }
 
+confluence_coverage() {
+  platform_coverage spaceconfig-platform dist/confluence/confluenceDCspaceConfig.groovy javax jakarta
+  platform_coverage spaceconfig-probe-platform dist/confluence/tools/spaceConfigReachabilityProbe.groovy javax jakarta
+}
+
 platform_coverage spaceinfo-platform dist/confluence/confluenceDCspaceInfo.groovy javax jakarta both no-sal
 if [[ -n ${CONFLUENCE_LIB_DIR:-} || -n ${H2_JAR:-} ]]; then
-  platform_coverage spaceconfig-platform dist/confluence/confluenceDCspaceConfig.groovy javax jakarta
+  confluence_coverage
 elif [[ ${GITHUB_ACTIONS:-} == true ]]; then
   JAVA_21=${JAVA_HOME_21_X64:?GitHub runner must provide a Java 21 JDK}
   confluence_abi="$OUT/confluence-abi"
   bash tools/tests/confluence-coverage-abi.sh "$confluence_abi"
   PATH="$JAVA_21/bin:$PATH" JAVA_HOME="$JAVA_21" CONFLUENCE_LIB_DIR="$confluence_abi/lib" \
     H2_JAR="$confluence_abi/h2-2.3.232.jar" \
-    platform_coverage spaceconfig-platform dist/confluence/confluenceDCspaceConfig.groovy javax jakarta
+    confluence_coverage
 else
   printf '%s\n' 'Confluence SpaceConfig platform coverage not run (CONFLUENCE_LIB_DIR and H2_JAR not set).'
 fi

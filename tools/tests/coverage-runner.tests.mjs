@@ -25,9 +25,11 @@ mkdir -p "$1/endpoint"
 for profile in ${profiles}; do touch "$1/$profile.exec"; done
 `)
   suite('spaceinfo-platform', 'javax jakarta both no-sal')
-  suite('spaceconfig-platform', 'javax jakarta', `test -d "$CONFLUENCE_LIB_DIR"
+  const confluenceChecks = `test -d "$CONFLUENCE_LIB_DIR"
 test -f "$H2_JAR"
-[[ $(command -v java) == "$JAVA_HOME_21_X64/bin/java" ]]`)
+[[ $(command -v java) == "$JAVA_HOME_21_X64/bin/java" ]]`
+  suite('spaceconfig-platform', 'javax jakarta', confluenceChecks)
+  suite('spaceconfig-probe-platform', 'javax jakarta', confluenceChecks)
   suite('jira-project-read-platform', 'javax jakarta', `if [[ "$JIRA_LIB_DIR" != fixture ]]; then
   test -f "$JIRA_CORE_JAR"
   test -f "$JSM_API_JAR"
@@ -127,12 +129,14 @@ test('GitHub runs the pinned Confluence and Jira matrices on Java 21; either pro
   assert.deepEqual(successful.read('whole-reports.txt').trim().split('\n'), [
     'whole:dist/confluence/confluenceDCspaceInfo.groovy',
     'whole:dist/confluence/confluenceDCspaceConfig.groovy',
+    'whole:dist/confluence/tools/spaceConfigReachabilityProbe.groovy',
     'whole:dist/jira/jiraDCprojectConfig.groovy',
   ])
   assert.deepEqual(successful.read('platform-probes.txt').trim().split('\n').map(path => path.split('/').slice(-2).join('/')), [
     'spaceinfo-platform/javax.exec', 'spaceinfo-platform/jakarta.exec',
     'spaceinfo-platform/both.exec', 'spaceinfo-platform/no-sal.exec',
     'spaceconfig-platform/javax.exec', 'spaceconfig-platform/jakarta.exec',
+    'spaceconfig-probe-platform/javax.exec', 'spaceconfig-probe-platform/jakarta.exec',
     'jira-project-read-platform/javax.exec', 'jira-project-read-platform/jakarta.exec',
   ])
   for (const [failure, code] of [['confluence-download-fails', 44], ['jira-download-fails', 43]]) {

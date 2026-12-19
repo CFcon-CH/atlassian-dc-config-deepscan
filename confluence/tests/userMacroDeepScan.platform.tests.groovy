@@ -175,6 +175,24 @@ final class UserMacroPlatformSuite {
         Map<?, ?> fromNamedStore = json(request(get, fixture, query, '', components), 200)
         Map<?, ?> named = (Map<?, ?>) fromNamedStore.get('shadowCheck')
         assert named.get('readVia') == 'PluginSettings' && named.get('hiddenMacroNames') == ['hidden']
+        query.put('format', 'html')
+        RestFixture.Reply withHidden = request(get, fixture, query, '', components)
+        assert withHidden.status() == 200 && withHidden.type() == 'text/html; charset=utf-8'
+        assert withHidden.entity().toString().contains('1 stored user macro is hidden')
+        assert withHidden.entity().toString().contains('<li>hidden</li>')
+        assert withHidden.entity().toString().contains('read via PluginSettings')
+
+        stored.remove('hidden')
+        RestFixture.Reply withoutHidden = request(get, fixture, query, '', components)
+        assert withoutHidden.status() == 200 && withoutHidden.type() == 'text/html; charset=utf-8'
+        assert withoutHidden.entity().toString().contains('Shadow check passed.')
+        assert withoutHidden.entity().toString().contains('2 stored, 2 visible, none hidden by a plugin macro.')
+        assert !withoutHidden.entity().toString().contains('<li>hidden</li>')
+        query.put('format', 'markdown')
+        RestFixture.Reply complete = request(get, fixture, query, '', components)
+        assert complete.status() == 200 && complete.type() == 'text/markdown; charset=utf-8'
+        assert complete.entity().toString().contains('No stored user macro is hidden.')
+        assert complete.entity().toString().contains('| Hidden by a plugin macro | 0 |')
         assert discovered.size() == 2
     }
 

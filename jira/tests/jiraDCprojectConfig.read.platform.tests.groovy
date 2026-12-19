@@ -223,6 +223,7 @@ final class ProjectConfigPlatformSuite {
         assertMissing(rest, script, false)
         assertMissing(rest, script, true)
         assertMinimalProject(rest, script)
+        assertMinimalRepresentations(rest, script)
         assertMinimalSharedInventory(rest, script)
         assertVersionFiltering(rest, script)
         assertIssueSecurity(rest, script)
@@ -290,7 +291,7 @@ final class ProjectConfigPlatformSuite {
         assert payload.get('diagnostics') == (failure ? ['Project lookup failed: IllegalStateException'] : [])
     }
 
-    private static void assertMinimalProject(RestFixture rest, CustomEndpointDelegate script) {
+    private static JiraProjectRead minimalProjectFixture() {
         JiraProjectRead jira = new JiraProjectRead()
         jira.readHeader(false)
         ProjectRoleManager roles = jira.proxy(ProjectRoleManager)
@@ -300,7 +301,7 @@ final class ProjectConfigPlatformSuite {
         RoleActor duplicate = getters(RoleActor, [getDescriptor: 'release-leads'])
         Set<RoleActor> actors = new LinkedHashSet<RoleActor>([zulu, alpha, duplicate])
         ApplicationUser lead = getters(ApplicationUser, [getDisplayName: 'Delivery lead'])
-        Project project = getters(Project, [getId: 54L, getKey: 'DEV', getName: 'Development',
+        Project project = getters(Project, [getId: 54L, getKey: 'DEV', getName: 'Development & Delivery',
             getProjectLead: lead, getProjectCategoryObject: null])
         jira.expect('Worker.getComponent', [ProjectRoleManager], roles)
         jira.expect('ProjectRoleManager.getProjectRole', ['Administrators'], administrators)
@@ -313,12 +314,15 @@ final class ProjectConfigPlatformSuite {
         jira.expect('ProjectManager.getProjectObjByKeyIgnoreCase', ['dev'], project)
         jira.expect('ProjectRoleManager.getProjectRoleActors', [administrators, project], getters(ProjectRoleActors, [getRoleActors: actors]))
         jira.expect('IssueManager.getIssueCountForProject', [54L], 27L)
+        return jira
+    }
 
-        RestFixture.Reply reply = send(rest, script, jira, [project: 'dev', report: 'minimal', format: 'json'])
+    private static void assertMinimalProject(RestFixture rest, CustomEndpointDelegate script) {
+        RestFixture.Reply reply = send(rest, script, minimalProjectFixture(), [project: 'dev', report: 'minimal', format: 'json'])
         assert reply.status() == 200 && reply.type().startsWith('application/json')
         Map payload = (Map) new JsonSlurper().parseText(reply.entity().toString())
         assert payload.get('ok') == true && payload.get('report') == 'minimal' && payload.get('product') == 'jira'
-        assert payload.get('project') == [key: 'DEV', name: 'Development']
+        assert payload.get('project') == [key: 'DEV', name: 'Development & Delivery']
         assert !payload.containsKey('sections')
         Map row = (Map) payload.get('minimal')
         assert row.get('lead') == [value: 'Delivery lead']
@@ -329,6 +333,22 @@ final class ProjectConfigPlatformSuite {
         for (String column : ['apps', 'appFields', 'workflowExtensions']) {
             assert row.get(column) == [state: 'notMeasured', note: 'the installed apps could not be listed']
         }
+    }
+
+    private static void assertMinimalRepresentations(RestFixture rest, CustomEndpointDelegate script) {
+        RestFixture.Reply csv = send(rest, script, minimalProjectFixture(), [project: 'dev', report: 'minimal', format: 'csv'])
+        assert csv.status() == 200 && csv.type().startsWith('text/csv')
+        List<String> lines = csv.entity().toString().readLines()
+        assert lines.size() == 2
+        assert lines[1].contains('Development & Delivery') && lines[1].contains('release-leads')
+        assert !lines[1].contains('Development &amp; Delivery')
+
+        RestFixture.Reply html = send(rest, script, minimalProjectFixture(), [project: 'dev', report: 'minimal'])
+        assert html.status() == 200 && html.type().startsWith('text/html')
+        String page = html.entity().toString()
+        assert page.contains('<h1>Jira projects, minimal report</h1>')
+        assert page.contains('Development &amp; Delivery') && !page.contains('Development & Delivery')
+        assert page.contains('release-leads') && !page.contains('id="bulkRun"')
     }
 
     private static void assertMinimalSharedInventory(RestFixture rest, CustomEndpointDelegate script) {

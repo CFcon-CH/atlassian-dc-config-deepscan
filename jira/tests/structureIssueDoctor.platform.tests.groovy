@@ -1,7 +1,23 @@
+import com.almworks.integers.IntArray
+import com.almworks.integers.LongArray
+import com.almworks.jira.structure.api.StructureComponents
+import com.almworks.jira.structure.api.forest.ForestService
+import com.almworks.jira.structure.api.forest.ForestSource
+import com.almworks.jira.structure.api.forest.ForestSpec
+import com.almworks.jira.structure.api.forest.VersionedForest
+import com.almworks.jira.structure.api.forest.raw.ArrayForest
+import com.almworks.jira.structure.api.item.CoreIdentities
+import com.almworks.jira.structure.api.permissions.PermissionLevel
+import com.almworks.jira.structure.api.row.RowManager
+import com.almworks.jira.structure.api.row.StructureRow
+import com.almworks.jira.structure.api.structure.Structure
+import com.almworks.jira.structure.api.structure.StructureManager
 import com.atlassian.jira.bc.issue.IssueService
+import com.atlassian.jira.component.ComponentAccessor
 import com.atlassian.jira.issue.CustomFieldManager
 import com.atlassian.jira.issue.MutableIssue
 import com.atlassian.jira.issue.issuetype.IssueType
+import com.atlassian.jira.security.JiraAuthenticationContext
 import com.atlassian.jira.user.ApplicationUser
 import com.atlassian.jira.util.SimpleErrorCollection
 import groovy.transform.TypeChecked
@@ -78,4 +94,75 @@ MutableIssue issue(long id, String key, MutableIssue parent) {
     return api.cast(Proxy.newProxyInstance(api.classLoader, [api] as Class[], handler))
 }
 
+@TypeChecked
+void verifyForest() {
+    ArrayForest data = new ArrayForest(new LongArray([21L, 22L] as long[]), new IntArray([0, 1] as int[])).makeImmutable()
+    ForestSource forest = proxy(ForestSource) { Method method, Object[] args ->
+        assert method.getName() == 'getLatest' && args.length == 0
+        return new VersionedForest(data, VersionedForest.EMPTY.getVersion())
+    }
+    ForestService forests = proxy(ForestService) { Method method, Object[] args ->
+        assert method.getName() == 'getForestSource' && args.toList() == [ForestSpec.structure(7L)]
+        return forest
+    }
+    List<Long> readIds = new ArrayList<Long>()
+    RowManager rows = proxy(RowManager) { Method method, Object[] args ->
+        assert method.getName() == 'getRow' && args.length == 1
+        long rowId = (Long) args[0]
+        assert rowId == 21L || rowId == 22L
+        readIds.add(rowId)
+        return proxy(StructureRow) { Method rowMethod, Object[] rowArgs ->
+            assert rowMethod.getName() == 'getItemId' && rowArgs.length == 0
+            return CoreIdentities.issue(rowId + 100L)
+        }
+    }
+    List<String> access = new ArrayList<String>()
+    StructureManager manager = proxy(StructureManager) { Method method, Object[] args ->
+        assert method.getName() == 'getStructure' && args.length == 2 && args[1] == PermissionLevel.VIEW
+        assert args[0] == 7L || args[0] == 8L
+        access.add('permission')
+        if (args[0] == 8L) throw new IllegalStateException('Structure is unavailable')
+        return proxy(Structure) { Method ignored, Object[] ignoredArgs ->
+            throw new AssertionError((Object) ignored.getName())
+        }
+    }
+    StructureComponents components = proxy(StructureComponents) { Method method, Object[] args ->
+        assert args.length == 0
+        switch (method.getName()) {
+        case 'getStructureManager': return manager
+        case 'getForestService': access.add('forest'); return forests
+        case 'getRowManager': return rows
+        default: throw new AssertionError((Object) method.getName())
+        }
+    }
+    JiraAuthenticationContext auth = proxy(JiraAuthenticationContext) { Method method, Object[] args ->
+        assert method.getName() == 'getLoggedInUser' && args.length == 0
+        return null
+    }
+    ComponentAccessor.Worker worker = proxy(ComponentAccessor.Worker) { Method method, Object[] args ->
+        assert method.getName() == 'getComponent' && args.toList() == [JiraAuthenticationContext]
+        return auth
+    }
+    ComponentAccessor.Worker previous = ComponentAccessor.initialiseWorker(worker)
+    try {
+        ReadResult<StructureSnapshot> result = DoctorLiveAccess.readStructure(components, 7L)
+        assert result.complete(): result.getReason()
+        assert access == ['permission', 'forest']
+        assert readIds == [21L, 22L]
+        List<OccurrenceSnapshot> occurrences = result.getValue().getOccurrences()
+        assert occurrences*.issueId == [121L, 122L]
+        assert occurrences*.depth == [0, 1]
+
+        access.clear()
+        readIds.clear()
+        ReadResult<StructureSnapshot> denied = DoctorLiveAccess.readStructure(components, 8L)
+        assert denied.getState().name() == 'FAILED'
+        assert access == ['permission'] && readIds.isEmpty()
+    } finally {
+        ComponentAccessor.initialiseWorker(previous)
+    }
+    println 'Doctor forest read: hierarchy retained and permission checked before accessing data'
+}
+
 verifyRead()
+verifyForest()

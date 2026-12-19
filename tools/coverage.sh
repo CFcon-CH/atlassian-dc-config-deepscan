@@ -82,7 +82,8 @@ mkdir -p "$OUT/doctor-classes"
 mapfile -t SOURCES < <(find jira/structuredoctor -maxdepth 1 -name '*.groovy' -print | sort)
 java -Dfile.encoding=UTF-8 -cp "$GROOVY_CP" org.codehaus.groovy.tools.FileSystemCompiler \
   -d "$OUT/doctor-classes" "${SOURCES[@]}"
-for suite in core automation causality proposal application repair http; do
+for suite in core automation causality proposal application repair http liveAutomation renderer \
+             foundation analysis coordinator gateways boundary; do
   covered "doctor-$suite" "structuredoctor.*" "$SEP$OUT/doctor-classes" "jira/tests/structureIssueDoctor.$suite.tests.groovy"
 done
 

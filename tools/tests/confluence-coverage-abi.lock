@@ -10,4 +10,6 @@ f519012ea35fd2f63db779a5be567302f9995d4bdd6fb183ca7c1f12046c778d https://maven.a
 6dcf2ee320e242ce49d4a279eed22050cc964f37dd436ab573d0f7450391335c https://maven.artifacts.atlassian.com/com/atlassian/user/atlassian-user/3.0.3/atlassian-user-3.0.3.jar
 766ad2a0783f2687962c8ad74ceecc38a28b9f72a2d085ee438b7813e928d0c7 https://repo.maven.apache.org/maven2/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar
 b3640b9f416a4411fd33c59abbeea8fd57d024c23e1819bf9673220a97499fe3 https://repo.maven.apache.org/maven2/com/ibm/icu/icu4j/77.1/icu4j-77.1.jar
+4eeeae8d20c078abb64b015ec158add383ac581571cddc45c68f0c9ae0230720 https://repo.maven.apache.org/maven2/org/apache/commons/commons-lang3/3.18.0/commons-lang3-3.18.0.jar
+44508fd1576500688c790b190acdd16fec4f8c79a3e0b900afd70503cf055f55 https://repo.maven.apache.org/maven2/org/slf4j/slf4j-api/2.0.18/slf4j-api-2.0.18.jar
 8dae62d22db8982c3dcb3826edb9c727c5d302063a67eef7d63d82de401f07d3 https://repo.maven.apache.org/maven2/com/h2database/h2/2.3.232/h2-2.3.232.jar

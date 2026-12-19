@@ -48,6 +48,10 @@ final class UserMacroPlatformSuite {
         }
     }
 
+    static final class UnreadableTemplate extends UserMacroConfig {
+        @Override String getTemplate() { throw new IllegalStateException('Synthetic template read failed') }
+    }
+
     static void main(String[] args) {
         ClassLoader loader = UserMacroPlatformSuite.class.classLoader
         CustomEndpointDelegate script = CustomEndpointDelegate.cast(Class.forName('userMacroDeepScan', true, loader)
@@ -97,6 +101,7 @@ final class UserMacroPlatformSuite {
         assert emptyReport.get('diagnostics') == [] && empty.individualReads == []
         exportsKeepPostedMarksAndFormat(get, post, fixture, components)
         shadowComparesTheWholeLibrary(get, fixture, components)
+        singleDefinitionFailuresDoNotEraseReadableRows(get, fixture, components)
         println "User macro HTTP behavior passed (${args[0]})"
     }
 
@@ -170,6 +175,27 @@ final class UserMacroPlatformSuite {
         Map<?, ?> named = (Map<?, ?>) fromNamedStore.get('shadowCheck')
         assert named.get('readVia') == 'PluginSettings' && named.get('hiddenMacroNames') == ['hidden']
         assert discovered.size() == 2
+    }
+
+    private static void singleDefinitionFailuresDoNotEraseReadableRows(CustomEndpointDelegate.Endpoint get,
+                                                                      RestFixture fixture, Components components) {
+        Store store = new Store()
+        store.configs.put('missing', null)
+        UnreadableTemplate partial = new UnreadableTemplate()
+        partial.setName('partial')
+        partial.setTitle('Still listed')
+        store.configs.put('partial', partial)
+        store.configs.put('working', config('working', 'Works', 'known fixture template'))
+        components.library = new UserMacroLibrary(store, null, null)
+        Map<?, ?> response = json(request(get, fixture, [format: 'json'], '', components), 200)
+        assert response.get('count') == 2 && response.get('readComplete') == false
+        List<Map<?, ?>> macros = (List<Map<?, ?>>) response.get('macros')
+        assert macros.collect { Map<?, ?> macro -> macro.get('name') } == ['partial', 'working']
+        assert macros.first().get('title') == 'Still listed' && macros.first().get('templateAvailable') == false
+        assert macros.last().get('template') == 'known fixture template' && macros.last().get('templateAvailable') == true
+        List<?> diagnostics = (List<?>) response.get('diagnostics')
+        assert diagnostics.any { Object item -> item.toString().contains("Entry 'missing' is null") }
+        assert diagnostics.any { Object item -> item.toString().contains('Synthetic template read failed') }
     }
 
     private static UserMacroConfig config(String name, String title, String template) {

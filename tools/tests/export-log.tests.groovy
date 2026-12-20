@@ -89,6 +89,32 @@ Map opened = logClass.open([withSal], { Class type -> new LogFactory(settings: s
 verify(opened.ok && opened.settings.is(settings), 'an opened store hands back its global settings')
 verify(!logClass.open([withSal], { Class type -> new LogFactory() }).ok, 'a store without global settings is reported')
 
+String other = product == 'jira' ? 'confluence' : 'jira'
+settings.values[logClass.settingsKey(product, 'EMPTY')] = ''
+settings.values[logClass.settingsKey(product, 'ARRAY')] = '[]'
+settings.values[logClass.settingsKey(product, 'WRONG-PRODUCT')] = groovy.json.JsonOutput.toJson([product: other, key: 'WRONG-PRODUCT'])
+Map legacy = logClass.read(settings, product, ['EMPTY', 'ARRAY', 'WRONG-PRODUCT'])
+verify(legacy.entries == [:] && legacy.failures == ['ARRAY: the stored value is not an entry.', 'WRONG-PRODUCT: the stored entry names another item.'],
+    'an empty value is absent; incorrectly shaped or cross-product entries remain diagnostic failures')
+Map racedEntry = entry + [exportedAt: '2026-10-15 10:53 UTC']
+LogSettings otherWriter = new LogSettings() {
+    Object put(String key, Object value) { super.put(key, groovy.json.JsonOutput.toJson(racedEntry)) }
+}
+verify(logClass.write(otherWriter, product, 'OPS', entry).state == 'unknown',
+    'a concurrent write of the same item is not mistaken for confirmation of this write')
+verify(logClass.read(otherWriter, product, ['OPS']).entries.OPS.exportedAt == racedEntry.exportedAt, 'the later stored snapshot is still readable')
+Map historical = [exportedAt: '1999', by: ' ', target: ' ', spaceKey: ' ', title: ' ', parentTitle: ' ']
+verify(logClass.label(historical) == 'exported 1999 to ?', 'an old short timestamp is shown intact, without inventing a target')
+verify(logClass.label([:]) == 'exported ? to ?', 'the label can render missing old fields')
+verify(logClass.detail([:]).startsWith('Exported at an unknown time by an unknown user to space ?, page "?".'),
+    'legacy entries without metadata do not claim who, when or where')
+verify(logClass.detail(historical).startsWith('Exported 1999 by an unknown user to space ?, page "?".'),
+    'legacy blank strings do not produce empty destination or user labels')
+[new IllegalStateException(), new IllegalStateException('')].each { Throwable failure ->
+    Map result = logClass.open([withSal], { Class type -> throw failure })
+    verify(result.error == 'The settings store could not be obtained: IllegalStateException', 'a message-less platform failure has no trailing colon')
+}
+
 def helpers = { String endpoint ->
     String source = new File(repo, endpoint).getText('UTF-8')
     int start = source.indexOf('class ExportLog {')

@@ -230,6 +230,122 @@ verify(coordinatorClass.rebuild(product, '20', 'DOC', [entry('304', 'Export Delt
 verify(coordinatorClass.counts([[result: 'added'], [result: 'unread'], [result: 'skipped'], [result: 'added']]) ==
     [added: 2, present: 0, skipped: 1, unread: 1, unconfirmed: 0], 'every result value is counted')
 
+String start = overviewClass.marker(product, 'start')
+String end = overviewClass.marker(product, 'end')
+String ownedTable = start + '<table><tbody>'
+String closeTable = '</tbody></table>' + end
+String columnAnchor = overviewClass.anchor(overviewClass.prefix(product) + 'col-' + overviewClass.encode(firstDetail.sections[0].key))
+String rowAnchor = overviewClass.anchor(overviewClass.prefix(product) + 'row-101')
+Map damagedOverview = [
+    'Overview body could not be read.': null,
+    'Overview table is nested.': a.replace('</td>', '<table><tbody></tbody></table></td>'),
+    'Unexpected overview table content.': a.replace('<tbody>', '<tbody><p>Loose content</p>'),
+    'Overview header row has no cells.': ownedTable + '<tr></tr>' + closeTable,
+    'Overview header is missing.': ownedTable + closeTable,
+    'Overview column identity is missing or ambiguous.': a.replace(columnAnchor, ''),
+    'Overview contains duplicate columns.': a.replace('</th></tr>', '</th><th>' + columnAnchor + 'Copy</th></tr>'),
+    'Overview table markers are missing, duplicated or out of order.': end + a.substring(0, a.length() - end.length())
+]
+damagedOverview.each { String diagnostic, String body ->
+    verify(readError(body, 'DOC') == diagnostic, 'refuse damaged managed table: ' + diagnostic)
+}
+verify(readError(original + rowAnchor, 'DOC')?.contains('markers'), 'a lone owned row anchor is not an empty overview')
+String shortRow = overviewClass.read(a, product, 'DOC').rows[0].dropRight(1).collect { '<td>' + it + '</td>' }.join('')
+String originalRow = overviewClass.read(a, product, 'DOC').rows[0].collect { '<td>' + it + '</td>' }.join('')
+verify(readError(a.replace(originalRow, shortRow), 'DOC')?.endsWith('the row has the wrong number of cells.'), 'a shortened row is not rewritten')
+verify(readError(a.replaceFirst(/<ri:page\b[^>]*\/>/, ''), 'DOC')?.endsWith('the row anchor or page link is missing or ambiguous.'),
+    'an owned row whose native page target was removed is refused')
+verify(readError(b.replace('Export Beta', 'export alpha'), 'DOC')?.endsWith('the row repeats the export identity of an earlier row.'),
+    'distinct page IDs do not make duplicate space/title rows safe')
+
+def updateError = { String id, String title, String space, List sections ->
+    try { overviewClass.upsert(a, product, id, title, space, 'Label', sections); null }
+    catch (IllegalArgumentException error) { error.message }
+}
+[['page-draft', 'Export', 'DOC'], ['105', '', 'DOC'], ['105', 'Export', '']].each { identity ->
+    verify(updateError(identity[0], identity[1], identity[2], []) == 'Export page identity is incomplete.', 'incomplete export identity is refused: ' + identity)
+}
+verify(updateError('105', 'Export', 'DOC', [firstDetail.sections[0], firstDetail.sections[0]]) == 'Export contains duplicate section identities.',
+    'two sections cannot claim the same generated column')
+String subset = overviewClass.upsert(a, product, '105', 'Other report', 'DOC', 'Other', [firstDetail.sections[0]])
+verify(overviewClass.read(subset, product, 'DOC').rows[1].last() == '', 'existing columns without a matching section remain blank for the new row')
+
+def rowConfirms = { String body, List sections -> overviewClass.confirmed(body, product, '101', 'Export Alpha', 'DOC', 'Alpha', sections) }
+def section = firstDetail.sections[0]
+String sectionLink = overviewClass.link('Export Alpha', 'DOC', section.label + ' (' + section.count + ')', section.anchor)
+verify(a.contains(sectionLink) && rowConfirms(a, firstDetail.sections), 'control: the canonical section link confirms')
+Map editedTargets = [
+    caption: sectionLink.replace(section.label, 'Old section'),
+    resource: sectionLink.replaceFirst(/<ri:page\b[^>]*\/>/, ''),
+    macro: sectionLink.replaceFirst(/<ac:link\b[^>]*>/, '').replace('</ac:link>', ''),
+    title: sectionLink.replace('Export Alpha', 'Renamed detail'),
+    space: sectionLink.replace('ri:space-key="DOC"', 'ri:space-key="OTHER"'),
+    anchor: sectionLink.replace(section.anchor, 'old-section')
+]
+editedTargets.each { String part, String rewritten ->
+    verify(rewritten != sectionLink && !rowConfirms(a.replace(sectionLink, rewritten), firstDetail.sections),
+        'readback does not confirm a section with changed ' + part)
+}
+verify(!rowConfirms(a, extraSections), 'a missing section column cannot confirm a write')
+verify(!rowConfirms(a.replace('>Alpha</ac:link-body>', '>Old label</ac:link-body>'), firstDetail.sections), 'a stale row caption is not confirmed')
+verify(!rowConfirms(a.replace('ri:content-title="Export Alpha"', 'ri:content-title="Renamed detail"'), firstDetail.sections), 'a stale page title is not confirmed')
+verify(detailError(null)?.contains('export marker'), 'a missing detail body is not rebuilt')
+verify(detailError(firstDetail.storage.replace(section.count + ')</ac:parameter>', section.count + '</ac:parameter>'))?.contains('has no count'),
+    'a detail heading with an unclosed count cannot be rebuilt')
+
+// A page response may be found yet omit an expansion, or another version may be
+// returned after a concurrent edit. Exercise the coordinator's read/write boundary.
+Map parentPage = [ok: true, id: '10', title: 'Overview', spaceKey: 'DOC', version: 7, storage: original]
+List newEntry = [entry('101', 'Export Alpha', parsedDetail)]
+def mustNotSave = { page, storage -> assert false : 'unconfirmed parent must not be written' }
+def rebuildBoundary = { List entries, Closure reader, Closure writer -> coordinatorClass.rebuild(product, '10', 'DOC', entries, reader, writer) }
+[[spaceKey: 'OTHER'], [title: null], [version: null], [version: 0], [storage: null]].each { Map patch ->
+    Closure incomplete = { parentPage + patch }
+    verify(maintain('101', 'Export Alpha', incomplete, mustNotSave).reason.startsWith('Overview identity, body or version'),
+        'maintenance refuses incomplete parent metadata: ' + patch.keySet())
+    Map result = rebuildBoundary(newEntry, incomplete, mustNotSave)
+    verify(result.state == 'failed' && result.results*.result == ['skipped'], 'rebuild keeps the child skipped: ' + patch.keySet())
+}
+verify(maintain('10', 'Overview', { parentPage }, mustNotSave).state == 'failed', 'an overview cannot serve as its own detail page')
+
+[[id: '11'], [spaceKey: 'OTHER'], [version: null], [storage: original]].each { Map patch ->
+    int requests = 0
+    String putBody = null
+    Map result = maintain('101', 'Export Alpha', {
+        if (++requests == 1) return parentPage
+        parentPage + [version: 8, storage: putBody] + patch
+    }, { Map snapshot, String storage ->
+        assert snapshot.version == 7
+        putBody = storage
+        [ok: true]
+    })
+    verify(requests == 2 && result.state == 'unknown' && result.reason.contains('could not be confirmed'), 'maintenance declines mismatched readback: ' + patch.keySet())
+}
+int verifyReads = 0
+Map gone = maintain('101', 'Export Alpha', {
+    if (++verifyReads == 1) return parentPage
+    throw new IOException('page unavailable after save')
+}, { page, storage -> [ok: true] })
+verify(gone == [state: 'unknown', reason: 'Overview verify: IOException: page unavailable after save'], 'readback transport failure remains unknown')
+
+[[ok: false, error: 'read denied'], [id: '11'], [spaceKey: 'OTHER'], [version: null]].each { Map patch ->
+    int requests = 0
+    String submitted = null
+    Map result = rebuildBoundary(newEntry, {
+        if (++requests == 1) return parentPage
+        parentPage + [version: 8, storage: submitted] + patch
+    }, { Map snapshot, String storage ->
+        assert snapshot.version == 7
+        submitted = storage
+        [ok: true]
+    })
+    verify(requests == 2 && result.state == 'unknown' && result.results*.result == ['unconfirmed'], 'rebuild cannot claim a child after mismatched readback: ' + patch.keySet())
+}
+Closure conflict = { page, storage -> [ok: false, refused: true] }
+verify(maintain('101', 'Export Alpha', { parentPage }, conflict).reason == 'Overview write was refused: write refused', 'maintenance reports a refusal without a remote detail')
+Map conflictResult = rebuildBoundary(newEntry, { parentPage }, conflict)
+verify(conflictResult.reason == 'Overview write was refused: write refused' && conflictResult.results*.result == ['skipped'], 'rebuild reports a refusal without a remote detail')
+
 File repo = new File(System.getProperty('repoRoot', '.'))
 /*
  * Confluence application link transport

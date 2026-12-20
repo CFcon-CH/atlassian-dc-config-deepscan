@@ -208,9 +208,16 @@ final class SpaceConfigPlatformSuite {
         detailExportReadsBackNewParentBeforeWritingChild(endpoint, fixture, true)
         detailExportReadsBackNewParentBeforeWritingChild(endpoint, fixture, false)
         rebuildRejectsWrongSpaceOrUnreadableChildren(endpoint, fixture)
+        exportPersistenceReadback(endpoint, fixture)
         macroUsagePreservesPartialLowerBounds(endpoint, fixture)
         macroUsageSeparatesAppAndUserOwnership(endpoint, fixture)
         permissionGrantsStayScopedAndAttributed(endpoint, fixture)
+        storeCapGrantAndLimitGroups(endpoint, fixture)
+        templatesAndLabelsDistinguishMissingFromEmpty(endpoint, fixture)
+        templatesAndLabelsExposeCatalogueBoundaries(endpoint, fixture)
+        macroCatalogueGapsPreserveOtherOwners(endpoint, fixture)
+        macroPrerequisiteFailuresDoNotScan(endpoint, fixture)
+        macroBudgetSkipsUnstartedNames()
         templatesStaySeparatedByOwnership(endpoint, fixture)
         lookAndFeelReportsStoredOverrides(endpoint, fixture, true)
         lookAndFeelReportsStoredOverrides(endpoint, fixture, false)
@@ -413,7 +420,11 @@ final class SpaceConfigPlatformSuite {
         Map<?, ?> result = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), 200)
         assert result.get('ok') == true
         assert result.get('action') == 'spaces'
-        assert result.get('spaces') == [[key: 'NO-NAME', name: 'NO-NAME'],
+        List<?> spaces = (List<?>) result.get('spaces')
+        Map<String, String> unnamed = [key: 'NO-NAME', name: 'NO-NAME']
+        assert spaces.size() == 3 && spaces.contains(unnamed)
+        // H2 and production databases differ on the position of a null name.
+        assert spaces.findAll { Object row -> row != unnamed } == [
             [key: 'API', name: 'API Team'], [key: 'DOC', name: 'Documentation & Operations']]
         assert result.get('truncated') == false
         assert result.get('order') == 'space name, then space key'
@@ -1357,6 +1368,33 @@ final class SpaceConfigPlatformSuite {
         }
         assert overview.childReads == 2 && overview.bodyAsString == '<p>Preserve the existing overview.</p>'
         assert transaction.committed == 0 && transaction.rejected == 3
+
+        components.values.remove(PageService)
+        Map<?, ?> missingService = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), 500)
+        assert missingService.get('written') == false && missingService.get('stage') == 'validate'
+        assert missingService.get('error').toString().contains('could not be resolved (PageService)')
+        components.failures.put(PageService, new IllegalStateException('fixture page service unavailable'))
+        Map<?, ?> failedService = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), 500)
+        assert failedService.get('written') == false && failedService.get('stage') == 'validate'
+        assert failedService.get('error').toString().contains('fixture page service unavailable')
+        assert transaction.rejected == 3
+
+        components.failures.remove(PageService)
+        components.values.put(PageService, [getIdPageLocator: { long id ->
+            assert transaction.active && id == 53L
+            return { -> null } as PageLocator
+        }] as PageService)
+        Map<?, ?> absent = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), 400)
+        assert absent.get('written') == false && absent.get('stage') == 'validate'
+        assert absent.get('error').toString().contains('There is no page with the ID 53')
+        components.values.put(PageService, [getIdPageLocator: { long id ->
+            assert transaction.active && id == 53L
+            return { -> throw new IllegalStateException('fixture overview read failed') } as PageLocator
+        }] as PageService)
+        Map<?, ?> unreadable = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), 500)
+        assert unreadable.get('written') == false && unreadable.get('stage') == 'validate'
+        assert unreadable.get('error').toString().contains('fixture overview read failed')
+        assert transaction.committed == 0 && transaction.rejected == 5
     }
 
     private static void macroUsagePreservesPartialLowerBounds(CustomEndpointDelegate endpoint, RestFixture fixture) {
@@ -1494,6 +1532,871 @@ final class SpaceConfigPlatformSuite {
         assertFinished(seeded)
     }
 
+    // Insert these members immediately before templatesStaySeparatedByOwnership.
+    // Invoke from main (no additional imports):
+
+    private static Map<?, ?> catalogueSection(Map<?, ?> report, String kind) {
+        List<Map<?, ?>> sections = (List<Map<?, ?>>) report.get('sections')
+        Map<?, ?> result = sections.find { Map<?, ?> section -> section.get('kind') == kind }
+        assert result != null: kind
+        return result
+    }
+
+    private static Components catalogueServices(ReadOnly read, Space space, List<PageTemplate> global,
+                                                List<Label> categories, List<Space> labelReads) {
+        Components components = services(read)
+        components.values.put(SpaceService, [getKeySpaceLocator: { String key ->
+            assert key == 'DOC'
+            return { -> space } as SpaceLocator
+        }] as SpaceService)
+        components.values.put(PageTemplateManager, [getGlobalPageTemplates: { -> global }] as PageTemplateManager)
+        components.values.put(SpaceLabelManager, [getLabelsOnSpace: { Space target ->
+            labelReads.add(target)
+            return categories
+        }] as SpaceLabelManager)
+        return components
+    }
+
+    private static void templatesAndLabelsDistinguishMissingFromEmpty(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        for (String sample : ['empty', 'null-collections', 'no-space-object']) {
+            Space space = sample == 'empty' ? new Space('DOC') : null
+            if (sample == 'null-collections') {
+                space = new Space('DOC') {
+                    @Override List<PageTemplate> getPageTemplates() { return null }
+                }
+            }
+            List<PageTemplate> global = sample == 'null-collections' ? null : Collections.<PageTemplate>emptyList()
+            List<Label> labels = sample == 'empty' ? Collections.<Label>emptyList() : null
+            List<Space> labelReads = new ArrayList<Space>()
+            ReadOnly read = new ReadOnly(database(true))
+            Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json'], '',
+                catalogueServices(read, space, global, labels, labelReads)), 200)
+            assert ((Map<?, ?>) report.get('space')).get('key') == 'DOC'
+            List<Map<?, ?>> groups = (List<Map<?, ?>>) catalogueSection(report, 'spaceTemplates').get('children')
+            assert groups.collect { Map<?, ?> group -> group.get('label') } ==
+                ['Templates of this space', 'Global templates available in this space']
+            Map<?, ?> categories = catalogueSection(report, 'spaceCategories')
+            assert groups.every { Map<?, ?> group -> !group.get('children') }
+            assert !categories.get('children')
+            assert labelReads == (space == null ? [] : [space])
+            if (sample == 'empty') {
+                assert groups.every { Map<?, ?> group -> group.get('state') == 'absent' }
+                assert groups[1].get('value') == 'This instance has no global templates.'
+                assert categories.get('state') == 'absent' && categories.get('value') == 'No category is set on this space.'
+            } else {
+                assert groups[0].get('state') == 'unreadable' && categories.get('state') == 'unreadable'
+                if (sample == 'null-collections') {
+                    assert groups[0].get('diagnostics').toString().contains('Space.getPageTemplates() did not return a collection')
+                    assert groups[1].get('state') == 'unreadable'
+                    assert groups[1].get('diagnostics').toString().contains('getGlobalPageTemplates() returned nothing at all')
+                    assert categories.get('diagnostics').toString().contains('getLabelsOnSpace did not return a collection')
+                } else {
+                    assert groups[0].get('diagnostics').toString().contains('The Space object was not available')
+                    assert groups[1].get('state') == 'absent'
+                    assert categories.get('diagnostics').toString().contains('The Space object was not available')
+                }
+            }
+            assertFinished(read)
+        }
+    }
+
+    private static void templatesAndLabelsExposeCatalogueBoundaries(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        for (int excess : [0, 1]) {
+            Space space = new Space('DOC')
+            PageTemplate local = new PageTemplate()
+            local.setName('Local runbook')
+            space.addPageTemplate(local)
+            List<PageTemplate> global = new ArrayList<PageTemplate>()
+            List<String> expectedTemplates = new ArrayList<String>()
+            for (int i = 0; i < 500 + excess; i++) {
+                PageTemplate template = new PageTemplate()
+                // Defensive descending order: sorting would surface the omitted row first.
+                String name = 'Runbook ' + Integer.toString(1500 - i)
+                template.setId(1000L + i)
+                template.setName(name)
+                global.add(template)
+                if (i < 500) expectedTemplates.add(name)
+            }
+            List<Label> labels = new ArrayList<Label>()
+            List<String> expectedLabels = new ArrayList<String>()
+            for (int i = 0; i < 200 + excess; i++) {
+                String name = 'category-' + Integer.toString(1200 - i)
+                Label label = new Label(name, Namespace.TEAM)
+                label.setId(2000L + i)
+                labels.add(label)
+                if (i < 200) expectedLabels.add(name)
+            }
+            ReadOnly read = new ReadOnly(database(true))
+            List<Space> labelReads = new ArrayList<Space>()
+            Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json'], '',
+                catalogueServices(read, space, global, labels, labelReads)), 200)
+            List<Map<?, ?>> groups = (List<Map<?, ?>>) catalogueSection(report, 'spaceTemplates').get('children')
+            Map<?, ?> categories = catalogueSection(report, 'spaceCategories')
+            List<Map<?, ?>> globalRows = (List<Map<?, ?>>) groups[1].get('children')
+            List<Map<?, ?>> categoryRows = (List<Map<?, ?>>) categories.get('children')
+            assert labelReads == [space]
+            assert groups[0].get('state') == 'read' && groups[0].get('value') == '1 template'
+            assert globalRows.collect { Map<?, ?> row -> row.get('label') } == expectedTemplates
+            assert categoryRows.collect { Map<?, ?> row -> row.get('label') } == expectedLabels
+            assert globalRows.last().get('id') == '1499' && categoryRows.last().get('id') == '2199'
+            assert categoryRows.last().get('value') == Namespace.TEAM.toString()
+            String state = excess == 0 ? 'read' : 'truncated'
+            assert groups[1].get('state') == state && categories.get('state') == state
+            String templateNotes = groups[1].get('notes').toString()
+            String labelNotes = categories.get('notes').toString()
+            if (excess == 0) {
+                assert !templateNotes.contains('first 500 templates') && !labelNotes.contains('first 200 categories')
+            } else {
+                assert templateNotes.contains('first 500 templates') && templateNotes.contains('order PageTemplateManager returned')
+                assert labelNotes.contains('first 200 categories') && labelNotes.contains('order SpaceLabelManager returned')
+                assert templateNotes.contains('Templates screen') && labelNotes.contains('Edit space labels screen')
+            }
+            assertFinished(read)
+        }
+    }
+
+    private static SearchManager catalogueSearch(List<String> names) {
+        String field = SearchFieldMappings.SPACE_KEY.name
+        return [scan: { List<Index> indexes, SearchQuery query, Set<String> fields,
+                        Consumer<Map<String, String[]>> hits ->
+            assert indexes == [Index.CONTENT] && fields == ([field] as Set<String>)
+            names.add(((MacroUsageQuery) query).macroName)
+            hits.accept([(field): ['DOC'] as String[]])
+            return 1L
+        }] as SearchManager
+    }
+
+    private static void macroCatalogueGapsPreserveOtherOwners(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        for (String sample : ['no-list', 'catalogue-error', 'skipped-entry']) {
+            ReadOnly read = new ReadOnly(database(true, 'minimal.sql'))
+            Components components = services(read)
+            Plugin descriptorOwner = [getKey: { -> 'fixture.descriptor' }, getName: { -> 'Descriptor App' },
+                getModuleDescriptors: { -> [fixtureMacroDescriptor('module-key', 'descriptor-name')] }] as Plugin
+            Plugin catalogueOwner = [getKey: { -> 'fixture.catalog' }, getName: { -> 'Catalogue App' },
+                getModuleDescriptors: { -> throw new IllegalStateException('descriptor list unavailable') }] as Plugin
+            components.values.put(PluginAccessor, [getPlugins: { -> [descriptorOwner, catalogueOwner] }] as PluginAccessor)
+            Set<MacroMetadata> entries = new LinkedHashSet<MacroMetadata>()
+            entries.add(new MacroMetadata(MacroMetadata.builder().setMacroName('unreadable').setPluginKey('fixture.catalog')) {
+                @Override String getMacroName() { throw new IllegalStateException('stale macro metadata') }
+            })
+            entries.add(MacroMetadata.builder().setMacroName('catalogue-name').setPluginKey('fixture.catalog').build())
+            components.values.put(MacroMetadataManager, [getAllMacroMetadata: { ->
+                if (sample == 'catalogue-error') throw new IllegalStateException('catalogue service unavailable')
+                return sample == 'no-list' ? null : entries
+            }] as MacroMetadataManager)
+            // Optional classification failing must not discard either contribution.
+            if (sample == 'skipped-entry') {
+                components.values.put(PluginMetadataManager, [isSystemProvided: { Plugin plugin ->
+                    if (plugin.is(catalogueOwner)) throw new IllegalStateException('classification unavailable for app')
+                    return false
+                }] as PluginMetadataManager)
+            } else {
+                components.failures.put(PluginMetadataManager, new IllegalStateException('classification unavailable'))
+            }
+            components.values.put(UserMacroLibrary, new UserMacroLibrary(null, null, null) {
+                @Override Map<String, UserMacroConfig> getMacros() {
+                    if (sample == 'catalogue-error') throw new IllegalStateException('library unavailable')
+                    UserMacroConfig config = new UserMacroConfig() {
+                        @Override String getName() { throw new IllegalStateException('config name unavailable') }
+                    }
+                    return ['stored-user-name': config] as Map<String, UserMacroConfig>
+                }
+            })
+            List<String> names = new ArrayList<String>()
+            components.values.put(SearchManager, catalogueSearch(names))
+            Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', report: 'minimal', format: 'json'],
+                '', components), 200)
+            Map<?, ?> scan = (Map<?, ?>) report.get('macroScan')
+            Map<?, ?> values = (Map<?, ?>) report.get('minimal')
+            Map<?, ?> app = (Map<?, ?>) values.get('apps')
+            Map<?, ?> appCount = (Map<?, ?>) values.get('appMacros')
+            Map<?, ?> userCount = (Map<?, ?>) values.get('userMacros')
+            if (sample == 'skipped-entry') {
+                assert names == ['descriptor-name', 'catalogue-name', 'stored-user-name']
+                assert scan.get('state') == 'measured' && scan.get('note') == null
+                assert app.get('value') == ['Catalogue App', 'Descriptor App']
+                assert appCount.get('value') == '2' && userCount.get('value') == '1'
+            } else {
+                assert scan.get('state') == 'partial'
+                assert app.get('state') == 'partial' && app.get('value') == ['Descriptor App']
+                assert appCount.get('state') == 'partial' && appCount.get('value') == '1'
+                String note = scan.get('note').toString()
+                if (sample == 'no-list') {
+                    assert names == ['descriptor-name', 'stored-user-name']
+                    assert userCount.get('state') == 'partial' && userCount.get('value') == '1'
+                    assert note == 'the macro catalogue gave no list'
+                } else {
+                    assert names == ['descriptor-name']
+                    assert userCount.get('state') == 'partial' && userCount.get('value') == '0'
+                    assert note.contains('the macro catalogue could not be read') && note.contains('catalogue service unavailable')
+                    assert note.contains('the user macros could not be read') && note.contains('library unavailable')
+                }
+            }
+            assertFinished(read)
+        }
+    }
+
+    private static void macroPrerequisiteFailuresDoNotScan(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        for (Class<?> unavailable : [SearchManager, PluginAccessor]) {
+            ReadOnly read = new ReadOnly(database(true, 'minimal.sql'))
+            Components components = services(read)
+            List<String> names = new ArrayList<String>()
+            components.values.put(SearchManager, catalogueSearch(names))
+            components.failures.put(unavailable, new IllegalStateException('fixture unavailable: ' + unavailable.simpleName))
+            Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', report: 'minimal', format: 'json'],
+                '', components), 200)
+            Map<?, ?> scan = (Map<?, ?>) report.get('macroScan')
+            Map<?, ?> values = (Map<?, ?>) report.get('minimal')
+            String why = unavailable == SearchManager ? 'this Confluence offers no macro usage query' :
+                'the installed apps could not be read'
+            assert scan.get('state') == 'failed' && scan.get('note').toString().contains(why)
+            assert scan.get('note').toString().contains('fixture unavailable: ' + unavailable.simpleName)
+            for (String key : ['apps', 'appMacros', 'userMacros']) {
+                Map<?, ?> entry = (Map<?, ?>) values.get(key)
+                assert entry.get('state') == 'notMeasured' && entry.get('value') == null
+            }
+            assert names.isEmpty() && !components.requested.contains(UserMacroLibrary)
+            assertFinished(read)
+        }
+    }
+
+    private static void macroBudgetSkipsUnstartedNames() {
+        // Use the real compiled scanner, not the route's fixed two-minute budget.
+        Method scan = Class.forName('MinimalScan', true, SpaceConfigPlatformSuite.class.classLoader)
+            .getMethod('macros', Long.TYPE)
+        final long budget = 1L
+        List<String> names = new ArrayList<String>()
+        Components components = new Components()
+        Plugin plugin = [getKey: { -> 'fixture.catalog' }, getName: { -> 'Catalogue App' },
+            getModuleDescriptors: { -> Collections.emptyList() }] as Plugin
+        components.values.put(PluginAccessor, [getPlugins: { -> [plugin] }] as PluginAccessor)
+        Set<MacroMetadata> entries = [
+            MacroMetadata.builder().setMacroName('onboarding').setPluginKey('fixture.catalog').build(),
+            MacroMetadata.builder().setMacroName('release-notes').setPluginKey('fixture.catalog').build(),
+        ] as Set<MacroMetadata>
+        components.values.put(MacroMetadataManager, [getAllMacroMetadata: { ->
+            // The scanner established its deadline before this callback. Cross a
+            // known upper bound for that deadline, regardless of setup latency.
+            long latestDeadline = System.currentTimeMillis() + budget
+            long stop = System.nanoTime() + 2_000_000_000L
+            while (System.currentTimeMillis() <= latestDeadline) {
+                if (System.nanoTime() - stop >= 0L) throw new IllegalStateException('wall clock did not advance')
+                Thread.onSpinWait()
+            }
+            return entries
+        }] as MacroMetadataManager)
+        components.values.put(UserMacroLibrary, new UserMacroLibrary(null, null, null) {
+            @Override Map<String, UserMacroConfig> getMacros() { return Collections.<String, UserMacroConfig>emptyMap() }
+        })
+        components.values.put(SearchManager, catalogueSearch(names))
+        ComponentLocator.setComponentLocator(components)
+        try {
+            Map<?, ?> expired = (Map<?, ?>) scan.invoke(null, budget)
+            assert expired.get('state') == 'partial'
+            assert expired.get('note') == '2 macro name(s) not scanned within the 0.001 s budget'
+            assert expired.get('apps') == [:] && expired.get('appMacros') == [:] && expired.get('userMacros') == [:]
+            assert names.isEmpty()
+            Map<?, ?> unlimited = (Map<?, ?>) scan.invoke(null, 0L)
+            assert names == ['onboarding', 'release-notes']
+            assert unlimited.get('state') == 'measured' && unlimited.get('note') == null
+            assert unlimited.get('apps') == [DOC: (['Catalogue App'] as Set<String>)]
+            assert unlimited.get('appMacros') == [DOC: (['onboarding', 'release-notes'] as Set<String>)]
+            assert unlimited.get('userMacros') == [:]
+        } finally {
+            ComponentLocator.setComponentLocator(null)
+        }
+    }
+
+    // Insert inside SpaceConfigPlatformSuite. In main, call exportPersistenceReadback(endpoint, fixture).
+    private static void exportPersistenceReadback(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        String detailStorage = ''
+        for (ExportPosition outcome : ExportPosition.values()) {
+            String storage = detailPositionReadback(endpoint, fixture, outcome, detailStorage)
+            if (outcome == ExportPosition.CONFIRMED) detailStorage = storage
+        }
+        for (OverviewPersistence outcome : OverviewPersistence.values()) {
+            rebuildPersistenceReadback(endpoint, fixture, detailStorage, outcome)
+        }
+        for (MinimalPersistence outcome : MinimalPersistence.values()) {
+            minimalPersistenceReadback(endpoint, fixture, outcome)
+        }
+    }
+
+    private static final class UnreadableExportAncestors extends Page {
+        @Override List<Page> getAncestors() { throw new IllegalStateException('ancestor association unavailable') }
+    }
+
+    private static final class UnreadableExportParent extends Page {
+        @Override Page getParent() { throw new IllegalStateException('former parent association unavailable') }
+    }
+
+    private enum ExportPosition { CONFIRMED, STAYED_AT_ROOT, MOVE_REFUSED, ANCESTORS_UNREADABLE, PAGE_UNREADABLE, SAVE_REFUSED }
+
+    private static String detailPositionReadback(CustomEndpointDelegate endpoint, RestFixture fixture,
+                                                 ExportPosition outcome, String initialReport) {
+        Page parent = page(210L, 'DOC', 'Configuration index')
+        parent.setBodyAsString('<p>Preserve the overview introduction.</p>')
+        parent.setVersion(3)
+        Page root = page(211L, 'DOC', 'Front page')
+        parent.setParentPage(root)
+        parent.setAncestors([root])
+        boolean update = outcome != ExportPosition.CONFIRMED
+        assert !update || !initialReport.isEmpty()
+        String statusText = update ? 'Updated configuration' : 'Initial configuration'
+        Page report = outcome == ExportPosition.MOVE_REFUSED ? new UnreadableExportParent() : new Page()
+        report.setId(212L)
+        report.setSpace(parent.space)
+        report.setTitle('Storage snapshot')
+        report.setVersion(4)
+        report.setBodyAsString(initialReport)
+        List<Page> writes = new ArrayList<Page>()
+        List<Page> overviewWrites = new ArrayList<Page>()
+        List<String> calls = new ArrayList<String>()
+        RecordingTransaction transaction = new RecordingTransaction(null)
+        Components components = new Components()
+        components.values.put(TransactionTemplate, transaction)
+        components.values.put(SpaceService, [getKeySpaceLocator: { String key ->
+            assert transaction.active && key == 'DOC'
+            return { -> parent.space } as SpaceLocator
+        }] as SpaceService)
+        components.values.put(com.atlassian.sal.api.ApplicationProperties,
+            [getBaseUrl: { -> 'https://confluence.example.invalid/wiki' },
+             getDisplayName: { -> 'Documentation instance' }, getVersion: { -> '10.2.15' }] as com.atlassian.sal.api.ApplicationProperties)
+        components.values.put(PageService, [getTitleAndSpaceKeyPageLocator: { String key, String title ->
+            assert transaction.active && key == 'DOC'
+            if (title == parent.title) {
+                calls.add('typed parent lookup')
+                return { -> parent } as PageLocator
+            }
+            assert title == report.title
+            return { ->
+                calls.add('report lookup')
+                if (writes.isEmpty()) return update ? report : null
+                if (outcome == ExportPosition.PAGE_UNREADABLE) throw new IllegalStateException('saved report lookup unavailable')
+                return writes.first()
+            } as PageLocator
+        }, getIdPageLocator: { long id ->
+            assert transaction.active && id == parent.id
+            calls.add('overview by ID')
+            return { -> overviewWrites.isEmpty() ? (Page) parent.clone() : (Page) overviewWrites.first().clone() } as PageLocator
+        }] as PageService)
+        components.values.put(PageManager, [saveContentEntity: { Object... arguments ->
+            assert transaction.active && arguments.last().is(DefaultSaveContext.SUPPRESS_NOTIFICATIONS)
+            Page submitted = (Page) arguments[0]
+            if (submitted.id == parent.id) {
+                assert arguments.length == 3 && !submitted.is(parent)
+                Page original = (Page) arguments[1]
+                assert original.id == parent.id && original.version == 3 && original.bodyAsString == parent.bodyAsString
+                assert submitted.bodyAsString.contains(parent.bodyAsString) && submitted.bodyAsString.contains(report.title)
+                Page persistedOverview = (Page) submitted.clone()
+                persistedOverview.setVersion(4)
+                overviewWrites.add(persistedOverview)
+                calls.add('save overview')
+                return
+            }
+            assert submitted.title == report.title && submitted.bodyAsString.contains(statusText)
+            assert submitted.bodyAsString.contains('Documentation instance, Confluence 10.2.15')
+            assert !submitted.bodyAsString.contains('Browser-supplied')
+            calls.add('save report')
+            if (update) {
+                assert arguments.length == 3 && submitted.is(report)
+                Page original = (Page) arguments[1]
+                assert !original.is(submitted) && original.version == 4 && original.bodyAsString == initialReport
+            } else {
+                assert arguments.length == 2 && submitted.version == 1
+                assert submitted.parent.is(parent) && submitted.ancestors == [root, parent]
+            }
+            if (outcome == ExportPosition.SAVE_REFUSED) {
+                throw new com.atlassian.confluence.pages.exceptions.ExternalChangesException('A newer draft must be reconciled')
+            }
+            Page persisted = outcome == ExportPosition.ANCESTORS_UNREADABLE ? new UnreadableExportAncestors() : new Page()
+            persisted.setId(report.id)
+            persisted.setTitle(submitted.title)
+            persisted.setSpace(submitted.space)
+            persisted.setBodyAsString(submitted.bodyAsString)
+            // A subsequent revision before the re-read must win over the predicted save version.
+            persisted.setVersion(outcome == ExportPosition.STAYED_AT_ROOT ? 6 : (update ? 5 : 1))
+            if (!update) {
+                persisted.setParentPage(parent)
+                persisted.setAncestors([root, parent])
+            } else if (outcome == ExportPosition.MOVE_REFUSED) {
+                persisted.setParentPage(root)
+                persisted.setAncestors([root])
+            } else {
+                persisted.setAncestors(Collections.<Page>emptyList())
+            }
+            writes.add(persisted)
+        }, movePageAsChild: { Page child, Page target ->
+            assert transaction.active && child.is(report) && target.is(parent) && writes.size() == 1
+            calls.add('move')
+            if (outcome == ExportPosition.MOVE_REFUSED) throw new IllegalStateException('target hierarchy changed during move')
+            // A normal return is not evidence of position: the separate reader supplies the stored chain.
+        }] as PageManager)
+        String request = '{"spaceKey":"DOC","title":"Storage snapshot","parentTitle":"Configuration index",' +
+            '"instance":{"baseUrl":"https://browser.example.invalid","title":"Browser-supplied","confluenceVersion":"0"},' +
+            '"space":{"key":"DOC","name":"Docs"},"sections":[{"kind":"details","label":"Details","children":[' +
+            '{"kind":"field","label":"Status","value":"' + statusText + '","children":[]}]}]}'
+        boolean refused = outcome == ExportPosition.SAVE_REFUSED || outcome == ExportPosition.PAGE_UNREADABLE
+        int status = outcome == ExportPosition.SAVE_REFUSED ? 409 : (refused ? 500 : 200)
+        Map<?, ?> response = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), status)
+        List<String> expected = ['report lookup', 'typed parent lookup', 'save report']
+        if (outcome == ExportPosition.SAVE_REFUSED) {
+            assert calls == expected && writes.isEmpty() && overviewWrites.isEmpty()
+            assert response.get('error').toString().contains('unreconciled collaborative-editing changes')
+        } else {
+            if (update) expected.add('move')
+            expected.add('report lookup')
+            assert writes.size() == 1 && !writes.first().is(report)
+            if (outcome == ExportPosition.PAGE_UNREADABLE) {
+                assert calls == expected && overviewWrites.isEmpty()
+                assert response.get('error').toString().contains('saved report lookup unavailable')
+            }
+        }
+        if (refused) {
+            assert response.get('stage') == 'write' && response.get('written') == false && !response.containsKey('exportLog')
+            assert transaction.rejected == 1 && transaction.committed == 0
+            return ''
+        }
+        assert calls == expected + ['overview by ID', 'save overview', 'overview by ID']
+        assert response.get('written') == true && response.get('parentAction') == 'found'
+        assert response.get('pageId') == '212' && response.get('pageVersion') == writes.first().version
+        assert response.get('pageUrl') == 'https://confluence.example.invalid/wiki/pages/viewpage.action?pageId=212'
+        assert response.get('parentPageId') == '210' && overviewWrites.size() == 1
+        assert ((Map<?, ?>) response.get('overview')).get('state') == 'updated'
+        assert transaction.committed == 1 && transaction.rejected == 0
+        if (outcome == ExportPosition.CONFIRMED) {
+            assert response.get('parentApplied') == 'true' && response.get('parentAppliedReason') == null
+        } else {
+            String reason = (String) response.get('parentAppliedReason')
+            if (outcome == ExportPosition.ANCESTORS_UNREADABLE) {
+                assert response.get('parentApplied') == 'unknown' && reason.contains('position could not be read back')
+            } else {
+                assert response.get('parentApplied') == 'false'
+                if (outcome == ExportPosition.MOVE_REFUSED) {
+                    assert reason.contains('under page 211') && reason.contains('target hierarchy changed during move')
+                } else {
+                    assert reason.contains('at the top level of the space') && !reason.contains('The move reported')
+                }
+            }
+            assert ((List<?>) response.get('warnings')).contains(reason)
+        }
+        return writes.first().bodyAsString
+    }
+
+    private enum OverviewPersistence { CONFIRMED, ROW_MISSING_AFTER_WRITE, COLLABORATIVE_REFUSAL, SAVE_ERROR }
+
+    private static void rebuildPersistenceReadback(CustomEndpointDelegate endpoint, RestFixture fixture,
+                                                   String reportStorage, OverviewPersistence outcome) {
+        assert !reportStorage.isEmpty()
+        String intro = '<p>Keep the operator-maintained introduction.</p>'
+        Page parent = page(220L, 'DOC', 'Rebuild target')
+        parent.setVersion(7)
+        parent.setBodyAsString(intro)
+        Page detail = page(221L, 'DOC', 'Storage snapshot')
+        detail.setBodyAsString(reportStorage)
+        Page unreadable = new UnreadableDetailPage()
+        unreadable.setId(222L)
+        unreadable.setTitle('Unavailable snapshot')
+        unreadable.setSpace(parent.space)
+        parent.setChildren([detail, unreadable])
+        List<Page> persisted = new ArrayList<Page>()
+        List<String> calls = new ArrayList<String>()
+        RecordingTransaction transaction = new RecordingTransaction(null)
+        Components components = new Components()
+        components.values.put(TransactionTemplate, transaction)
+        components.values.put(PageService, [getIdPageLocator: { long id ->
+            assert transaction.active && id == parent.id
+            return { ->
+                calls.add('read')
+                return persisted.isEmpty() ? (Page) parent.clone() : (Page) persisted.first().clone()
+            } as PageLocator
+        }] as PageService)
+        components.values.put(PageManager, [saveContentEntity: { ContentEntityObject updated, ContentEntityObject original, SaveContext context ->
+            assert transaction.active && calls == ['read', 'read'] && context.is(DefaultSaveContext.SUPPRESS_NOTIFICATIONS)
+            assert updated.id == original.id && updated.id == parent.id && !updated.is(original)
+            assert original.version == 7 && original.bodyAsString == intro
+            assert updated.bodyAsString.contains(intro) && updated.bodyAsString.contains(detail.title)
+            assert !updated.bodyAsString.contains(unreadable.title)
+            calls.add('save')
+            if (outcome == OverviewPersistence.COLLABORATIVE_REFUSAL) {
+                throw new com.atlassian.confluence.pages.exceptions.ExternalChangesException('Collaborative revision is newer')
+            }
+            if (outcome == OverviewPersistence.SAVE_ERROR) throw new IllegalStateException('overview storage unavailable')
+            // A newer revision alone cannot confirm the row: model a concurrent revision with different content.
+            Page version = (Page) ((Page) updated).clone()
+            version.setVersion(8)
+            if (outcome == OverviewPersistence.ROW_MISSING_AFTER_WRITE) version.setBodyAsString(intro + '<p>New operator note.</p>')
+            persisted.add(version)
+        }] as PageManager)
+        Map<?, ?> response = json(sendRequest(endpoint, fixture, 'POST', [:],
+            '{"action":"rebuild-overview","spaceKey":"DOC","parentPageId":"220"}', components), 200)
+        assert response.get('complete') == false && response.get('children') == 2
+        List<Map<?, ?>> pages = (List<Map<?, ?>>) response.get('pages')
+        assert pages[0].get('pageId') == '221' && pages[1].get('pageId') == '222'
+        assert pages[1].get('result') == 'unread' && pages[1].get('reason').toString().contains('fixture detail body unavailable')
+        Map<?, ?> overview = (Map<?, ?>) response.get('overview')
+        if (outcome == OverviewPersistence.CONFIRMED) {
+            assert overview.get('state') == 'updated' && overview.get('pageVersion') == 8 && pages[0].get('result') == 'added'
+            assert response.get('counts') == [added: 1, present: 0, skipped: 0, unread: 1, unconfirmed: 0]
+        } else if (outcome == OverviewPersistence.COLLABORATIVE_REFUSAL) {
+            assert overview.get('state') == 'failed' && overview.get('reason').toString().contains('Collaborative revision is newer')
+            assert pages[0].get('result') == 'skipped' && persisted.isEmpty()
+            assert response.get('counts') == [added: 0, present: 0, skipped: 1, unread: 1, unconfirmed: 0]
+        } else {
+            assert overview.get('state') == 'unknown' && pages[0].get('result') == 'unconfirmed'
+            assert response.get('counts') == [added: 0, present: 0, skipped: 0, unread: 1, unconfirmed: 1]
+            if (outcome == OverviewPersistence.SAVE_ERROR) {
+                assert overview.get('reason').toString().contains('overview storage unavailable') && persisted.isEmpty()
+            } else {
+                assert overview.get('pageVersion') == 8 && persisted.first().bodyAsString.contains('New operator note.')
+            }
+        }
+        assert calls == (outcome == OverviewPersistence.COLLABORATIVE_REFUSAL ? ['read', 'read', 'save'] : ['read', 'read', 'save', 'read'])
+        assert transaction.committed == 1 && transaction.rejected == 0 && parent.bodyAsString == intro
+    }
+
+    private enum MinimalPersistence { CONFIRMED, ROW_MISSING_AFTER_WRITE, COLLABORATIVE_REFUSAL }
+
+    private static void minimalPersistenceReadback(CustomEndpointDelegate endpoint, RestFixture fixture, MinimalPersistence outcome) {
+        String intro = '<p>Keep the manually maintained summary.</p>'
+        Page parent = page(230L, 'DOC', 'Space summary index')
+        parent.setBodyAsString(intro)
+        parent.setVersion(5)
+        ReadOnly read = new ReadOnly(database(true, 'minimal.sql'))
+        RecordingTransaction transaction = new RecordingTransaction(read)
+        Components components = services(read)
+        List<Page> persisted = new ArrayList<Page>()
+        List<String> calls = new ArrayList<String>()
+        components.values.put(TransactionTemplate, transaction)
+        components.values.put(SpaceService, [getKeySpaceLocator: { String key ->
+            throw new AssertionError('Minimal export to an existing overview must not resolve a new space')
+        }] as SpaceService)
+        components.values.put(PageService, [getIdPageLocator: { long id ->
+            assert transaction.active && id == parent.id
+            calls.add('read')
+            return { -> persisted.isEmpty() ? (Page) parent.clone() : (Page) persisted.first().clone() } as PageLocator
+        }] as PageService)
+        components.values.put(PageManager, [saveContentEntity: { ContentEntityObject updated, ContentEntityObject original, SaveContext context ->
+            assert transaction.active && calls == ['read', 'read'] && context.is(DefaultSaveContext.SUPPRESS_NOTIFICATIONS)
+            assert original.id == updated.id && original.id == parent.id && original.version == 5 && original.bodyAsString == intro
+            assert updated.bodyAsString.contains(intro) && updated.bodyAsString.contains('Documentation &amp; Operations')
+            calls.add('save')
+            if (outcome == MinimalPersistence.COLLABORATIVE_REFUSAL) {
+                throw new com.atlassian.confluence.pages.exceptions.ExternalChangesException('Summary has unreconciled changes')
+            }
+            Page version = (Page) ((Page) updated).clone()
+            version.setVersion(6)
+            if (outcome == MinimalPersistence.ROW_MISSING_AFTER_WRITE) version.setBodyAsString(intro + '<p>Concurrent summary edit.</p>')
+            persisted.add(version)
+        }] as PageManager)
+        boolean refused = outcome == MinimalPersistence.COLLABORATIVE_REFUSAL
+        Map<?, ?> response = json(sendRequest(endpoint, fixture, 'POST', [:],
+            '{"action":"minimal","spaceKey":"DOC","parentPageId":"230","keys":["DOC"]}', components), refused ? 409 : 200)
+        assertFinished(read)
+        if (refused) {
+            assert response.get('stage') == 'minimal' && response.get('written') == false
+            assert response.get('error').toString().contains('Summary has unreconciled changes')
+            assert transaction.rejected == 1 && transaction.committed == 0
+            assert persisted.isEmpty() && parent.bodyAsString == intro && calls == ['read', 'read', 'save']
+        } else {
+            assert transaction.committed == 1 && transaction.rejected == 0 && calls == ['read', 'read', 'save', 'read']
+            assert persisted.size() == 1 && !persisted.first().is(parent)
+            Map<?, ?> table = (Map<?, ?>) response.get('table')
+            assert response.get('keys') == ['DOC'] && response.get('rows') == 1
+            if (outcome == MinimalPersistence.CONFIRMED) {
+                assert table.get('state') == 'updated' && table.get('pageVersion') == 6 && response.get('written') == true
+            } else {
+                assert table.get('state') == 'unknown' && response.get('written') == false
+                assert table.get('reason').toString().contains('could not be confirmed after the write for DOC')
+            }
+        }
+    }
+
+    // Insert inside SpaceConfigPlatformSuite. In main, call storeCapGrantAndLimitGroups(endpoint, fixture).
+    private static void storeCapGrantAndLimitGroups(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        storePropertyCapsAreIndependent(endpoint, fixture)
+        storePropertyEmptyIsMeasured(endpoint, fixture)
+        storePropertyQueryGapsPreserveReadableRows(endpoint, fixture)
+        storeGrantCapKeepsScopedOrderedPrefix(endpoint, fixture)
+        storeGrantQueryGapIsNotAbsence(endpoint, fixture)
+        storeEstateNamespaceCapsOmitOnlyAppConfig(endpoint, fixture)
+        storeEstateQueryGapsOmitOnlyFailedColumns(endpoint, fixture)
+        storeEstateCoreGapsAreNotEmptyEstates(endpoint, fixture)
+        storeSpaceShapeGapDoesNotMeanMissing(endpoint, fixture)
+        storeMinimalGrantsUseBestAvailableNames(endpoint, fixture)
+        storeMinimalSideCapKeepsOtherFacts(endpoint, fixture)
+        storeInventoryAndMinimalUseDifferentCapSemantics(endpoint, fixture)
+        storeApiListCapsPreserveManagerOrder(endpoint, fixture)
+    }
+
+    private static Map<?, ?> storeSection(Map<?, ?> report, String kind) {
+        return ((List<Map<?, ?>>) report.get('sections')).find { Map<?, ?> section -> section.get('kind') == kind }
+    }
+
+    private static List<Map<?, ?>> storeChildren(Map<?, ?> node) {
+        return (List<Map<?, ?>>) node.get('children')
+    }
+
+    private static void storeInstallSettings(Components components, boolean fail) {
+        ExtendedPluginSettings empty = [getKeys: { -> Collections.emptySet() }] as ExtendedPluginSettings
+        components.values.put(ExtendedPluginSettingsFactory, [createSettingsForKey: { String key ->
+            assert key == 'DOC'
+            if (fail) throw new IllegalStateException('fixture settings API unavailable')
+            return empty
+        }] as ExtendedPluginSettingsFactory)
+    }
+
+    private static void storePropertyCapsAreIndependent(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        Map<String, String> sources = [plugin: 'plugin settings', bandana: 'Bandana', content: 'content properties']
+        Map<String, String> query = [space: 'DOC', format: 'json', values: 'true']
+        for (String source : sources.keySet()) {
+            ReadOnly read = new ReadOnly(database(true, 'properties.sql', 'store-property-' + source + '-cap.sql'))
+            Components components = services(read)
+            storeInstallSettings(components, false)
+            Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', query, '', components), 200)
+            Map<?, ?> props = storeSection(report, 'spaceProperties')
+            assert props.get('state') == 'truncated'
+            assert props.get('notes').toString().contains('Only the first 1000 properties per store')
+            List<Map<?, ?>> rows = storeChildren(props)
+            String prefix = 'bulk.' + source + '.'
+            List<String> labels = rows.collect { Map<?, ?> item -> item.get('label').toString() }
+                .findAll { String label -> label.startsWith(prefix) }
+            assert labels.size() == 1000
+            assert labels.first() == prefix + '0001' && labels.last() == prefix + '1000'
+            assert !labels.contains(prefix + '1001')
+            assert propertyField(rows, prefix + '0001', 'Stored in').get('value') == sources.get(source)
+            // Each cap leaves rows from the other tables visible.
+            if (source != 'bandana') {
+                assert propertyField(rows, 'layout.name', 'Stored in').get('value') == 'Bandana'
+            }
+            if (source != 'content') {
+                assert propertyField(rows, 'item.count', 'Value').get('value') == 'longval = 3'
+            } else {
+                assert propertyField(rows, prefix + '1000', 'Value').get('value') == 'longval = 1000'
+                assert propertyField(rows, 'view.mode', 'Value').get('value') == 'grid'
+            }
+            assertFinished(read)
+        }
+    }
+
+    private static void storePropertyEmptyIsMeasured(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        for (boolean apiFails : [false, true]) {
+            ReadOnly read = new ReadOnly(database(true, 'properties.sql', 'store-property-empty.sql'))
+            Components components = services(read)
+            storeInstallSettings(components, apiFails)
+            Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json'], '', components), 200)
+            Map<?, ?> props = storeSection(report, 'spaceProperties')
+            assert !props.get('children')
+            if (apiFails) {
+                assert props.get('state') == 'unreadable'
+                String diagnostics = props.get('diagnostics').toString()
+                assert diagnostics.contains('Plugin settings API:') && diagnostics.contains('fixture settings API unavailable')
+                assert diagnostics.contains('cannot be reported as having none')
+            } else {
+                assert props.get('state') == 'absent'
+                assert props.get('value').toString().contains('All three were read successfully')
+            }
+            assertFinished(read)
+        }
+    }
+
+    private static void storePropertyQueryGapsPreserveReadableRows(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        for (boolean values : [false, true]) {
+            ReadOnly read = new ReadOnly(database(true, 'properties.sql', 'store-property-query-gaps.sql'))
+            Components components = services(read)
+            storeInstallSettings(components, false)
+            Map<String, String> query = [space: 'DOC', format: 'json', values: String.valueOf(values)]
+            Map<?, ?> props = storeSection(json(sendRequest(endpoint, fixture, 'GET', query, '', components), 200), 'spaceProperties')
+            String diagnostics = props.get('diagnostics').toString()
+            List<Map<?, ?>> rows = storeChildren(props)
+            assert diagnostics.contains('Bandana: The statement failed:')
+            assert diagnostics.contains('Content properties: The statement failed:')
+            assert props.get('notes').toString().contains('not everything this space carries')
+            assert propertyField(rows, 'view.mode', 'Stored in').get('value') == 'plugin settings'
+            assert rows.every { Map<?, ?> row -> row.get('label') != 'item.count' && row.get('label') != 'legacy.string' }
+            Map<?, ?> value = propertyField(rows, 'view.mode', 'Value')
+            if (values) {
+                assert value.get('value') == 'grid'
+            } else {
+                assert value.get('state') == 'redacted'
+            }
+            assertFinished(read)
+        }
+    }
+
+    private static void storeGrantCapKeepsScopedOrderedPrefix(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        ReadOnly read = new ReadOnly(database(true, 'permissions-schema.sql', 'store-permission-cap.sql'))
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json'], '', services(read)), 200)
+        Map<?, ?> permissions = storeSection(report, 'spacePermissions')
+        assert permissions.get('state') == 'truncated'
+        String notes = permissions.get('notes').toString()
+        assert notes.contains('Only the first 2000 grants')
+        assert notes.contains('permission type, then group name, then user name, then grant id')
+        assert notes.contains('Permissions screen')
+        List<Map<?, ?>> groups = storeChildren(permissions)
+        assert groups.collect { Map<?, ?> row -> row.get('label') } == ['VIEWSPACE', 'Change history']
+        List<Map<?, ?>> grants = storeChildren(groups.first())
+        assert grants.collect { Map<?, ?> grant -> grant.get('id') } == (1..2000).collect { int id -> String.valueOf(id) }
+        assert grants.first().get('label') == 'Group: fixture-readers'
+        assert storeChildren(grants.first()).find { Map<?, ?> row -> row.get('label') == 'Granted by' }
+            .get('value') == 'fixture-editor (u1)'
+        assertFinished(read)
+    }
+
+    private static void storeGrantQueryGapIsNotAbsence(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        ReadOnly read = new ReadOnly(database(true, 'permissions-schema.sql', 'permissions.sql', 'store-permission-query-gap.sql'))
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json'], '', services(read)), 200)
+        Map<?, ?> permissions = storeSection(report, 'spacePermissions')
+        assert permissions.get('state') == 'unreadable'
+        assert !permissions.get('children')
+        assert permissions.get('diagnostics').toString().contains('The statement failed:')
+        assert storeSection(report, 'spaceDetails').get('state') == 'read'
+        assertFinished(read)
+    }
+
+    private static void storeEstateNamespaceCapsOmitOnlyAppConfig(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        for (String source : ['', 'plugin', 'bandana']) {
+            List<String> sql = ['estate.sql', 'minimal.sql', 'properties.sql']
+            if (source) sql.add('store-estate-' + source + '-cap.sql')
+            ReadOnly read = new ReadOnly(database(true, sql.toArray(new String[0])))
+            RestFixture.Reply reply = sendRequest(endpoint, fixture, 'GET', [:], '', services(read))
+            assert reply.status() == 200
+            String html = reply.entity().toString()
+            String doc = estateRow(html, 'DOC')
+            assert doc.contains('<td class="col-categories num" data-sort="2">2</td>')
+            assert doc.contains('<td class="col-stylesheet num" data-sort="1">')
+            if (source) {
+                String store = source == 'plugin' ? 'Plugin settings' : 'Bandana'
+                assert html.contains(store + ': more than 5000 namespaces are stored')
+                for (String key : ['DOC', 'ARCH']) {
+                    assert estateRow(html, key).find(/<td class="col-appconfig"[^>]*><span class="state state-unreadable">/)
+                }
+                assert !doc.contains('plugin settings, Bandana</td>')
+            } else {
+                assert doc.contains('<td class="col-appconfig" data-sort="2">plugin settings, Bandana</td>')
+                assert !html.contains('namespaces are stored, which is past')
+            }
+            assertFinished(read)
+        }
+    }
+
+    private static void storeEstateQueryGapsOmitOnlyFailedColumns(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        ReadOnly read = new ReadOnly(database(true, 'estate.sql', 'minimal.sql', 'properties.sql', 'store-estate-query-gaps.sql'))
+        RestFixture.Reply reply = sendRequest(endpoint, fixture, 'GET', [:], '', services(read))
+        assert reply.status() == 200
+        String html = reply.entity().toString()
+        String doc = estateRow(html, 'DOC')
+        assert doc.contains('<td class="col-grants num" data-sort="1">1</td>')
+        for (String column : ['categories', 'stylesheet']) {
+            assert doc.contains('class="col-' + column + ' num" data-sort="-1"><span class="state state-unreadable">')
+        }
+        assert doc.find(/<td class="col-appconfig"[^>]*><span class="state state-unreadable">/)
+        assert html.contains('Plugin settings: The statement failed:')
+        assert !html.contains('The estate could not be read.')
+        assertFinished(read)
+    }
+
+    private static void storeEstateCoreGapsAreNotEmptyEstates(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        for (boolean compatibleShape : [false, true]) {
+            ReadOnly read = new ReadOnly(compatibleShape ? database(true, 'estate.sql', 'store-estate-core-gap.sql') : database(true))
+            RestFixture.Reply reply = sendRequest(endpoint, fixture, 'GET', [:], '', services(read))
+            assert reply.status() == 200
+            String html = reply.entity().toString()
+            assert html.contains('The estate could not be read.')
+            assert html.contains(compatibleShape ? 'The statement failed:' : 'spacepermissions')
+            assert !html.contains('id="estateTable"') && !html.contains('data-key="DOC"')
+            assertFinished(read)
+        }
+    }
+
+    private static void storeSpaceShapeGapDoesNotMeanMissing(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        ReadOnly read = new ReadOnly(database(true, 'store-space-shape-gap.sql'))
+        Map<?, ?> failure = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json'], '', services(read)), 500)
+        assert failure.get('ok') == false
+        assert failure.get('error').toString().contains('whether the space exists is UNKNOWN')
+        assert !failure.containsKey('sections')
+        assertFinished(read)
+    }
+
+    private static void storeMinimalGrantsUseBestAvailableNames(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        ReadOnly read = new ReadOnly(database(true, 'minimal.sql', 'permissions-schema.sql', 'store-minimal-grants.sql'))
+        Map<String, String> query = [space: 'DOC', report: 'minimal', format: 'json']
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', query, '', services(read)), 200)
+        assert report.get('space') == [key: 'DOC', name: 'Documentation & Operations']
+        Map<?, ?> values = (Map<?, ?>) report.get('minimal')
+        assert values.get('admins') == [value: ['deleted-user-key', 'Editor Display', 'fixture-admins', 'fixture-mapped']]
+        assert values.get('category') == [value: ['docs', 'ops']]
+        assert values.get('pages') == [value: '1']
+        assertFinished(read)
+    }
+
+    private static void storeMinimalSideCapKeepsOtherFacts(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        ReadOnly read = new ReadOnly(database(true, 'minimal.sql', 'permissions-schema.sql', 'store-minimal-grants.sql', 'store-minimal-side-cap.sql'))
+        Map<String, String> query = [space: 'DOC', report: 'minimal', format: 'json']
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', query, '', services(read)), 200)
+        Map<?, ?> values = (Map<?, ?>) report.get('minimal')
+        assert values.get('category') == [state: 'failed', note: "More than 20000 rows, past this report's own cap."]
+        assert values.get('description') == [value: 'Reference material']
+        assert values.get('pages') == [value: '1']
+        assert values.get('admins') == [value: ['deleted-user-key', 'Editor Display', 'fixture-admins', 'fixture-mapped']]
+        assertFinished(read)
+    }
+
+    private static void storeInventoryAndMinimalUseDifferentCapSemantics(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        ReadOnly picker = new ReadOnly(database(true, 'store-space-limit.sql'))
+        Map<?, ?> result = json(sendRequest(endpoint, fixture, 'POST', [:], '{"action":"spaces"}', services(picker)), 200)
+        assert result.get('ok') == true && result.get('truncated') == true && result.get('cap') == 20000
+        assert result.get('order') == 'space name, then space key'
+        List<Map<?, ?>> rows = (List<Map<?, ?>>) result.get('spaces')
+        assert rows.size() == 20000
+        assert rows.first() == [key: 'DOC', name: 'Documentation & Operations']
+        assert rows[1] == [key: 'L00001', name: 'Fixture space']
+        assert rows.last() == [key: 'L19999', name: 'Fixture space']
+        assert rows.every { Map<?, ?> row -> !(row.get('key') in ['L20000', 'ARCH-LIMIT']) }
+        assertFinished(picker)
+
+        ReadOnly minimal = new ReadOnly(database(true, 'store-space-limit.sql'))
+        Map<String, String> query = [space: 'DOC', report: 'minimal', format: 'json']
+        Map<?, ?> failure = json(sendRequest(endpoint, fixture, 'GET', query, '', services(minimal)), 500)
+        assert failure.get('ok') == false
+        assert failure.get('error').toString().contains("More than 20000 rows, past this report's own cap.")
+        assert !failure.containsKey('minimal') && !failure.containsKey('spaces')
+        assertFinished(minimal)
+    }
+
+    private static void storeApiListCapsPreserveManagerOrder(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        List<PageTemplate> templates = (501..1).collect { int n ->
+            PageTemplate template = new PageTemplate()
+            template.setName('Global fixture ' + n)
+            return template
+        }
+        List<Label> categories = (201..1).collect { int n -> new Label('fixture-' + n, Namespace.TEAM) }
+        ReadOnly read = new ReadOnly(database(true))
+        Components components = services(read)
+        Space space = new Space('DOC')
+        components.values.put(SpaceService, [getKeySpaceLocator: { String key ->
+            assert key == 'DOC'
+            return { -> space } as SpaceLocator
+        }] as SpaceService)
+        components.values.put(PageTemplateManager, [getGlobalPageTemplates: { -> templates }] as PageTemplateManager)
+        components.values.put(SpaceLabelManager, [getLabelsOnSpace: { Space selected ->
+            assert selected.is(space)
+            return categories
+        }] as SpaceLabelManager)
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json'], '', components), 200)
+        List<Map<?, ?>> groups = storeChildren(storeSection(report, 'spaceTemplates'))
+        assert groups.first().get('state') == 'absent'
+        Map<?, ?> global = groups.last()
+        assert global.get('state') == 'truncated'
+        assert global.get('notes').toString().contains('Only the first 500 templates')
+        assert storeChildren(global).collect { Map<?, ?> row -> row.get('label') } == templates.take(500)*.name
+        Map<?, ?> category = storeSection(report, 'spaceCategories')
+        assert category.get('state') == 'truncated'
+        assert category.get('notes').toString().contains('Only the first 200 categories')
+        assert storeChildren(category).collect { Map<?, ?> row -> row.get('label') } == categories.take(200)*.name
+        assertFinished(read)
+    }
+
     private static void templatesStaySeparatedByOwnership(CustomEndpointDelegate endpoint, RestFixture fixture) {
         Space space = new Space('DOC')
         PageTemplate own = new PageTemplate()
@@ -1621,6 +2524,8 @@ final class SpaceConfigPlatformSuite {
         String minimal = '{"action":"minimal","spaceKey":"DOC","parentPageId":"42","keys":'
         String detail = '{"spaceKey":"DOC","title":"'
         Map<String, String> rejected = [
+            '{"action":"rebuild-overview"}': 'No space was selected',
+            '{"action":"rebuild-overview","spaceKey":"DOC","parentPageId":"not an id"}': 'A rebuild never creates a parent page',
             '{"action":"minimal"}': 'No space was selected',
             '{"action":"minimal","spaceKey":"DOC","parentPageId":"42","parentTitle":"Another"}':
                 'exactly one of the two',

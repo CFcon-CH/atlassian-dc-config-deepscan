@@ -29,6 +29,7 @@ import com.atlassian.confluence.search.v2.query.InSpaceQuery
 import com.atlassian.confluence.search.v2.query.MacroUsageQuery
 import com.atlassian.confluence.search.v2.query.TextFieldQuery
 import com.atlassian.confluence.search.v2.query.WildcardTextFieldQuery
+import com.atlassian.confluence.setup.settings.SettingsManager
 import com.atlassian.confluence.spaces.Space
 import com.atlassian.confluence.renderer.UserMacroConfig
 import com.atlassian.confluence.renderer.UserMacroLibrary
@@ -39,6 +40,7 @@ import com.atlassian.plugin.Plugin
 import com.atlassian.plugin.PluginAccessor
 import com.atlassian.plugin.ModuleDescriptor
 import com.atlassian.plugin.metadata.PluginMetadataManager
+import com.atlassian.sal.api.ApplicationProperties
 import com.atlassian.sal.api.component.ComponentLocator
 import com.atlassian.sal.api.pluginsettings.PluginSettings
 import com.atlassian.sal.api.pluginsettings.PluginSettingsFactory
@@ -60,6 +62,7 @@ import java.lang.reflect.Proxy
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.Connection
+import java.sql.DatabaseMetaData
 import java.sql.DriverManager
 import java.sql.SQLException
 import java.util.function.Consumer
@@ -189,6 +192,8 @@ final class SpaceConfigPlatformSuite {
         unavailableIsNotMissing(endpoint, fixture)
         readableCatalogDistinguishesMissingAndPresent(endpoint, fixture)
         spaceIdentitySurvivesMissingReadExecutor(endpoint, fixture)
+        reportIdentityPreservesAuthoritativeValues(endpoint, fixture)
+        unreadableSpaceSchemaPreservesIndependentIdentity(endpoint, fixture)
         estatePreservesReadableColumns(endpoint, fixture)
         estateKeepsStoredColumnsAndJournalDiagnostics(endpoint, fixture)
         spaceHtmlDistinguishesJournalFromReportData(endpoint, fixture)
@@ -214,6 +219,8 @@ final class SpaceConfigPlatformSuite {
         minimalExportSavesOnlyItsOverview(endpoint, fixture, true)
         minimalExportCreatesOrRejectsOverview(endpoint, fixture, true)
         minimalExportCreatesOrRejectsOverview(endpoint, fixture, false)
+        minimalExportRefusesMissingSpaceOrFailedOverviewSave(endpoint, fixture)
+        detailExportDoesNotFallBackToRootWhenParentFails(endpoint, fixture)
         for (FullExport result : FullExport.values()) fullExportRequiresReadbackAndCommit(endpoint, fixture, result)
         detailExportRefusesUnverifiedDestination(endpoint, fixture)
         detailExportReadsBackNewParentBeforeWritingChild(endpoint, fixture, true)
@@ -290,6 +297,76 @@ final class SpaceConfigPlatformSuite {
         }
         Map<?, ?> properties = sections.find { Map<?, ?> item -> item.get('kind') == 'spaceProperties' }
         assert properties.get('diagnostics').toString().contains('none of the three property tables')
+    }
+
+    private static void reportIdentityPreservesAuthoritativeValues(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        String salUrl = 'https://confluence.example.invalid/wiki'
+        for (String state : ['complete', 'missing-title', 'missing-address', 'sal-failed']) {
+            ReadOnly read = new ReadOnly(database(true))
+            Components components = services(read)
+            if (state == 'sal-failed') {
+                components.failures.put(ApplicationProperties, new IllegalStateException('SAL identity unavailable'))
+                components.failures.put(SettingsManager, new IllegalStateException('global settings unavailable'))
+            } else {
+                components.values.put(ApplicationProperties, [
+                    getBaseUrl: { -> state == 'missing-address' ? null : salUrl },
+                    getDisplayName: { -> state == 'missing-title' ? null : 'SAL title' },
+                    getVersion: { -> '10.2.15' }
+                ] as ApplicationProperties)
+            }
+            Map<?, ?> result = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json'], '', components), 200)
+            Map<?, ?> identity = (Map<?, ?>) result.get('instance')
+            assert components.requested.count(SettingsManager) == (state == 'complete' ? 0 : 1)
+            boolean hasAddress = state in ['complete', 'missing-title']
+            assert identity.get('baseUrl') == (hasAddress ? salUrl : null)
+            assert identity.get('title') == (state in ['complete', 'missing-address'] ? 'SAL title' : null)
+            assert identity.get('confluenceVersion') == (state == 'sal-failed' ? null : '10.2.15')
+            String diagnostics = result.get('diagnostics').toString()
+            assert diagnostics.contains('SAL identity unavailable') == (state == 'sal-failed')
+            assert diagnostics.contains('global settings unavailable') == (state == 'sal-failed')
+            assert diagnostics.contains('no deep link could be built') == !hasAddress
+            assertFinished(read)
+        }
+    }
+
+    private static void unreadableSpaceSchemaPreservesIndependentIdentity(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        try (Connection persisted = database(true)) {
+            List<String> tables = new ArrayList<String>()
+            DatabaseMetaData actualMetadata = persisted.metaData
+            DatabaseMetaData metadata = (DatabaseMetaData) Proxy.newProxyInstance(DatabaseMetaData.class.classLoader,
+                [DatabaseMetaData] as Class<?>[], { Object proxy, Method method, Object[] args ->
+                    assert method.name == 'getColumns'
+                    String table = args[2].toString()
+                    tables.add(table)
+                    if (table.equalsIgnoreCase('spaces')) throw new SQLException('database catalogue permission denied', '42501')
+                    return method.invoke(actualMetadata, args)
+                } as InvocationHandler)
+            Connection guarded = (Connection) Proxy.newProxyInstance(Connection.class.classLoader,
+                [Connection] as Class<?>[], { Object proxy, Method method, Object[] args ->
+                    if (method.name == 'getMetaData') return metadata
+                    if (method.name == 'prepareStatement') {
+                        assert !args[0].toString().toLowerCase(Locale.ROOT).contains('from spaces'):
+                            'Unchecked read attempted after catalogue failure'
+                    }
+                    return method.invoke(persisted, args)
+                } as InvocationHandler)
+            ReadOnly read = new ReadOnly(guarded)
+            Components components = services(read)
+            Space available = new Space('DOC')
+            available.setName('Space directory identity')
+            components.values.put(SpaceService, [getKeySpaceLocator: { String key ->
+                assert key == 'DOC'
+                return { -> available } as SpaceLocator
+            }] as SpaceService)
+            Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json'], '', components), 200)
+            assert ((Map<?, ?>) report.get('space')).get('name') == 'Space directory identity'
+            Map<?, ?> failed = catalogueSection(report, 'spaceDetails')
+            assert failed.get('state') == 'unreadable'
+            String error = failed.get('diagnostics').toString()
+            assert error.contains('The database catalogue could not be read') && error.contains('database catalogue permission denied')
+            assert error.contains('could not be verified, so nothing was read') && tables.first().equalsIgnoreCase('spaces')
+            assertFinished(read)
+        }
     }
 
     private static Components services(ReadOnly executor) {
@@ -1097,6 +1174,91 @@ final class SpaceConfigPlatformSuite {
             assert transaction.committed == 0 && transaction.rejected == 1
         }
         assertFinished(read)
+    }
+
+    private static void minimalExportRefusesMissingSpaceOrFailedOverviewSave(CustomEndpointDelegate endpoint,
+                                                                             RestFixture fixture) {
+        for (String outcome : ['missing', 'lookup-failed', 'save-failed']) {
+            ReadOnly read = new ReadOnly(database(true, 'minimal.sql'))
+            RecordingTransaction transaction = new RecordingTransaction(read)
+            Components components = services(read)
+            List<String> operations = new ArrayList<String>()
+            Space space = new Space('DOC')
+            components.values.put(TransactionTemplate, transaction)
+            components.values.put(PageService, [getTitleAndSpaceKeyPageLocator: { String key, String title ->
+                assert transaction.active && key == 'DOC' && title == 'Report index'
+                operations.add('lookup overview')
+                return { -> null as Page } as PageLocator
+            }] as PageService)
+            components.values.put(SpaceService, [getKeySpaceLocator: { String key ->
+                assert transaction.active && key == 'DOC'
+                operations.add('lookup space')
+                return { ->
+                    if (outcome == 'lookup-failed') throw new IllegalStateException('space directory unavailable')
+                    return outcome == 'missing' ? null : space
+                } as SpaceLocator
+            }] as SpaceService)
+            components.values.put(PageManager, [saveContentEntity: { ContentEntityObject entity, SaveContext context ->
+                assert transaction.active && outcome == 'save-failed'
+                assert entity instanceof Page && ((Page) entity).space.is(space) && entity.title == 'Report index'
+                assert context.is(DefaultSaveContext.SUPPRESS_NOTIFICATIONS)
+                operations.add('save overview')
+                throw new com.atlassian.confluence.pages.exceptions.ExternalChangesException('overview revision changed')
+            }] as PageManager)
+            String request = '{"action":"minimal","spaceKey":"DOC","parentTitle":"Report index","keys":["DOC"]}'
+            Map<?, ?> answer = json(sendRequest(endpoint, fixture, 'POST', [:], request, components),
+                outcome == 'missing' ? 400 : 500)
+            assert answer.get('written') == false && transaction.committed == 0 && transaction.rejected == 1
+            String error = answer.get('error').toString()
+            if (outcome == 'save-failed') {
+                assert answer.get('stage') == 'parent'
+                assert error.contains('could not be created in "DOC"') && error.contains('overview revision changed')
+                assert operations == ['lookup overview', 'lookup space', 'save overview']
+            } else {
+                assert answer.get('stage') == 'minimal'
+                assert error.contains(outcome == 'missing' ? 'There is no space with the key "DOC"' : 'space directory unavailable')
+                assert operations == ['lookup overview', 'lookup space']
+            }
+            assertFinished(read)
+        }
+    }
+
+    private static void detailExportDoesNotFallBackToRootWhenParentFails(CustomEndpointDelegate endpoint,
+                                                                         RestFixture fixture) {
+        for (boolean failLookup : [true, false]) {
+            RecordingTransaction transaction = new RecordingTransaction(null)
+            Components components = new Components()
+            List<String> operations = new ArrayList<String>()
+            Space space = new Space('DOC')
+            components.values.put(TransactionTemplate, transaction)
+            components.values.put(SpaceService, [getKeySpaceLocator: { String key ->
+                assert transaction.active && key == 'DOC'
+                return { -> space } as SpaceLocator
+            }] as SpaceService)
+            components.values.put(PageService, [getTitleAndSpaceKeyPageLocator: { String key, String title ->
+                assert transaction.active && key == 'DOC' && title in ['Configuration detail', 'Report index']
+                operations.add(title)
+                return { ->
+                    if (failLookup && title == 'Report index') throw new IllegalStateException('title index unavailable')
+                    return null as Page
+                } as PageLocator
+            }] as PageService)
+            components.values.put(PageManager, [saveContentEntity: { ContentEntityObject entity, SaveContext context ->
+                assert transaction.active && !failLookup && entity.title == 'Report index'
+                assert context.is(DefaultSaveContext.SUPPRESS_NOTIFICATIONS)
+                operations.add('save index')
+                throw new com.atlassian.confluence.pages.exceptions.ExternalChangesException('parent revision changed')
+            }] as PageManager)
+            String request = '{"spaceKey":"DOC","title":"Configuration detail","parentTitle":"Report index",' +
+                '"sections":[{"kind":"details","label":"Details","children":[]}]}'
+            Map<?, ?> answer = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), 500)
+            assert answer.get('stage') == 'parent' && answer.get('written') == false
+            assert answer.get('error').toString().contains(failLookup ? 'title index unavailable' : 'parent revision changed')
+            assert operations == (failLookup ? ['Configuration detail', 'Report index'] :
+                ['Configuration detail', 'Report index', 'save index'])
+            assert transaction.committed == 0 && transaction.rejected == 1
+            assert !components.requested.contains(PluginSettingsFactory)
+        }
     }
 
     enum FullExport { COMMITTED, NO_READBACK, COMMIT_FAILED, LOG_WRITE_FAILED }

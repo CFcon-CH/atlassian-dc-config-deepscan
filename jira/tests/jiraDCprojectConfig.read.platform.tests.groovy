@@ -1814,16 +1814,23 @@ final class ProjectConfigPlatformSuite {
         if (!available) return
         FieldScreenLayoutItem summary = getters(FieldScreenLayoutItem, [getFieldId: 'summary', getPosition: 2,
             getOrderableField: getters(OrderableField, [getName: 'Summary'])])
+        FieldScreenLayoutItem retired = getters(FieldScreenLayoutItem, [getFieldId: 'customfield_10420', getPosition: 3,
+            getOrderableField: null])
         FieldScreenTab details = getters(FieldScreenTab, [getName: 'Details', getId: 45L, getPosition: 1,
-            getFieldScreenLayoutItems: [summary]])
-        FieldScreen screen = getters(FieldScreen, [getId: 44L, getName: 'Delivery form', getDescription: 'Common form', getTabs: [details]])
+            getFieldScreenLayoutItems: [summary, retired]])
+        FieldScreenTab cleared = getters(FieldScreenTab, [getName: 'Previous release', getId: 47L, getPosition: 2,
+            getFieldScreenLayoutItems: Collections.emptyList()])
+        FieldScreen screen = getters(FieldScreen, [getId: 44L, getName: 'Delivery form', getDescription: 'Common form',
+            getTabs: [details, cleared]])
+        FieldScreen emptyView = getters(FieldScreen, [getId: 48L, getName: 'Unconfigured view', getDescription: null,
+            getTabs: Collections.emptyList()])
         FieldScreenSchemeItem fallback = getters(FieldScreenSchemeItem, [getIssueOperation: null, getFieldScreen: screen])
         FieldScreenSchemeItem edit = getters(FieldScreenSchemeItem, [getIssueOperation: IssueOperations.EDIT_ISSUE_OPERATION,
             getFieldScreen: screen])
         FieldScreenSchemeItem create = getters(FieldScreenSchemeItem, [getIssueOperation: IssueOperations.CREATE_ISSUE_OPERATION,
             getFieldScreen: null])
         FieldScreenSchemeItem view = getters(FieldScreenSchemeItem, [getIssueOperation: IssueOperations.VIEW_ISSUE_OPERATION,
-            getFieldScreen: screen])
+            getFieldScreen: emptyView])
         ScreenableIssueOperation appOperation = getters(ScreenableIssueOperation, [getId: 820L])
         FieldScreenSchemeItem app = getters(FieldScreenSchemeItem, [getIssueOperation: appOperation,
             getIssueOperationName: 'Review from app', getFieldScreen: screen])
@@ -1850,7 +1857,7 @@ final class ProjectConfigPlatformSuite {
 
     private static void assertScreenScheme(Map section) {
         assert section.get('id') == '42' && section.get('label') == 'Screens: Shared form mapping'
-        assert section.get('value') == '2 screen schemes, 1 screen, 4 issue type entries. Multiple issue types'
+        assert section.get('value') == '2 screen schemes, 2 screens, 4 issue type entries. Multiple issue types'
         List<Map> entries = (List<Map>) section.get('children')
         assert entries.collect { Map row -> row.get('kind') } == ['screenScheme', 'screenScheme', 'issueTypeScreenSchemeEntry']
         assert entries.first().get('value') == 'Screens shared by delivery issue types'
@@ -1871,10 +1878,20 @@ final class ProjectConfigPlatformSuite {
         assert operations.last().get('state') == 'absent'
         Map screen = ((List<Map>) operations[1].get('children')).first()
         assert screen.get('id') == '44' && screen.get('value') == 'Common form'
-        Map tab = ((List<Map>) screen.get('children')).first()
+        List<Map> tabs = (List<Map>) screen.get('children')
+        assert tabs.collect { Map row -> row.get('label') } == ['Tab: Details', 'Tab: Previous release']
+        Map tab = tabs.first()
         assert tab.get('label') == 'Tab: Details' && tab.get('value') == 'position 1'
-        Map field = ((List<Map>) tab.get('children')).first()
-        assert field.get('label') == 'Summary' && field.get('value') == 'summary (position 2)'
+        List<Map> fields = (List<Map>) tab.get('children')
+        assert fields.collect { Map row -> row.get('label') } == ['Summary', 'customfield_10420']
+        assert fields.collect { Map row -> row.get('value') } == ['summary (position 2)', 'customfield_10420 (position 3)']
+        assert tabs.last().get('state') == 'absent' && tabs.last().get('value') == 'The tab carries no field.'
+        assert !tabs.last().containsKey('children')
+        Map view = ((List<Map>) operations[4].get('children')).first()
+        assert view.get('id') == '48' && view.get('state') == 'read'
+        List<Map> viewTabs = (List<Map>) view.get('children')
+        assert viewTabs.size() == 1 && viewTabs.first().get('label') == 'Tabs'
+        assert viewTabs.first().get('state') == 'absent' && viewTabs.first().get('value') == 'The screen has no tab.'
     }
 
     private static void expectFieldLayouts(JiraProjectRead fixture, Project project, IssueTypeSchemeManager typeManager,

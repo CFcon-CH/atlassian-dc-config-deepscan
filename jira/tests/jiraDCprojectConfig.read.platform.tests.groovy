@@ -7,6 +7,7 @@ import com.atlassian.applinks.api.ApplicationType
 import com.atlassian.applinks.api.CredentialsRequiredException
 import com.atlassian.applinks.api.application.confluence.ConfluenceApplicationType
 import com.atlassian.applinks.api.application.jira.JiraApplicationType
+import com.atlassian.jira.application.ApplicationRole
 import com.atlassian.jira.application.ApplicationRoleManager
 import com.atlassian.jira.avatar.Avatar
 import com.atlassian.jira.bc.project.component.ProjectComponent
@@ -19,6 +20,7 @@ import com.atlassian.jira.entity.property.JsonEntityPropertyManager
 import com.atlassian.jira.event.type.EventType
 import com.atlassian.jira.event.type.EventTypeManager
 import com.atlassian.jira.issue.CustomFieldManager
+import com.atlassian.jira.issue.RendererManager
 import com.atlassian.jira.issue.Issue
 import com.atlassian.jira.issue.IssueManager
 import com.atlassian.jira.issue.search.SearchResults
@@ -33,6 +35,7 @@ import com.atlassian.jira.issue.customfields.option.Option
 import com.atlassian.jira.issue.customfields.option.OptionsImpl
 import com.atlassian.jira.issue.fields.CustomField
 import com.atlassian.jira.issue.fields.OrderableField
+import com.atlassian.jira.issue.fields.renderer.JiraRendererPlugin
 import com.atlassian.jira.issue.fields.config.FieldConfig
 import com.atlassian.jira.issue.fields.config.FieldConfigScheme
 import com.atlassian.jira.issue.fields.config.manager.IssueTypeSchemeManager
@@ -67,6 +70,7 @@ import com.atlassian.jira.permission.PermissionTypeManager
 import com.atlassian.jira.permission.ProjectPermission
 import com.atlassian.jira.plugin.workflow.WorkflowNoInputPluginFactory
 import com.atlassian.jira.project.AssigneeTypes
+import com.atlassian.jira.plugin.renderer.JiraRendererModuleDescriptor
 import com.atlassian.jira.project.Project
 import com.atlassian.jira.project.ProjectCategory
 import com.atlassian.jira.project.ProjectManager
@@ -928,6 +932,9 @@ final class ProjectConfigPlatformSuite {
         assertMinimalAppDiagnostics(rest, script)
         assertMinimalProjectLookup(rest, script)
         assertVersionFiltering(rest, script)
+        assertInventoryBoundaries(rest, script)
+        assertPickerExportHistory(rest, script)
+        assertMigratedReferenceResolution(rest, script)
         assertNoAppProperties(rest, script)
         assertFullReportRepresentations(rest, script)
         assertPreviousExport(rest, script, false)
@@ -1693,7 +1700,8 @@ final class ProjectConfigPlatformSuite {
     }
 
     private static JiraProjectRead fullProjectFixture(String projectType, Closure serviceDesk, Closure issueSecurity,
-                                                       boolean hasFormConfiguration, List<String> propertyKeys = null) {
+                                                       boolean hasFormConfiguration, List<String> propertyKeys = null,
+                                                       boolean importedReferences = false) {
         JiraProjectRead fixture = new JiraProjectRead()
         fixture.readHeader(false)
         ProjectTypeKey type = projectType == null ? null : new ProjectTypeKey(projectType)
@@ -1728,19 +1736,31 @@ final class ProjectConfigPlatformSuite {
         List<IssueType> issueTypes = [task, issueType('story', 'Story', false, null),
             issueType('orphan', 'Unmapped', true, 'Child of another issue'), issueType('failed', 'Unavailable', false, null)]
         expectIssueTypes(fixture, project, typeManager, issueTypes, hasFormConfiguration)
-        expectScreens(fixture, project, hasFormConfiguration)
-        expectFieldLayouts(fixture, project, typeManager, issueTypes, hasFormConfiguration)
+        if (importedReferences) {
+            expectImportedScreens(fixture, project, task)
+            expectImportedLayouts(fixture, project, typeManager, issueTypes)
+        } else {
+            expectScreens(fixture, project, hasFormConfiguration)
+            expectFieldLayouts(fixture, project, typeManager, issueTypes, hasFormConfiguration)
+        }
         expectCustomFields(fixture, project, task, hasFormConfiguration)
-        expectPriorities(fixture, project, hasFormConfiguration)
+        expectPriorities(fixture, project, hasFormConfiguration, importedReferences)
         expectWorkflow(fixture, project, typeManager, task, hasFormConfiguration)
-        expectPermissions(fixture, project, hasFormConfiguration)
-        expectNotifications(fixture, project, hasFormConfiguration)
+        if (importedReferences) expectImportedGrants(fixture, project)
+        else {
+            expectPermissions(fixture, project, hasFormConfiguration)
+            expectNotifications(fixture, project, hasFormConfiguration)
+        }
         if (issueSecurity == null) fixture.expect('Worker.getComponent', [IssueSecuritySchemeManager], null)
         else issueSecurity.call(fixture, project)
         expectRoles(fixture, project, hasFormConfiguration)
         fixture.expect('Worker.getComponent', [VersionManager], fixture.proxy(VersionManager))
-        fixture.expect('VersionManager.getVersions', [54L], [version(101L, 'Next', false, false, 4L, 'Current release train'),
-            version(102L, 'Last', true, false, null, null), version(103L, 'Parked', false, true, null, null)])
+        List<Version> releases = importedReferences ? [getters(Version, [getId: 104L, getName: 'Migration cutover',
+            isReleased: false, isArchived: false, getSequence: null, getDescription: null,
+            getStartDate: Date.parse('yyyy-MM-dd', '2025-04-02'), getReleaseDate: Date.parse('yyyy-MM-dd', '2025-04-05')])] :
+            [version(101L, 'Next', false, false, 4L, 'Current release train'),
+             version(102L, 'Last', true, false, null, null), version(103L, 'Parked', false, true, null, null)]
+        fixture.expect('VersionManager.getVersions', [54L], releases)
         expectComponents(fixture, hasFormConfiguration)
         if (hasFormConfiguration && propertyKeys == null) propertyKeys = ['delivery.context', 'release.channel']
         fixture.expect('Worker.getComponent', [JsonEntityPropertyManager], propertyKeys != null ? fixture.proxy(JsonEntityPropertyManager) : null)
@@ -1756,6 +1776,11 @@ final class ProjectConfigPlatformSuite {
                                              String projectType = 'software', Closure serviceDesk = null, Closure issueSecurity = null,
                                              boolean hasFormConfiguration = false) {
         JiraProjectRead fixture = fullProjectFixture(projectType, serviceDesk, issueSecurity, hasFormConfiguration)
+        return detailSections(rest, script, fixture, includeInactive)
+    }
+
+    private static Map<String, Map> detailSections(RestFixture rest, CustomEndpointDelegate script,
+                                                   JiraProjectRead fixture, boolean includeInactive) {
         RestFixture.Reply reply = send(rest, script, fixture, [project: 'dev', format: 'json', includeInactive: Boolean.toString(includeInactive)])
         assert reply.status() == 200
         assert reply.type().startsWith('application/json')
@@ -1766,6 +1791,314 @@ final class ProjectConfigPlatformSuite {
             assert byKind.put((String) section.get('kind'), section) == null
         }
         return byKind
+    }
+
+    private static void assertInventoryBoundaries(RestFixture rest, CustomEndpointDelegate script) {
+        Map<String, Map> detached = migratedInventory(rest, script, false)
+        Map<String, Map> vacant = migratedInventory(rest, script, true)
+        Map<String, Map> incomplete = migratedInventory(rest, script, true, true)
+        assert incomplete.workflowScheme.get('state') == 'unreadable'
+        assert incomplete.workflowScheme.get('diagnostics') == ['The workflow managers are not available in this instance.']
+        assertChild(incomplete.priorityScheme, 'priority', 'unreadable', 'The scheme carries no configuration, so its priorities were not read.')
+        assertChild(incomplete.issueSecurityScheme, 'issueSecurityLevel', 'absent', 'The scheme defines no level, or the levels could not be read.')
+        for (String kind : ['issueTypeScreenScheme', 'priorityScheme', 'permissionScheme', 'notificationScheme', 'issueSecurityScheme']) {
+            assert detached[kind].get('state') == 'absent': kind
+            assert !detached[kind].containsKey('children'): kind
+            assert vacant[kind].get('state') == 'read': kind
+        }
+        assert detached.workflowScheme.get('state') == 'absent'
+        assert vacant.workflowScheme.get('diagnostics') == [
+            'The explicit workflow layers could not be read: Read failed: IllegalStateException - mapping index unavailable',
+            'The default workflow could not be read: Read failed: IllegalStateException - default mapping unavailable']
+        assertChild(vacant.workflowScheme, 'workflowSchemeDraft', 'unreadable', 'The scheme reports a draft that could not be read.')
+        assertChild(vacant.workflowScheme, 'workflowLayer', 'absent', 'No default workflow, or it could not be read')
+        assertChild(vacant.issueTypeScheme, 'issueTypeDefault', 'absent', 'No default issue type, or it could not be read')
+        assertChild(vacant.issueTypeScheme, 'issueType', 'absent', 'The scheme contains no issue type.')
+        assertChild(vacant.issueTypeScreenScheme, 'issueTypeScreenSchemeEntry', 'absent', 'The scheme has no entry, not even a default.')
+        assertChild(vacant.priorityScheme, 'priority', 'absent', 'The scheme offers no priority.')
+        assertChild(vacant.permissionScheme, 'permission', 'absent', 'The scheme grants nothing to anybody.')
+        assertChild(vacant.notificationScheme, 'event', 'absent', 'The scheme notifies nobody about anything.')
+        assertChild(vacant.issueSecurityScheme, 'issueSecurityLevel', 'absent', 'The scheme defines no level, or the levels could not be read.')
+        assert detached.fieldConfigurationScheme.get('value') == 'No scheme is associated, so every issue type uses the system default.'
+        assert nodesOfKind(detached.fieldConfigurationScheme, 'fieldConfiguration').first().get('state') == 'unreadable'
+        assert detached.customFields.get('state') == 'unreadable'
+        assert vacant.customFields.get('value') == 'No custom field is in scope for this project.'
+        assert vacant.projectRoles.get('state') == 'absent'
+        assert vacant.versions.get('value') == 'This project has no version.'
+        assert vacant.components.get('value') == 'This project has no component.'
+        assert detached.versions.get('state') == 'unreadable' && detached.components.get('state') == 'unreadable'
+        assertMigrationMetadata(detached.projectDetails, vacant.projectDetails)
+    }
+
+    private static void assertChild(Map parent, String kind, String state, String message) {
+        List<Map> matches = nodesOfKind(parent, kind)
+        assert matches.size() == 1: kind
+        assert matches.first().get('state') == state: matches
+        if (state == 'unreadable') assert matches.first().get('diagnostics') == [message]
+        else assert matches.first().get('value') == message
+        assert !matches.first().containsKey('children')
+    }
+
+    private static Map<String, Map> migratedInventory(RestFixture rest, CustomEndpointDelegate script, boolean vacant,
+                                                      boolean incomplete = false) {
+        JiraProjectRead fixture = new JiraProjectRead()
+        fixture.readHeader(false)
+        Project project = migrationProject(fixture, vacant)
+        IssueTypeSchemeManager types = fixture.proxy(IssueTypeSchemeManager)
+        fixture.expect('Worker.getComponent', [IssueTypeSchemeManager], vacant ? types : null)
+        if (vacant) {
+            fixture.expect('IssueTypeSchemeManager.getConfigScheme', [project], getters(FieldConfigScheme,
+                [getId: 56L, getName: 'Imported types', getDescription: null]))
+            fixture.expect('IssueTypeSchemeManager.getDefaultIssueType', [project], null)
+            fixture.expect('IssueTypeSchemeManager.getIssueTypesForProject', [project], Collections.emptyList())
+        }
+        fixture.expect('Worker.getComponent', [IssueTypeScreenSchemeManager], fixture.proxy(IssueTypeScreenSchemeManager))
+        fixture.expect('IssueTypeScreenSchemeManager.getIssueTypeScreenScheme', [project], vacant ? getters(IssueTypeScreenScheme,
+            [getId: 57L, getName: 'Imported screens', getDescription: null, getEntities: Collections.emptyList()]) : null)
+        fixture.expect('Worker.getComponent', [FieldLayoutManager], fixture.proxy(FieldLayoutManager))
+        fixture.expect('FieldLayoutManager.getFieldConfigurationScheme', [project], vacant ? getters(FieldConfigurationScheme,
+            [getId: 58L, getName: 'Imported fields', getDescription: null]) : null)
+        fixture.expect('Worker.getComponent', [IssueTypeSchemeManager], vacant ? types : null)
+        if (vacant) fixture.expect('IssueTypeSchemeManager.getIssueTypesForProject', [project], Collections.emptyList())
+        fixture.expect('Worker.getComponent', [CustomFieldManager], fixture.proxy(CustomFieldManager))
+        fixture.expect('Worker.getComponent', [OptionsManager], fixture.proxy(OptionsManager))
+        if (vacant) fixture.expect('CustomFieldManager.getCustomFieldObjects', [54L, []], Collections.emptyList())
+        expectMigratedSchemes(fixture, project, vacant, incomplete)
+        fixture.expect('Worker.getComponent', [ProjectRoleManager], fixture.proxy(ProjectRoleManager))
+        fixture.expect('ProjectRoleManager.getProjectRoles', [], Collections.emptyList())
+        fixture.expect('Worker.getComponent', [VersionManager], vacant ? fixture.proxy(VersionManager) : null)
+        if (vacant) fixture.expect('VersionManager.getVersions', [54L], Collections.emptyList())
+        fixture.expect('Worker.getComponent', [ProjectComponentManager], vacant ? fixture.proxy(ProjectComponentManager) : null)
+        if (vacant) fixture.expect('ProjectComponentManager.findAllForProject', [54L], Collections.emptyList())
+        fixture.expect('Worker.getComponent', [JsonEntityPropertyManager], null)
+        return detailSections(rest, script, fixture, true)
+    }
+
+    private static void expectMigratedSchemes(JiraProjectRead fixture, Project project, boolean vacant, boolean incomplete) {
+        fixture.expect('Worker.getComponent', [PrioritySchemeManager], fixture.proxy(PrioritySchemeManager))
+        FieldConfigScheme priority = getters(FieldConfigScheme, [getId: 60L, getName: 'Imported priorities', getDescription: null])
+        fixture.expect('PrioritySchemeManager.getScheme', [project], vacant ? priority : null)
+        if (vacant) {
+            FieldConfig config = getters(FieldConfig, [getId: 61L])
+            fixture.expect('PrioritySchemeManager.isDefaultScheme', [priority], false)
+            fixture.expect('PrioritySchemeManager.getFieldConfigForDefaultMapping', [priority], incomplete ? null : config)
+            if (!incomplete) fixture.expect('PrioritySchemeManager.getOptions', [config], Collections.emptyList())
+        }
+        fixture.expect('Worker.getComponent', [WorkflowSchemeManager], fixture.proxy(WorkflowSchemeManager))
+        fixture.expect('Worker.getComponent', [WorkflowManager], incomplete ? null : fixture.proxy(WorkflowManager))
+        AssignableWorkflowScheme workflow = getters(AssignableWorkflowScheme, [getId: 62L, getName: 'Imported workflows',
+            getDescription: null, getMappings: new IllegalStateException('mapping index unavailable'),
+            getActualDefaultWorkflow: new IllegalStateException('default mapping unavailable')])
+        if (!incomplete) fixture.expect('WorkflowSchemeManager.getWorkflowSchemeObj', [project], vacant ? workflow : null)
+        if (vacant && !incomplete) {
+            fixture.expect('WorkflowSchemeManager.hasDraft', [workflow], true)
+            fixture.expect('WorkflowSchemeManager.getDraftForParent', [workflow], null)
+        }
+        fixture.expect('Worker.getComponent', [PermissionSchemeManager], fixture.proxy(PermissionSchemeManager))
+        fixture.expect('SchemeManager.getSchemeFor', [project], vacant ? new Scheme(63L, 'PermissionScheme', 'No grants', null, []) : null)
+        if (vacant) fixture.expect('Worker.getComponent', [PermissionTypeManager], null)
+        fixture.expect('Worker.getComponent', [NotificationSchemeManager], fixture.proxy(NotificationSchemeManager))
+        fixture.expect('SchemeManager.getSchemeFor', [project], vacant ? new Scheme(64L, 'NotificationScheme', 'No recipients', null, []) : null)
+        if (vacant) {
+            fixture.expect('Worker.getComponent', [NotificationTypeManager], null)
+            fixture.expect('Worker.getComponent', [EventTypeManager], null)
+        }
+        fixture.expect('Worker.getComponent', [IssueSecuritySchemeManager], fixture.proxy(IssueSecuritySchemeManager))
+        fixture.expect('SchemeManager.getSchemeFor', [project], vacant ? new Scheme(65L, 'IssueSecurityScheme', 'No levels', null, []) : null)
+        if (vacant) {
+            fixture.expect('Worker.getComponent', [IssueSecurityTypeManager], null)
+            fixture.expect('Worker.getComponent', [IssueSecurityLevelManager], incomplete ? null : fixture.proxy(IssueSecurityLevelManager))
+            if (!incomplete) fixture.expect('IssueSecurityLevelManager.getIssueSecurityLevels', [65L], Collections.emptyList())
+        }
+    }
+
+    private static Project migrationProject(JiraProjectRead fixture, boolean vacant) {
+        ProjectTypeKey type = new ProjectTypeKey('software')
+        ApplicationUser lead = getters(ApplicationUser, [getDisplayName: 'Delivery lead', getName: 'delivery-lead', isActive: true])
+        IllegalStateException unavailable = new IllegalStateException('migration record unavailable')
+        Project project = getters(Project, [getId: 54L, getKey: 'DEV', getName: 'Development', getUrl: null,
+            getDescription: 'Migrated project', getOriginalKey: vacant ? null : unavailable,
+            getEmail: vacant ? 'delivery@localhost' : unavailable, getProjectLead: lead,
+            getAssigneeType: vacant ? 0L : unavailable, getProjectTypeKey: type,
+            getProjectCategoryObject: vacant ? null : unavailable,
+            getAvatar: vacant ? getters(Avatar, [getId: 13L, isSystemAvatar: true]) : unavailable,
+            getCreatedAt: vacant ? null : unavailable, getLastUpdatedAt: vacant ? null : unavailable,
+            getLastUpdatedBy: null, isArchived: vacant ? true : unavailable, getArchivedBy: null, getArchivedDate: null])
+        fixture.expect('ProjectManager.getProjectObjByKeyIgnoreCase', ['dev'], project)
+        fixture.expect('Worker.getComponent', [ApplicationRoleManager], vacant ? fixture.proxy(ApplicationRoleManager) : null)
+        if (vacant) fixture.expect('ApplicationRoleManager.getRolesForUser', [lead],
+            [getters(ApplicationRole, [getName: 'Jira Software'])] as Set)
+        fixture.expect('Worker.getComponent', [ProjectTypeManager], fixture.proxy(ProjectTypeManager))
+        fixture.expect('ProjectTypeManager.getByKey', [type], vacant ? RegistryOption.none() : unavailable)
+        fixture.expect('Worker.getComponent', [JiraAuthenticationContext], vacant ? null : unavailable)
+        return project
+    }
+
+    private static void assertMigrationMetadata(Map detached, Map vacant) {
+        List<Map> missing = nodesOfKind(detached, 'projectField').findAll { Map field -> field.get('state') == 'unreadable' }
+        assert missing.collect { Map field -> field.get('label') } ==
+            ['Original key', 'Project email', 'Default assignee', 'Category', 'Avatar', 'Created', 'Last updated', 'Archived']
+        assert missing.every { Map field -> field.get('diagnostics') == ['Read failed: IllegalStateException'] }
+        Map before = nodesOfKind(detached, 'projectField').find { Map field -> field.get('label') == 'Lead' }
+        assertChild(before, 'projectField', 'unreadable', 'ApplicationRoleManager is not available in this instance.')
+        Map type = nodesOfKind(detached, 'projectField').find { Map field -> field.get('label') == 'Project type' }
+        assert type.get('value') == 'software'
+        assert type.get('diagnostics') == ['The readable project type name could not be resolved: IllegalStateException. The raw key is shown.']
+        Map<String, Map> restored = new LinkedHashMap<String, Map>()
+        for (Map field : nodesOfKind(vacant, 'projectField')) restored.put((String) field.get('label'), field)
+        assert !restored.containsKey('Original key')
+        assert restored.get('Project email').get('value') == 'delivery@localhost'
+        assert restored.get('Avatar').get('value') == 'a system avatar'
+        assert restored.get('Project type').get('value') == 'software'
+        assertChild(restored.get('Lead'), 'projectField', 'read', 'Jira Software')
+        assert nodesOfKind(restored.get('Archived'), 'projectField').collect { Map row -> row.get('label') } == ['Archived by', 'Archived on']
+        assert nodesOfKind(restored.get('Archived'), 'projectField').collect { Map row -> row.get('value') } == ['\u2014', '\u2014']
+    }
+
+    private static void assertPickerExportHistory(RestFixture rest, CustomEndpointDelegate script) {
+        String partial = pickerWithHistory(rest, script, true)
+        assert partial.contains('The export log could not be read for 1 project(s)')
+        assert partial.contains('OPS: IllegalStateException')
+        String healthy = pickerWithHistory(rest, script, false)
+        assert !healthy.contains('The export log could not be read')
+    }
+
+    private static String pickerWithHistory(RestFixture rest, CustomEndpointDelegate script, boolean storageFailure) {
+        JiraProjectRead fixture = new JiraProjectRead()
+        fixture.readHeader(false)
+        fixture.expect('ProjectManager.getProjectObjects', [], [getters(Project, [getKey: 'DEV', getName: 'Delivery']),
+            getters(Project, [getKey: 'OPS', getName: 'Operations']), getters(Project, [getKey: 'LAB', getName: 'Laboratory'])])
+        fixture.expect('Worker.getOSGiComponentInstanceOfType', [PluginSettingsFactory], fixture.proxy(PluginSettingsFactory))
+        fixture.expect('PluginSettingsFactory.createGlobalSettings', [], fixture.proxy(PluginSettings))
+        fixture.expect('PluginSettings.get', ['cfcon.cfgexport.jira.DEV'], groovy.json.JsonOutput.toJson(
+            [v: 1, product: 'jira', key: 'DEV', exportedAt: '2026-01-17 12:15 UTC', by: 'exporter',
+             target: 'Delivery Docs', spaceKey: 'ENG', title: 'Prior & version', parentTitle: 'Projects']))
+        fixture.expect('PluginSettings.get', ['cfcon.cfgexport.jira.LAB'], null)
+        fixture.expect('PluginSettings.get', ['cfcon.cfgexport.jira.OPS'], storageFailure ? new IllegalStateException('log unavailable') : null)
+        RestFixture.Reply reply = send(rest, script, fixture, Collections.emptyMap())
+        assert reply.status() == 200 && reply.type().startsWith('text/html')
+        String page = reply.entity().toString()
+        assert page.count('Prior &amp; version') == 1
+        assert page.contains('2026-01-17 12:15 UTC') && page.contains('exporter')
+        assert page.contains('?project=LAB') && page.contains('?project=OPS')
+        return page
+    }
+
+    private static void assertMigratedReferenceResolution(RestFixture rest, CustomEndpointDelegate script) {
+        Map<String, Map> report = detailSections(rest, script,
+            fullProjectFixture('software', null, null, true, null, true), false)
+        Map screens = report.issueTypeScreenScheme
+        assert screens.get('value') == '1 screen scheme, 0 screens, 3 issue type entries'
+        assert screens.get('diagnostics') == ['The screen scheme for issue type deleted could not be read: Read failed: IllegalStateException - screen unavailable']
+        Map screen = nodesOfKind(screens, 'screenScheme').first()
+        assert nodesOfKind(screen, 'appliesTo').first().get('value') == 'Task'
+        assertChild(screen, 'screenSchemeItem', 'absent', 'The screen scheme maps no operation.')
+        assert nodesOfKind(screens, 'issueTypeScreenSchemeEntry').first().get('value') == 'Default (every other issue type)'
+        List<Map> layouts = nodesOfKind(report.fieldConfigurationScheme, 'fieldConfiguration')
+        assert layouts.collect { Map row -> row.get('label') } == ['Field configuration: System Default Field Configuration', 'Field configuration: Unfinished', 'Field configuration']
+        assert !layouts[0].containsKey('deepLink')
+        assert layouts[0].get('linkNote').toString().contains('The system default has no id to link to.')
+        List<Map> fields = nodesOfKind(layouts[0], 'fieldBehaviour')
+        assert fields.collect { Map row -> row.get('label') } == ['description', 'Summary', 'unknown field']
+        assert fields.collect { Map row -> row.get('value') } == [
+            'optional, visible, renderer Wiki style (wiki-renderer)', 'required, visible, renderer retired-renderer',
+            'optional, visible, renderer app-renderer']
+        assertChild(layouts[1], 'fieldBehaviour', 'absent', 'The configuration lists no field.')
+        assertChild(report.priorityScheme, 'priorityDefault', 'absent', 'The scheme names no default priority.')
+        List<Map> permissions = nodesOfKind(report.permissionScheme, 'permission')
+        assert permissions.collect { Map row -> row.get('label') } == ['APP_APPROVE', 'APP_REVIEW', 'BROWSE_PROJECTS', 'EDIT_ISSUES']
+        Map grant = nodesOfKind(permissions[2], 'grant').first()
+        assert grant.get('value') == 'retired-reviewers'
+        assertChild(grant, 'grantGroupMembers', 'unreadable', 'GroupManager is not available, so the members were not read.')
+        List<Map> events = nodesOfKind(report.notificationScheme, 'event')
+        assert events.collect { Map row -> row.get('label') } == ['event 961', 'event 987']
+        assert nodesOfKind(events[0], 'grant').first().get('value') == '27'
+        assert nodesOfKind(events[1], 'grant').first().get('value') == 'Migration mailbox'
+        List<Map> versions = nodesOfKind(report.versions, 'version')
+        assert versions.size() == 1 && versions.first().get('id') == '104'
+        assert versions.first().get('value') == 'unreleased, starts 2025-04-02, due 2025-04-05'
+        assert nodesOfKind(report.versions, 'filtered').isEmpty()
+    }
+
+    private static void expectImportedScreens(JiraProjectRead fixture, Project project, IssueType task) {
+        FieldScreenScheme pending = getters(FieldScreenScheme, [getId: 811L, getName: 'Pending mapping',
+            getDescription: null, getFieldScreenSchemeItems: Collections.emptyList()])
+        IllegalStateException failure = new IllegalStateException('screen unavailable')
+        List<IssueTypeScreenSchemeEntity> entries = [
+            getters(IssueTypeScreenSchemeEntity, [getIssueTypeId: null, getIssueTypeObject: null, getFieldScreenScheme: null]),
+            getters(IssueTypeScreenSchemeEntity, [getIssueTypeId: 'task', getIssueTypeObject: task, getFieldScreenScheme: pending]),
+            getters(IssueTypeScreenSchemeEntity, [getIssueTypeId: 'deleted', getIssueTypeObject: failure, getFieldScreenScheme: failure])]
+        fixture.expect('Worker.getComponent', [IssueTypeScreenSchemeManager], fixture.proxy(IssueTypeScreenSchemeManager))
+        fixture.expect('IssueTypeScreenSchemeManager.getIssueTypeScreenScheme', [project], getters(IssueTypeScreenScheme,
+            [getId: 810L, getName: 'Imported mappings', getDescription: null, getEntities: entries]))
+    }
+
+    private static void expectImportedLayouts(JiraProjectRead fixture, Project project, IssueTypeSchemeManager typeManager,
+                                               List<IssueType> issueTypes) {
+        FieldLayoutItem description = getters(FieldLayoutItem, [getOrderableField: getters(OrderableField, [getName: null, getId: 'description']),
+            isRequired: false, isHidden: false, getRendererType: 'wiki-renderer', getRawFieldDescription: null])
+        FieldLayoutItem summary = getters(FieldLayoutItem, [getOrderableField: getters(OrderableField, [getName: 'Summary']),
+            isRequired: true, isHidden: false, getRendererType: 'retired-renderer', getRawFieldDescription: null])
+        FieldLayoutItem unresolved = getters(FieldLayoutItem, [getOrderableField: new IllegalStateException('field unavailable'),
+            isRequired: false, isHidden: false, getRendererType: 'app-renderer', getRawFieldDescription: null])
+        FieldLayout inherited = getters(FieldLayout, [getId: null, getName: null, getDescription: null,
+            getFieldLayoutItems: [unresolved, summary, description]])
+        FieldLayout empty = getters(FieldLayout, [getId: 814L, getName: 'Unfinished', getDescription: null,
+            getFieldLayoutItems: Collections.emptyList()])
+        fixture.expect('Worker.getComponent', [FieldLayoutManager], fixture.proxy(FieldLayoutManager))
+        fixture.expect('FieldLayoutManager.getFieldConfigurationScheme', [project], null)
+        fixture.expect('Worker.getComponent', [IssueTypeSchemeManager], typeManager)
+        fixture.expect('IssueTypeSchemeManager.getIssueTypesForProject', [project], issueTypes)
+        fixture.expect('FieldLayoutManager.getFieldLayout', [project, 'task'], inherited)
+        fixture.expect('FieldLayoutManager.getFieldLayout', [project, 'story'], inherited)
+        fixture.expect('FieldLayoutManager.getFieldLayout', [project, 'orphan'], empty)
+        fixture.expect('FieldLayoutManager.getFieldLayout', [project, 'failed'], null)
+        RendererManager manager = fixture.proxy(RendererManager)
+        fixture.expect('Worker.getComponent', [RendererManager], manager)
+        JiraRendererModuleDescriptor descriptor = getters(JiraRendererModuleDescriptor, [getName: 'Wiki style'])
+        fixture.expect('RendererManager.getRendererForType', ['wiki-renderer'], getters(JiraRendererPlugin, [getDescriptor: descriptor]))
+        fixture.expect('Worker.getComponent', [RendererManager], manager)
+        fixture.expect('RendererManager.getRendererForType', ['retired-renderer'], null)
+        fixture.expect('Worker.getComponent', [RendererManager], manager)
+        fixture.expect('RendererManager.getRendererForType', ['app-renderer'], new IllegalStateException('renderer unavailable'))
+    }
+
+    private static void expectImportedGrants(JiraProjectRead fixture, Project project) {
+        List<SchemeEntity> grants = [
+            new SchemeEntity(831L, 'reporter', null, 'APP_APPROVE', null, 830L),
+            new SchemeEntity(832L, 'lead', null, 'APP_REVIEW', null, 830L),
+            new SchemeEntity(833L, 'group', 'retired-reviewers', 'BROWSE_PROJECTS', null, 830L),
+            new SchemeEntity(834L, 'assignee', null, 'EDIT_ISSUES', null, 830L)]
+        fixture.expect('Worker.getComponent', [PermissionSchemeManager], fixture.proxy(PermissionSchemeManager))
+        fixture.expect('SchemeManager.getSchemeFor', [project], new Scheme(830L, 'PermissionScheme', 'Imported grants', null, grants))
+        fixture.expect('Worker.getComponent', [PermissionTypeManager], null)
+        ProjectPermissionTypesManager types = fixture.proxy(ProjectPermissionTypesManager)
+        fixture.expect('Worker.getComponent', [ProjectPermissionTypesManager], types)
+        fixture.expect('ProjectPermissionTypesManager.withKey', [new ProjectPermissionKey('APP_APPROVE')], RegistryOption.none())
+        fixture.expect('Worker.getComponent', [ProjectPermissionTypesManager], types)
+        fixture.expect('ProjectPermissionTypesManager.withKey', [new ProjectPermissionKey('APP_REVIEW')],
+            RegistryOption.some(getters(ProjectPermission, [getNameI18nKey: null])))
+        fixture.expect('Worker.getComponent', [ProjectPermissionTypesManager], types)
+        fixture.expect('ProjectPermissionTypesManager.withKey', [new ProjectPermissionKey('BROWSE_PROJECTS')],
+            RegistryOption.some(getters(ProjectPermission, [getNameI18nKey: 'permission.browse'])))
+        fixture.expect('I18nHelper.getText', ['permission.browse'], new IllegalStateException('translations unavailable'))
+        fixture.expect('Worker.getComponent', [GroupManager], null)
+        fixture.expect('Worker.getComponent', [ProjectPermissionTypesManager], null)
+        List<SchemeEntity> notifications = [new SchemeEntity(841L, 'Project_Role', '27', 961L, null, 840L),
+            new SchemeEntity(842L, 'Mail_Target', 'delivery@localhost', 987L, null, 840L)]
+        fixture.expect('Worker.getComponent', [NotificationSchemeManager], fixture.proxy(NotificationSchemeManager))
+        fixture.expect('SchemeManager.getSchemeFor', [project], new Scheme(840L, 'NotificationScheme', 'Imported recipients', null, notifications))
+        NotificationTypeManager registry = new NotificationTypeManager()
+        NotificationType mailbox = fixture.proxy(NotificationType)
+        registry.setSchemeTypes(['Mail_Target': mailbox])
+        fixture.expect('Worker.getComponent', [NotificationTypeManager], registry)
+        fixture.expect('Worker.getComponent', [EventTypeManager], fixture.proxy(EventTypeManager))
+        fixture.expect('EventTypeManager.getEventType', [961L], new IllegalStateException('event store unavailable'))
+        fixture.expect('EventTypeManager.getEventType', [987L], null)
+        fixture.expect('Worker.getComponent', [ProjectRoleManager], fixture.proxy(ProjectRoleManager))
+        fixture.expect('ProjectRoleManager.getProjectRole', [27L], null)
+        fixture.expect('NotificationType.getDisplayName', [], 'Configured address')
+        fixture.expect('NotificationType.getArgumentDisplay', ['delivery@localhost'], 'Migration mailbox')
     }
 
     private static void assertProjectDetails(Map section) {
@@ -2001,7 +2334,7 @@ final class ProjectConfigPlatformSuite {
         return ((List<Map>) parent.get('children')).findAll { Map node -> node.get('kind') == kind }
     }
 
-    private static void expectPriorities(JiraProjectRead fixture, Project project, boolean available) {
+    private static void expectPriorities(JiraProjectRead fixture, Project project, boolean available, boolean importedReferences) {
         PrioritySchemeManager manager = available ? fixture.proxy(PrioritySchemeManager) : null
         fixture.expect('Worker.getComponent', [PrioritySchemeManager], manager)
         if (!available) return
@@ -2016,7 +2349,7 @@ final class ProjectConfigPlatformSuite {
         fixture.expect('PrioritySchemeManager.isDefaultScheme', [scheme], true)
         fixture.expect('PrioritySchemeManager.getFieldConfigForDefaultMapping', [scheme], config)
         fixture.expect('PrioritySchemeManager.getOptions', [config], pickerOrder)
-        fixture.expect('PrioritySchemeManager.getDefaultOption', [config], '3')
+        fixture.expect('PrioritySchemeManager.getDefaultOption', [config], importedReferences ? null : '3')
         fixture.expect('PrioritySchemeManager.getPrioritiesFromIds', [pickerOrder], [blocker, major, minor])
     }
 
@@ -2469,7 +2802,9 @@ final class ProjectConfigPlatformSuite {
             if (method.parameterCount != 0 || !values.containsKey(method.name)) {
                 throw new AssertionError((Object) (api.simpleName + '.' + method.name))
             }
-            return values.get(method.name)
+            Object value = values.get(method.name)
+            if (value instanceof Throwable) throw (Throwable) value
+            return value
         } as InvocationHandler
         return api.cast(Proxy.newProxyInstance(api.classLoader, [api] as Class[], handler))
     }

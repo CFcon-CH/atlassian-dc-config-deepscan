@@ -752,6 +752,17 @@ ok("a quote in a key is refused", Cx.spaceKeyProblem("DO\"CS").length() > 0)
  * why the two have separate functions and separate tests. */
 ok("cqlTerm removes what could end a literal", !Cx.cqlTerm("a\"b*c?d~e").contains("\""))
 ok("cqlTerm removes wildcards", !Cx.cqlTerm("a*b?c").contains("*") && !Cx.cqlTerm("a*b?c").contains("?"))
+check("an omitted search term stays empty", Cx.cqlTerm(null), "")
+ok("an embedded tilde is not a personal space key", Cx.spaceKeyProblem("DOC~S").contains("only a leading tilde"))
+ok("whitespace in a space key is not silently stripped", Cx.spaceKeyProblem("DOC S").contains("no whitespace"))
+
+check("a remote version in numeric form", Cx.lng([number: 7], "number"), 7L)
+check("a remote version in string form", Cx.lng([number: " 1234 "], "number"), 1234L)
+check("missing version cannot confirm a write", Cx.lng([:], "number"), 0L)
+check("non-numeric version cannot confirm a write", Cx.lng([number: "unknown"], "number"), 0L)
+check("the same version has an English grouping by default", Cx.numberOf([number: "1234"], "number", null), "1,234")
+check("the grouping follows the report locale", Cx.numberOf([number: "1234"], "number", Locale.GERMAN), "1.234")
+check("a missing number is not formatted as zero", Pc.number(null, Locale.ENGLISH), Pc.NA)
 
 check("no parent requested", Cx.moveDecision("", "10"), Cx.MOVE_NOT_REQUESTED)
 check("parent already correct", Cx.moveDecision("10", "10"), Cx.MOVE_ALREADY_THERE)
@@ -771,9 +782,12 @@ Map<String, Object> flatRoot = [
 ] as LinkedHashMap
 List<Map<String, Object>> flatRows = new ArrayList<Map<String, Object>>()
 Cx.flatten(flatRoot, "", flatRows)
+Cx.flatten(null, "", flatRows) // No node means no new carry-over row.
 check("every node becomes a row", flatRows.size(), 3)
 check("the path is the chain of labels", flatRows[2].get("path"), "Screens > Screen Scheme > Edit Screen")
 check("the root path is the root label", flatRows[0].get("path"), "Screens")
+check("absence is not a read failure", Cx.stateText("absent"), "not configured")
+check("a shortened list has a separate diagnostic", Cx.stateText("truncated"), "shortened")
 
 /* ---- 20. render, then read the remarks back ------------------------------- */
 

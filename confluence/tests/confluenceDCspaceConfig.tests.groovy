@@ -761,7 +761,7 @@ RemarkRead emptyStoredRow = Cx.parseRemarks(marked + '<table><tbody><tr><th>Path
     '<tr></tr><tr><td>permissions</td><td>Keep this remark</td></tr></tbody></table>')
 check('a cell-free editor row is ignored without losing the next remark', emptyStoredRow.outcome, RemarkRead.PARSED)
 ok('the next remark is still associated with its path',
-    emptyStoredRow.remarks.get('permissions').contains('Keep this remark'))
+    emptyStoredRow.remarks.get('permissions')?.contains('Keep this remark') == true)
 
 RemarkRead noPage = new RemarkRead()
 ok("no existing page is not a failed read", noPage.isWriteAllowed())

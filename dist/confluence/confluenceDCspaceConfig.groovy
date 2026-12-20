@@ -8653,7 +8653,7 @@ class MinimalScan {
             Object library = ComponentLocator.getComponent(Class.forName(USER_MACROS))
             Object configured = library == null ? null : invoke(library, "getMacros", new Object[0])
             if (configured instanceof Map) {
-                Iterator<Object> entryCursor = ((Map) configured).entrySet().iterator()
+                Iterator<?> entryCursor = ((Map) configured).entrySet().iterator()
                 while (entryCursor.hasNext()) {
                     Object entry = entryCursor.next()
                     Map.Entry pair = (Map.Entry) entry

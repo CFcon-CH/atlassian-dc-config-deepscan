@@ -1,3 +1,5 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
 import structuredoctor.AnalysisScope
 import structuredoctor.AuditRequest
 import structuredoctor.AutomationAnalysis
@@ -66,6 +68,35 @@ check('partial audit requested coverage', auditRead.coverage.requested, 30L)
 check('partial audit actual coverage', auditRead.coverage.actual, 7L)
 check('partial audit keeps matching entries', auditRead.value*.ruleId, [541L])
 
+Map completeAudit = (Map) new JsonSlurper().parse(partialAudit)
+completeAudit.actualDays = 30
+completeAudit.fromInclusive = '2026-08-20'
+Map originalEntry = completeAudit.entries[0]
+completeAudit.entries.add(originalEntry + [ruleId: 562, revision: 'audit-2'])
+completeAudit.entries.add(originalEntry + [issueId: 1099, revision: 'audit-3'])
+JsonAutomationProvider auditProvider = new JsonAutomationProvider(validRules,
+    JsonOutput.toJson(completeAudit).getBytes('UTF-8'), 65536)
+[[rules: null, issues: [1000L], revisions: ['audit-1', 'audit-2']],
+ [rules: [], issues: [1000L], revisions: ['audit-1', 'audit-2']],
+ [rules: [541L], issues: null, revisions: ['audit-1', 'audit-3']],
+ [rules: [541L], issues: [], revisions: ['audit-1', 'audit-3']],
+ [rules: [541L], issues: [1000L], revisions: ['audit-1']]].each { example ->
+    ReadResult<List<AutomationAuditSnapshot>> filtered = auditProvider.readAudit(new AuditRequest(
+        ruleIds: example.rules, issueIds: example.issues, requestedDays: 30))
+    check('complete scoped audit ' + example, [filtered.state, filtered.value*.revision],
+        [ReadState.COMPLETE, example.revisions])
+}
+[0, 7].each { int days ->
+    ReadResult<List<AutomationAuditSnapshot>> rejected = auditProvider.readAudit(new AuditRequest(
+        ruleIds: [], issueIds: [], requestedDays: days))
+    check('mismatched audit window ' + days, [rejected.state, rejected.reason, rejected.value],
+        [ReadState.FAILED, 'Automation audit export was rejected', null])
+}
+check('matching project is insufficient with unrelated issue types', provider.readRules(
+    selectedScope.copyWith(issueTypeIds: [300L])).value, [])
+check('matching project and type are insufficient with unrelated fields', provider.readRules(
+    selectedScope.copyWith(fieldIds: ['field:unrelated'], linkTypeIds: [])).value, [])
+
 byte[] unknownVersion = '{"exportVersion":"99","rules":[]}'.getBytes('UTF-8')
 check('unknown export version is rejected',
     new JsonAutomationProvider(unknownVersion, null, 1024).readRules(selectedScope).state,
@@ -101,6 +132,47 @@ check('opaque script action makes rule evidence incomplete',
 check('official export preserves component order',
     officialRuleRead.value[0].orderedComponents,
     ['TRIGGER', 'BRANCH', 'CONDITION', 'ACTION'])
+
+Closure<ReadResult<List<AutomationRuleSnapshot>>> readOfficial = { Closure change ->
+    Map export = (Map) new JsonSlurper().parse(officialRules)
+    change(export.rules[0])
+    byte[] payload = JsonOutput.toJson(export).getBytes('UTF-8')
+    new JsonAutomationProvider(payload, null, 65536).readRules(null)
+}
+ReadResult<List<AutomationRuleSnapshot>> triggerOnly = readOfficial { Map exported ->
+    exported.components = []
+    exported.trigger.value.synchronous = true
+    exported.updated = 1789689600000L
+}
+check('a synchronous trigger-only export has no opaque action', triggerOnly.state, ReadState.COMPLETE)
+check('trigger-only export retains its revision and field dependency',
+    triggerOnly.value.collect { [it.asynchronous, it.complete, it.revision, it.reads] },
+    [[false, true, '1789689600000', ['field:customfield_10001']]])
+ReadResult<List<AutomationRuleSnapshot>> nestedPredicate = readOfficial { Map exported ->
+    Map branch = exported.components[0]
+    branch.conditions = [branch.children[0]]
+    branch.children = [branch.children[1]]
+    branch.value.linkTypes = ['900']
+    exported.trigger.value.remove('synchronous')
+}
+check('nested conditions and string link IDs survive normalization', nestedPredicate.state, ReadState.COMPLETE)
+check('children and conditions are retained in the documented traversal order',
+    nestedPredicate.value*.orderedComponents, [['TRIGGER', 'BRANCH', 'ACTION', 'CONDITION']])
+check('conditions are reported and a missing synchronous flag is not treated as asynchronous',
+    nestedPredicate.value.collect { [it.conditions, it.asynchronous, it.reads] },
+    [[['jira.jql.condition'], false, ['field:customfield_10001', 'link:900']]])
+Map<String, Closure> invalidExports = [
+    'component is not an object': { Map exported -> exported.components = ['ill-typed'] },
+    'project id is not numeric': { Map exported -> exported.projects[0].projectId = 'missing' },
+    'trigger type is blank': { Map exported -> exported.trigger.type = ' ' },
+    'branch contains an unexpected property': { Map exported -> exported.components[0].unknown = true },
+    'branch lacks a required property': { Map exported -> exported.components[0].remove('children') }
+]
+invalidExports.each { String description, Closure change ->
+    ReadResult<List<AutomationRuleSnapshot>> rejected = readOfficial(change)
+    check(description, [rejected.state, rejected.reason, rejected.value],
+        [ReadState.FAILED, 'Automation rule export was rejected', null])
+}
 
 byte[] cappedAudit = '''{
   "exportVersion":"1",
@@ -200,6 +272,53 @@ check('opaque official action keeps analysis incomplete',
     officialAnalysis.complete, false)
 check('opaque official action has explicit blocker',
     officialAnalysis.blockers.contains('automation-rule-normalization'), true)
+
+CoreAutomationAnalyzer analyzer = new CoreAutomationAnalyzer()
+AutomationAnalysis noReads = analyzer.analyze(null, null, context.copyWith(scope: null))
+check('missing automation inputs cannot establish a clean analysis',
+    [noReads.complete, noReads.blockers, noReads.rules, noReads.findings],
+    [false, ['analysis-scope', 'automation-audit-coverage', 'automation-rules'], [], []])
+AutomationAnalysis missingHierarchy = analyzer.analyze(
+    ReadResult.complete(null), fullEmptyAudit, context.copyWith(hierarchy: hierarchy.copyWith(levels: null)))
+check('an absent rule payload is not an empty export', missingHierarchy.blockers,
+    ['automation-rules', 'jira-hierarchy'])
+AutomationAnalysis emptyExport = analyzer.analyze(ReadResult.complete([]), fullEmptyAudit, context)
+check('a complete empty export is conclusive', [emptyExport.complete, emptyExport.findings], [true, []])
+
+AutomationRuleSnapshot globalWriter = writerA.copyWith(projectIds: [], issueTypeIds: [],
+    asynchronous: false, sourcesByTarget: [:], revision: ' ')
+AutomationRuleSnapshot globalReader = chainReader.copyWith(projectIds: null, issueTypeIds: null,
+    writes: [], sourcesByTarget: null, revision: null)
+List<AutomationRuleSnapshot> mixedRules = [globalReader,
+    writerB.copyWith(enabled: false), writerB.copyWith(projectIds: [999L]),
+    writerB.copyWith(issueTypeIds: [300L]), globalWriter]
+AutomationAnalysis globals = analyzer.analyze(ReadResult.complete(mixedRules), fullEmptyAudit, context)
+check('disabled and unrelated rules cannot contribute evidence', globals.rules*.ruleId, [600L, 541L])
+check('global rules can feed each other without manufacturing writer conflicts', globals.findings*.type,
+    [AutomationConflictType.POSSIBLE_CHAIN, AutomationConflictType.STRUCTURE_CONSUMED_WRITE])
+check('unversioned rules do not supply fingerprint evidence', globals.findings*.requirements, [[], []])
+check('missing rule revisions do not turn current warnings into blockers', globals.complete, true)
+
+List<AutomationRuleSnapshot> sameProject = [writerA.copyWith(asynchronous: false, writes: ['field:parent', 'link:900']),
+    writerB.copyWith(allowOtherRuleTrigger: true, reads: [], writes: ['field:parent', 'link:900'], clears: ['link:900', 'field:parent'],
+        sourcesByTarget: ['field:parent': ['field:source-a']])]
+AutomationAnalysis disjointTypes = analyzer.analyze(ReadResult.complete([
+    sameProject[0], sameProject[1].copyWith(issueTypeIds: [300L])
+]), fullEmptyAudit, context.copyWith(scope: selectedScope.copyWith(issueTypeIds: [])))
+check('project overlap alone is not a competing write across disjoint issue types',
+    disjointTypes.findAll(AutomationConflictType.MULTIPLE_WRITERS), [])
+AutomationAnalysis matching = analyzer.analyze(ReadResult.complete(sameProject), fullEmptyAudit, context)
+check('writers with the same sources do not create a source conflict',
+    matching.findAll(AutomationConflictType.CONFLICTING_SOURCES), [])
+check('synchronous writers do not get an asynchronous warning',
+    matching.findAll(AutomationConflictType.ASYNCHRONOUS_RACE), [])
+check('two independent targets get their own ordered writer findings',
+    matching.findAll(AutomationConflictType.MULTIPLE_WRITERS)*.target, ['field:parent', 'link:900'])
+check('each conflict records both rule revisions',
+    matching.findAll(AutomationConflictType.MULTIPLE_WRITERS)*.requirements.collect { it*.fingerprint },
+    [['r-541', 'r-562'], ['r-541', 'r-562']])
+check('clear warnings are ordered by target even if rule action order is reversed',
+    matching.findAll(AutomationConflictType.CLEAR_ON_EMPTY)*.target, ['field:parent', 'link:900'])
 
 Set<String> providerMethods = JsonAutomationProvider.declaredMethods*.name as Set<String>
 ok('JSON provider exposes readRules', providerMethods.contains('readRules'))

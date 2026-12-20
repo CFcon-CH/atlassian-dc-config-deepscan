@@ -193,6 +193,79 @@ check('every finding depends on the hierarchy fingerprint',
     findings.findings.collect { Finding finding -> finding.requirements[0].fingerprint }.unique(),
     ['hierarchy-r1'])
 
+// A forest can outlive a Jira relation or the generator that produced a row.
+check('unavailable occurrence list does not imply no duplicates',
+    duplicates.analyze(snapshotOf(null, relations)).blockers, ['structure-forest'])
+DuplicateAnalysis noRelations = duplicates.analyze(snapshotOf(twice, null))
+check('missing Jira relations prohibit choosing either retained row',
+    noRelations.groups[0].blockers, ['jira-relations', 'no-hierarchy-valid-occurrence'])
+check('missing Jira relations leave both paths invalid',
+    noRelations.groups[0].occurrences*.hierarchyValid, [false, false])
+
+List<OccurrenceSnapshot> overlap = [
+    twice[0].copyWith(provenance: 'PERMANENT', creatorId: null),
+    twice[1].copyWith(parentIssueId: 2001L, parentPath: [2001L])
+]
+GeneratorSnapshot filter = generator.copyWith(generatorId: 22L, type: 'DUPLICATES_FILTER', order: 0)
+Closure<DuplicateGroup> filteredGroup = { List<GeneratorSnapshot> generators ->
+    duplicates.analyze(snapshotOf(overlap, relations).copyWith(generators: generators)).groups[0]
+}
+String provenanceOverlap = 'Permanent and generated occurrences overlap'
+check('an enabled filter before its source leaves a timing explanation',
+    filteredGroup([filter, generator]).explanations,
+    ['Occurrences follow multiple paths', provenanceOverlap, 'Duplicates filter runs before an occurrence source'])
+check('a late filter does not get the early-filter explanation',
+    filteredGroup([generator, filter.copyWith(order: 2)]).explanations,
+    ['Occurrences follow multiple paths', provenanceOverlap])
+check('a disabled filter is not evidence of deduplication',
+    filteredGroup([generator, filter.copyWith(enabled: false)]).explanations,
+    ['Occurrences follow multiple paths', provenanceOverlap, 'No enabled duplicates filter is present'])
+check('a filter cannot be ordered relative to an unknown source',
+    filteredGroup([filter]).explanations, ['Occurrences follow multiple paths', provenanceOverlap])
+check('the native parent wins over another hierarchy-valid path',
+    filteredGroup([filter, generator]).recommendedOccurrenceId, 'a')
+
+DuplicateAnalysis brokenEvidence = duplicates.analyze(snapshotOf([
+    twice[0].copyWith(occurrenceId: ' ', creatorId: ' '),
+    twice[1].copyWith(provenance: ' ', creatorId: null)
+], relations).copyWith(hierarchy: hierarchy.copyWith(fingerprint: ' '), fingerprint: ''))
+check('blank row and provenance identities block selection even for valid paths', brokenEvidence.blockers,
+    ['jira-hierarchy', 'occurrence-provenance', 'physical-occurrence-identity'])
+check('blank snapshot fingerprints do not become evidence requirements',
+    brokenEvidence.findings[0].requirements, [])
+DuplicateAnalysis emptyLevels = duplicates.analyze(snapshotOf(twice, relations).copyWith(
+    hierarchy: hierarchy.copyWith(levels: []), generators: null))
+check('an empty hierarchy cannot validate any occurrence', emptyLevels.groups[0].blockers,
+    ['jira-hierarchy', 'no-hierarchy-valid-occurrence'])
+DuplicateAnalysis inconsistentLevels = duplicates.analyze(snapshotOf(twice, relations).copyWith(
+    hierarchy: hierarchy.copyWith(levels: [hierarchy.levels[0],
+        hierarchy.levels[1].copyWith(issueTypeIds: [200L, 300L])])))
+check('a type assigned twice blocks duplicate selection', inconsistentLevels.blockers,
+    ['jira-hierarchy', 'no-hierarchy-valid-occurrence'])
+check('an occurrence whose apparent parent is absent is not recommended', duplicates.analyze(
+    snapshotOf([twice[0], twice[1].copyWith(parentIssueId: 9999L, parentPath: [9999L])],
+        relations)).groups[0].occurrences*.hierarchyValid, [true, false])
+
+StructureSnapshot hierarchyInput = snapshotOf([], relations)
+[null, hierarchyInput.copyWith(complete: false), hierarchyInput.copyWith(hierarchy: null),
+ hierarchyInput.copyWith(hierarchy: hierarchy.copyWith(levels: null)),
+ hierarchyInput.copyWith(hierarchy: hierarchy.copyWith(levels: [])),
+ hierarchyInput.copyWith(hierarchy: hierarchy.copyWith(fingerprint: null)),
+ hierarchyInput.copyWith(hierarchy: hierarchy.copyWith(fingerprint: ' ')),
+ hierarchyInput.copyWith(hierarchy: hierarchy.copyWith(
+     levels: [hierarchy.levels[0].copyWith(issueTypeIds: [null]), hierarchy.levels[1]]))
+].eachWithIndex { StructureSnapshot evidence, int index ->
+    HierarchyAnalysis unavailable = hierarchyAnalyzer.analyze(evidence)
+    check('invalid hierarchy evidence ' + index, [unavailable.complete, unavailable.blockers, unavailable.findings],
+        [false, ['jira-hierarchy'], []])
+}
+HierarchyAnalysis disagreement = hierarchyAnalyzer.analyze(snapshotOf([], [
+    relations[0], relations[1], relation(1000L, 200L, 2000L, [2000L, 2001L])
+]))
+check('an agreeing link does not erase another competing relationship',
+    disagreement.findings*.type, [FindingType.CONFLICTING_PARENT])
+check('competing relationships can be reported with complete input', disagreement.complete, true)
+
 // -------------------------------------------------------------------- Impact
 RepairPackage repairPackage = new RepairPackage(id: 'package-1', kind: RepairKind.STRUCTURE,
     strategy: RepairStrategy.RESTRICT_EXTENDER, findingGroupIds: ['dup-1', 'level-1'],
@@ -276,6 +349,40 @@ RepairPackage unhierarchical = planner.plan(planned.copyWith(hierarchy: hierarch
     } as ProposalSource).packages[0]
 check('a hierarchy without fingerprint blocks the package', unhierarchical.blockers,
     ['dependency-fingerprint:jira-hierarchy'])
+
+ProposalSource forbiddenRead = { StructureSnapshot ignored ->
+    throw new AssertionError('Rejected selections must not query the proposal source')
+} as ProposalSource
+check('an incomplete snapshot blocks a proposal before any source call', planner.plan(
+    planned.copyWith(complete: false), groups, selection, forbiddenRead).blockers, ['structure-snapshot'])
+check('incomplete duplicate analysis blocks otherwise valid selections', planner.plan(
+    planned, new DuplicateAnalysis(groups: groups.groups, findings: [], complete: false, blockers: ['structure-forest']),
+    selection, forbiddenRead).blockers, ['duplicate-analysis'])
+check('an explicit null selection list plans nothing', planner.plan(planned, groups,
+    selection.copyWith(findingGroupIds: null), forbiddenRead).packages, [])
+check('an unknown group is rejected without consulting proposal source', planner.plan(planned, groups,
+    selection.copyWith(findingGroupIds: ['gone'], retainOccurrenceByGroup: [:]), forbiddenRead).blockers,
+    ['unknown-finding-group:gone'])
+check('a missing retain map cannot implicitly choose a row', planner.plan(planned, groups,
+    selection.copyWith(retainOccurrenceByGroup: null), forbiddenRead).blockers,
+    ['invalid-retain-occurrence:g1'])
+check('a retain ID from a different group is not accepted', planner.plan(planned, groups,
+    selection.copyWith(retainOccurrenceByGroup: [g1: 'g2-keep']), forbiddenRead).blockers,
+    ['invalid-retain-occurrence:g1'])
+
+[null, ReadResult.unavailable('proposal index unavailable'), ReadResult.complete(null)].each { result ->
+    ProposalPlan unreadable = planner.plan(planned, groups, selection, { StructureSnapshot supplied ->
+        assert supplied.is(planned)
+        result
+    } as ProposalSource)
+    check('no authoritative candidate payload: ' + result?.state,
+        [unreadable.complete, unreadable.blockers, unreadable.packages], [false, ['proposal-source'], []])
+}
+ProposalPlan irrelevant = planner.plan(planned, groups, selection, { StructureSnapshot ignored ->
+    ReadResult.complete([candidate.copyWith(findingGroupIds: ['g8'])])
+} as ProposalSource)
+check('other groups cannot satisfy the selected repair', [irrelevant.complete, irrelevant.blockers, irrelevant.packages],
+    [false, ['no-proposal:g1'], []])
 
 println "Structure Doctor analysis tests: ${passed} passed, ${failed} failed"
 if (!failures.isEmpty()) {

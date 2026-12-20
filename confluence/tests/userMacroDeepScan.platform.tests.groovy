@@ -1,6 +1,8 @@
 import com.atlassian.bandana.BandanaContext
 import com.atlassian.bandana.BandanaManager
 import com.atlassian.confluence.impl.renderer.persistence.UserMacroStore
+import com.atlassian.confluence.macro.browser.beans.MacroParameter
+import com.atlassian.confluence.macro.browser.beans.MacroParameterType
 import com.atlassian.confluence.renderer.UserMacroConfig
 import com.atlassian.confluence.renderer.UserMacroLibrary
 import com.atlassian.confluence.setup.bandana.ConfluenceBandanaContext
@@ -50,6 +52,14 @@ final class UserMacroPlatformSuite {
 
     static final class UnreadableTemplate extends UserMacroConfig {
         @Override String getTemplate() { throw new IllegalStateException('Synthetic template read failed') }
+    }
+
+    static final class UnreadableParameters extends UserMacroConfig {
+        @Override List<MacroParameter> getParameters() { throw new IllegalStateException('Synthetic parameter read failed') }
+    }
+
+    static final class UnreadableTitle extends UserMacroConfig {
+        @Override String getTitle() { throw new IllegalStateException('Synthetic title read failed') }
     }
 
     static void main(String[] args) {
@@ -103,7 +113,43 @@ final class UserMacroPlatformSuite {
         shadowComparesTheWholeLibrary(get, fixture, components)
         unavailableShadowStoresDoNotInvalidateReadableMacros(get, fixture)
         singleDefinitionFailuresDoNotEraseReadableRows(get, fixture, components)
+        parameterFailuresPreserveReadableDefinitions(get, fixture)
         println "User macro HTTP behavior passed (${args[0]})"
+    }
+
+    private static void parameterFailuresPreserveReadableDefinitions(CustomEndpointDelegate.Endpoint get, RestFixture fixture) {
+        Store store = new Store()
+        UserMacroConfig complete = config('configured', 'Configured', 'fixture body')
+        MacroParameter parameter = new MacroParameter('fixture-macros', 'configured', 'palette',
+            MacroParameterType.ENUM, true, false, 'blue', false)
+        parameter.addAlias('colour')
+        parameter.addEnumValue('blue')
+        parameter.addEnumValue('green')
+        complete.setParameters([parameter, null] as List<MacroParameter>)
+        store.configs.put('configured', complete)
+        UserMacroConfig partial = new UnreadableParameters()
+        partial.setName('partial')
+        partial.setTitle('Still readable')
+        store.configs.put('partial', partial)
+        UserMacroConfig unreadable = new UnreadableTitle()
+        unreadable.setName('unreadable')
+        store.configs.put('unreadable', unreadable)
+
+        Components components = new Components(library: new UserMacroLibrary(store, null, null))
+        Map<?, ?> report = json(request(get, fixture, [format: 'json'], '', components), 200)
+        assert report.get('readComplete') == false && report.get('count') == 2
+        List<Map<?, ?>> rows = (List<Map<?, ?>>) report.get('macros')
+        assert rows.collect { Map<?, ?> row -> row.get('name') } == ['configured', 'partial']
+        assert rows[0].get('parameterCount') == 1
+        Map<?, ?> declaration = (Map<?, ?>) ((List<?>) rows[0].get('parameters')).first()
+        assert declaration.get('name') == 'palette' && declaration.get('defaultValue') == 'blue'
+        assert declaration.get('required') == true && declaration.get('multiple') == false
+        assert declaration.get('aliases') == ['colour'] && declaration.get('enumValues') == ['blue', 'green']
+        assert rows[1].get('title') == 'Still readable'
+        assert rows[1].get('parameterCount') == 0 && rows[1].get('parameters') == []
+        List<?> diagnostics = (List<?>) report.get('diagnostics')
+        assert diagnostics.contains("getParameters() for 'partial' failed: Synthetic parameter read failed".toString())
+        assert diagnostics.contains("Macro 'unreadable' skipped: IllegalStateException: Synthetic title read failed".toString())
     }
 
     private static void exportsKeepPostedMarksAndFormat(CustomEndpointDelegate.Endpoint get,

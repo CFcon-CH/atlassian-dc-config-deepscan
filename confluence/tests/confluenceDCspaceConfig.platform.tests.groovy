@@ -29,6 +29,8 @@ import com.atlassian.confluence.search.v2.query.MacroUsageQuery
 import com.atlassian.confluence.search.v2.query.TextFieldQuery
 import com.atlassian.confluence.search.v2.query.WildcardTextFieldQuery
 import com.atlassian.confluence.spaces.Space
+import com.atlassian.confluence.themes.BaseColourScheme
+import com.atlassian.confluence.themes.ColourSchemeManager
 import com.atlassian.confluence.themes.ThemeManager
 import com.atlassian.plugin.Plugin
 import com.atlassian.plugin.PluginAccessor
@@ -186,6 +188,8 @@ final class SpaceConfigPlatformSuite {
         macroUsagePreservesPartialLowerBounds(endpoint, fixture)
         permissionGrantsStayScopedAndAttributed(endpoint, fixture)
         templatesStaySeparatedByOwnership(endpoint, fixture)
+        lookAndFeelReportsStoredOverrides(endpoint, fixture, true)
+        lookAndFeelReportsStoredOverrides(endpoint, fixture, false)
         rejectedExportsDoNotResolveWriteServices(endpoint, fixture)
         println "SpaceConfig GET and POST behavior passed (${namespace})"
     }
@@ -1091,6 +1095,48 @@ final class SpaceConfigPlatformSuite {
         List<Map<?, ?>> styles = (List<Map<?, ?>>) style.get('children')
         assert styles.find { Map<?, ?> item -> item.get('label') == 'Space theme' }.get('value') == 'fixture:removed-theme'
         assert styles.find { Map<?, ?> item -> item.get('label') == 'Global theme' }.get('state') == 'absent'
+        assertFinished(read)
+    }
+
+    private static void lookAndFeelReportsStoredOverrides(CustomEndpointDelegate endpoint, RestFixture fixture, boolean custom) {
+        Space space = new Space('DOC')
+        ReadOnly read = new ReadOnly(database(true))
+        Components components = services(read)
+        components.values.put(SpaceService, [getKeySpaceLocator: { String key ->
+            assert key == 'DOC'
+            return { -> space } as SpaceLocator
+        }] as SpaceService)
+        components.values.put(ThemeManager, [getSpaceThemeKey: { String key ->
+            assert key == 'DOC'
+            return null
+        }, getGlobalThemeKey: { -> 'fixture:site-theme' }, getAvailableThemeDescriptors: { ->
+            throw new IllegalStateException('fixture theme catalogue unavailable')
+        }] as ThemeManager)
+        components.values.put(ColourSchemeManager, [getColourSchemeSetting: { Space requested ->
+            assert requested.is(space)
+            return custom ? 'custom' : null
+        }, getSpaceColourSchemeIsolated: { String key ->
+            assert key == 'DOC'
+            return custom ? new BaseColourScheme() : null
+        }, getSpaceColourScheme: { Object ignored ->
+            throw new AssertionError('Merged colour scheme cannot establish override ownership')
+        }] as ColourSchemeManager)
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json'], '', components), 200)
+        List<Map<?, ?>> sections = (List<Map<?, ?>>) report.get('sections')
+        Map<?, ?> style = sections.find { Map<?, ?> section -> section.get('kind') == 'spaceLookAndFeel' }
+        List<Map<?, ?>> entries = (List<Map<?, ?>>) style.get('children')
+        assert entries.find { Map<?, ?> item -> item.get('label') == 'Space theme' }.get('state') == 'absent'
+        assert entries.find { Map<?, ?> item -> item.get('label') == 'Global theme' }.get('value') == 'fixture:site-theme'
+        Map<?, ?> setting = entries.find { Map<?, ?> item -> item.get('label') == 'Colour scheme setting' }
+        Map<?, ?> override = entries.find { Map<?, ?> item -> item.get('label') == 'Space colour scheme override' }
+        if (custom) {
+            assert setting.get('value') == 'custom'
+            assert override.get('value') == 'Yes. This space stores colour values of its own.'
+        } else {
+            assert setting.get('state') == 'absent'
+            assert override.get('state') == 'absent'
+            assert override.get('value') == 'No. This space inherits the global colour scheme.'
+        }
         assertFinished(read)
     }
 

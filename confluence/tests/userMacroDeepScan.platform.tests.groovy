@@ -42,9 +42,13 @@ final class UserMacroPlatformSuite {
         UserMacroLibrary library
         PluginSettingsFactory settings
         BandanaManager bandana
+        boolean settingsLookupUnavailable
         int reads
         @Override protected <T> T getComponentInternal(Class<T> type) {
-            if (type == PluginSettingsFactory) return type.cast(settings)
+            if (type == PluginSettingsFactory) {
+                if (settingsLookupUnavailable) throw new IllegalStateException('fixture service registry unavailable')
+                return type.cast(settings)
+            }
             if (type == BandanaManager) return type.cast(bandana)
             if (type != UserMacroLibrary) throw new AssertionError('Unexpected component: ' + type.name)
             reads++
@@ -261,6 +265,14 @@ final class UserMacroPlatformSuite {
         assert shadow.get('readVia').toString().startsWith('BandanaManager')
         assert reads == ['atlassian.confluence.user.macros'] && discovered == ['unrelated', 'stored-macros']
 
+        RestFixture.Reply fallback = request(get, fixture,
+            [format: 'markdown', name: 'healthy', template: 'false', analyze: 'false', shadowCheck: 'true'], '', components)
+        assert fallback.status() == 200 && fallback.type() == 'text/markdown; charset=utf-8'
+        String markdownFallback = fallback.entity().toString()
+        assert markdownFallback.contains('| Hidden by a plugin macro | 1 |')
+        assert markdownFallback.contains('- hidden\n')
+        assert markdownFallback.contains('- note: candidate key(s) atlassian.confluence.user.macros held no user macros - falling back to key discovery.\n\n')
+
         PluginSettings hit = [get: { String key -> assert key == 'atlassian.confluence.user.macros'; return stored }] as PluginSettings
         components.settings = [createGlobalSettings: { -> hit }] as PluginSettingsFactory
         Map<?, ?> fromNamedStore = json(request(get, fixture, query, '', components), 200)
@@ -284,7 +296,7 @@ final class UserMacroPlatformSuite {
         assert complete.status() == 200 && complete.type() == 'text/markdown; charset=utf-8'
         assert complete.entity().toString().contains('No stored user macro is hidden.')
         assert complete.entity().toString().contains('| Hidden by a plugin macro | 0 |')
-        assert discovered.size() == 2
+        assert discovered == ['unrelated', 'stored-macros', 'unrelated', 'stored-macros']
     }
 
     private static void unavailableShadowStoresDoNotInvalidateReadableMacros(CustomEndpointDelegate.Endpoint get,
@@ -331,6 +343,13 @@ final class UserMacroPlatformSuite {
         assert missing.get('count') == 1 && missing.get('readComplete') == true
         assert missingShadow.get('scanned') == false && !missingShadow.containsKey('storedMacroCount')
         assert ((List<?>) missingShadow.get('notes')).contains('BandanaManager not resolvable - key discovery unavailable.')
+
+        components.settingsLookupUnavailable = true
+        Map<?, ?> unavailable = json(request(get, fixture, [format: 'json', shadowCheck: 'true'], '', components), 200)
+        Map<?, ?> unavailableShadow = (Map<?, ?>) unavailable.get('shadowCheck')
+        assert unavailable.get('macros') == missing.get('macros') && unavailable.get('readComplete') == true
+        assert unavailableShadow.get('scanned') == false && !unavailableShadow.containsKey('storedMacroCount')
+        assert unavailableShadow.get('reason') == 'shadow check failed: IllegalStateException: fixture service registry unavailable'
     }
 
     private static void singleDefinitionFailuresDoNotEraseReadableRows(CustomEndpointDelegate.Endpoint get,

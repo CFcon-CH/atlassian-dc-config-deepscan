@@ -800,6 +800,20 @@ check("the seed read back is PARSED", seeded.outcome, RemarkRead.PARSED)
 check("and carries no remark of its own", seeded.remarks.size(), 0)
 ok("a seeded page is writable", seeded.isWriteAllowed())
 
+/* Editors can leave an empty table or paste an unrelated table with a Remark
+ * column. Neither owns the annotations in the actual export table. */
+String unrelatedTables = '<table><tbody></tbody></table>' +
+    '<table><tbody><tr><th>Remark</th></tr><tr><td>Editorial note</td></tr></tbody></table>'
+RemarkRead editedTables = Cx.parseRemarks(marked + unrelatedTables +
+    '<table><tbody><tr><th>Path</th><th>Remark</th></tr>' +
+    '<tr><td></td><td>Unattributed text</td></tr>' +
+    '<tr><td>Identity / Home page</td><td><p>Review next quarter</p></td></tr></tbody></table>')
+check('only an identifiable row in the export contributes a remark', editedTables.remarks,
+    ['Identity / Home page': '<p>Review next quarter</p>'])
+ok('unrelated tables do not prevent a valid remarks round trip', editedTables.isWriteAllowed())
+ok('an unrelated Remark column alone does not authorize an overwrite',
+    !Cx.parseRemarks(marked + unrelatedTables).isWriteAllowed())
+
 /* ---- 16. two exports in a row with a remark typed between them ----------- */
 
 /* The offline half of the path the Jira sibling records as never exercised.
@@ -1028,6 +1042,10 @@ check("an empty chain is a measured top-level page",
 check("and names no parent", Cx.innermostAncestor([]).get("parentId"), null)
 check("the direct parent is the last entry of the chain",
     Cx.innermostAncestor(["1", "2", "3"]).get("parentId"), "3")
+check('the closest readable ancestor is kept when a page in the chain was not materialized',
+    Cx.innermostAncestor(['1', ' 2 ', null]).get('parentId'), '2')
+check('blank ids and missing ancestors are not a usable move destination',
+    Cx.innermostAncestor([null, '  ']), [measured: Boolean.TRUE, parentId: null])
 
 check("a run that named no parent claims nothing",
     Cx.parentOutcome(null, true, "9", null).get("applied"), null)
@@ -2160,6 +2178,13 @@ check("the cause chain is walked, not only the exception that arrived",
     Integer.valueOf(409))
 ok("and a cause that points at itself is not a hang",
     !Cx.unreconciled(new SelfCausedThrowable("round and round")))
+Throwable deepCause = new ExternalChangesException('unreconciled after repeated wrappers')
+for (int depth = 0; depth < 19; depth++) {
+    deepCause = new IllegalStateException('write wrapper', deepCause)
+}
+check('a stale edit is recognized at the last supported cause depth', Cx.writeRefusal(deepCause).get('status'), 409)
+check('the mapper stops before an excessively deep stale cause',
+    Cx.writeRefusal(new IllegalStateException('one more wrapper', deepCause)).get('status'), 500)
 
 /* Every other write failure maps exactly as it did before: a 500 carrying the
  * class and the message, because an unknown failure IS a fault and hiding its type

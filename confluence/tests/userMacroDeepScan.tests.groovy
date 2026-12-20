@@ -450,6 +450,7 @@ check("csv.formulaPlus", Uma.csvCell("+x"), '''"'+x"''')
 check("csv.formulaMinus", Uma.csvCell("-x"), '''"'-x"''')
 check("csv.formulaAt", Uma.csvCell("@x"), '''"'@x"''')
 check("csv.tabHidesFormula", Uma.csvCell('''	=1+1'''), '''"'=1+1"''')
+check('csv.removesLeadingCarriageReturnFromMultilineMetadata', Uma.csvCell('\r	Documentation'), '"Documentation"')
 check("csv.plainUntouched", Uma.csvCell("info-box"), '"info-box"')
 check("csv.innerEqualsUntouched", Uma.csvCell("a=b"), '"a=b"')
 
@@ -503,12 +504,14 @@ check("checkHref.turnsOnShadow", Uma.checkHref(true, true, null), "?format=html&
 check("checkHref.keepsFilter", Uma.checkHref(false, true, "info-box"), "?format=html&template=false&shadowCheck=true&name=info-box")
 check("mdHref.carriesFlags", Uma.mdHref(false, false, true, null), "?format=md&template=false&analyze=false&shadowCheck=true")
 check("mdHref.encodesName", Uma.mdHref(true, true, false, "a b&c"), "?format=md&name=a+b%26c")
+check('mdHref.emptyFilterBehavesLikeNoFilter', Uma.mdHref(true, true, false, ''), '?format=md')
 
 /* ---- HTML ------------------------------------------------------------------ */
 
 /* The export is a POST form since 4.0.0, so toHtml takes the hidden option
  * fields where it used to take the Markdown href. */
 String exportFieldsDefault = Uma.exportFields(true, true, false, null)
+check('empty export filter omits the field', Uma.exportFields(true, true, false, ''), exportFieldsDefault)
 
 check("esc.amp", Uma.esc("a & b"), "a &amp; b")
 check("esc.tags", Uma.esc("<b>x</b>"), "&lt;b&gt;x&lt;/b&gt;")
@@ -676,6 +679,16 @@ check("md.templateNotRequested", mdNoAnalysis.contains("Template not requested")
 String mdIncomplete = Uma.toMarkdown([], false, ["getMacros() failed"], [:])
 check("md.incomplete", mdIncomplete.contains("Warning: incomplete read"), true)
 check("md.notAProof", mdIncomplete.contains("NOT evidence of completeness"), true)
+
+String mdReadWithNote = Uma.toMarkdown([noAnalysis], true, ['Optional shadow store unavailable'], [:])
+check('md.advisoryDoesNotMarkCatalogueIncomplete', mdReadWithNote.contains('### Notes\n\n- Optional shadow store unavailable'), true)
+check('md.advisoryIsNotAnIncompleteRead', mdReadWithNote.contains('Warning: incomplete read'), false)
+check('md.omittedParameterMetadataDoesNotProduceAParameterTable', mdReadWithNote.contains('No declared parameters.'), true)
+Map legacyParams = new LinkedHashMap(paramRow)
+legacyParams.parameters = [null, paramRow.parameters.first()]
+String mdLegacyParams = Uma.toMarkdown([legacyParams], true, [], [:])
+check('md.readableParameterSurvivesUnpopulatedLegacyEntry', mdLegacyParams.contains('| colour | Colour | Border colour |'), true)
+check('md.unpopulatedEntryDoesNotChangeTheParameterExport', mdLegacyParams, mdParams)
 
 /* ---- sorting and query flags ---------------------------------------------- */
 

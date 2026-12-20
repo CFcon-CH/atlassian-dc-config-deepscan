@@ -866,6 +866,23 @@ ok("a schema-coupled section says so on the page, not only in the report",
     firstStorage.contains("Schema-coupled."))
 check("nothing was carried over on a first run", firstRun.remarksCarried, 0)
 
+/* A mixed section can have a failed group and readable children of different
+ * kinds. Do not describe that column as if every row were a permission type. */
+Report mixedExport = new Report()
+mixedExport.spaceKey = 'DEV'
+Nd mixedPermissionSection = mixedExport.section('spacePermissions', 'Permissions')
+mixedPermissionSection.add(Nd.of('spacePermissionType', 'VIEWSPACE')
+    .add(Nd.of('spacePermissionGrant', 'Anonymous access').absent('No grant')))
+mixedPermissionSection.add(Nd.of('spacePermissionAudit', 'Change history')
+    .add(Nd.of('spacePermissionGrant', 'Earlier grants').cappedAt(10, 'entries', 'date', 'Audit log')))
+mixedPermissionSection.add(Nd.of('spacePermissionAudit', 'Restricted evidence').redacted('Not requested'))
+String mixedStorage = Cx.render(exportPayload(mixedExport, false), null).storage
+ok('mixed export levels use the neutral Aspect header', mixedStorage.contains('<th>Aspect</th>'))
+['not configured', 'shortened', 'withheld'].each { String state ->
+    ok('export preserves the evidence state ' + state, mixedStorage.contains('<td>' + state + '</td>'))
+}
+ok('mixed levels and a short row are still readable on a rerun', Cx.parseRemarks(mixedStorage).isWriteAllowed())
+
 /* The writer's output has to be readable by the reader, or the second run
  * refuses to write and the export bricks itself. */
 RemarkRead reread = Cx.parseRemarks(firstStorage)

@@ -605,7 +605,9 @@ class Render {
         }
         if (!shell.globalDiagnostics.isEmpty()) {
             out.append("<div class=\"diag diag-warn\"><strong>Some reads were suppressed.</strong><ul>")
-            for (String entry : shell.globalDiagnostics) {
+            Iterator<String> entryCursor = shell.globalDiagnostics.iterator()
+            while (entryCursor.hasNext()) {
+                String entry = entryCursor.next()
                 out.append("<li>").append(Pc.html(entry)).append("</li>")
             }
             out.append("</ul></div>\n")
@@ -642,7 +644,9 @@ class Render {
         out.append("<button class=\"button\" type=\"button\" onclick=\"selectShown('none')\">Clear selection</button>")
         out.append("<span class=\"bulk-count\" id=\"bulkCount\">0 selected</span>")
         int logged = 0
-        for (Map<String, String> project : projects) {
+        Iterator<Map<String, String>> projectRowCursor = projects.iterator()
+        while (projectRowCursor.hasNext()) {
+            Map<String, String> project = projectRowCursor.next()
             if (project.get("logLabel") != null) {
                 logged++
             }
@@ -656,7 +660,9 @@ class Render {
         out.append("</div>")
 
         out.append("<div id=\"projectResults\" class=\"export-results project-list\">")
-        for (Map<String, String> project : projects) {
+        Iterator<Map<String, String>> projectOptionCursor = projects.iterator()
+        while (projectOptionCursor.hasNext()) {
+            Map<String, String> project = projectOptionCursor.next()
             out.append(projectRow(project, selfPath))
         }
         out.append("</div>")
@@ -2337,7 +2343,9 @@ class Cx {
         row.put("deepLink", str(node, "deepLink", null))
         row.put("linkNote", str(node, "linkNote", null))
         rows.add(row)
-        for (Map<String, Object> child : rowsOf(node, "children")) {
+        Iterator<Map<String, Object>> childCursor = rowsOf(node, "children").iterator()
+        while (childCursor.hasNext()) {
+            Map<String, Object> child = childCursor.next()
             flatten(child, path, rows)
         }
     }
@@ -2368,7 +2376,9 @@ class Cx {
                            Set<String> used, ExportOutcome outcome) {
         StringBuilder out = new StringBuilder("<table><tbody>")
         out.append(headerRow([COL_PATH, COL_ITEM, COL_VALUE, COL_STATE, COL_LINK, COL_REMARK]))
-        for (Map<String, Object> row : rows) {
+        Iterator<Map<String, Object>> rowCursor = rows.iterator()
+        while (rowCursor.hasNext()) {
+            Map<String, Object> row = rowCursor.next()
             String path = str(row, "path", "")
             String remark = read == null ? null : read.remarks.get(path)
             if (remark != null) {
@@ -2522,7 +2532,9 @@ class Scan {
                 self.add(Nd.of("issueType", "Issue types").absent("The scheme contains no issue type."))
                 return
             }
-            for (IssueType type : types) {
+            Iterator<IssueType> typeCursor = types.iterator()
+            while (typeCursor.hasNext()) {
+                IssueType type = typeCursor.next()
                 Nd typeNode = Nd.of("issueType", type.getName())
                 typeNode.ident(type.getId())
                 typeNode.val(type.isSubTask() ? "sub-task" : "standard")
@@ -2589,7 +2601,9 @@ class Scan {
             Map<String, List<String>> usedBy = new LinkedHashMap<String, List<String>>()
             List<String> withoutScheme = new ArrayList<String>()
 
-            for (IssueTypeScreenSchemeEntity entry : ordered) {
+            Iterator<IssueTypeScreenSchemeEntity> orderedEntityCursor = ordered.iterator()
+            while (orderedEntityCursor.hasNext()) {
+                IssueTypeScreenSchemeEntity entry = orderedEntityCursor.next()
                 String label = "Default (every other issue type)"
                 try {
                     IssueType type = entry.getIssueTypeObject()
@@ -2619,7 +2633,9 @@ class Scan {
                 usedBy.get(key).add(label)
             }
 
-            for (Map.Entry<String, FieldScreenScheme> entry : schemesById.entrySet()) {
+            Iterator<Map.Entry<String, FieldScreenScheme>> screenSchemeCursor = schemesById.entrySet().iterator()
+            while (screenSchemeCursor.hasNext()) {
+                Map.Entry<String, FieldScreenScheme> entry = screenSchemeCursor.next()
                 Nd schemeNode = screenSchemeNode(entry.getValue())
                 List<String> users = usedBy.get(entry.getKey())
                 schemeNode.children.add(0, Nd.of("appliesTo", "Used by issue types")
@@ -2640,7 +2656,9 @@ class Scan {
              * administrator opens this section with. */
             Set<String> schemes = new LinkedHashSet<String>()
             Set<String> screens = new LinkedHashSet<String>()
-            for (Nd child : self.children) {
+            Iterator<Nd> childCursor = self.children.iterator()
+            while (childCursor.hasNext()) {
+                Nd child = childCursor.next()
                 schemes.addAll(child.idsOfKind("screenScheme"))
                 screens.addAll(child.idsOfKind("screen"))
                 if ("screenScheme".equals(child.kind)) {
@@ -2674,7 +2692,9 @@ class Scan {
             ordered.sort { FieldScreenSchemeItem left, FieldScreenSchemeItem right ->
                 return operationRank(left) <=> operationRank(right)
             }
-            for (FieldScreenSchemeItem item : ordered) {
+            Iterator<FieldScreenSchemeItem> itemCursor = ordered.iterator()
+            while (itemCursor.hasNext()) {
+                FieldScreenSchemeItem item = itemCursor.next()
                 Nd operationNode = Nd.of("screenSchemeItem", "Operation: " + operationLabel(item))
                 guard(operationNode) { Nd inner ->
                     FieldScreen screen = item.getFieldScreen()
@@ -2752,7 +2772,9 @@ class Scan {
                 self.add(Nd.of("screenTab", "Tabs").absent("The screen has no tab."))
                 return
             }
-            for (FieldScreenTab tab : tabs) {
+            Iterator<FieldScreenTab> tabCursor = tabs.iterator()
+            while (tabCursor.hasNext()) {
+                FieldScreenTab tab = tabCursor.next()
                 Nd tabNode = Nd.of("screenTab", "Tab: " + Pc.orNa(tab.getName()))
                 tabNode.ident(tab.getId())
                 /* The order of the returned list is not the contract; the position is.
@@ -2765,7 +2787,9 @@ class Scan {
                         inner.absent("The tab carries no field.")
                         return
                     }
-                    for (FieldScreenLayoutItem layoutItem : layoutItems) {
+                    Iterator<FieldScreenLayoutItem> layoutItemCursor = layoutItems.iterator()
+                    while (layoutItemCursor.hasNext()) {
+                        FieldScreenLayoutItem layoutItem = layoutItemCursor.next()
                         Nd fieldNode = Nd.of("screenField", fieldLabel(layoutItem))
                         fieldNode.val(Pc.orNa(layoutItem.getFieldId()) +
                             " (position " + String.valueOf(layoutItem.getPosition()) + ")")
@@ -2829,7 +2853,9 @@ class Scan {
              * under the configuration they resolve to. */
             Map<String, List<IssueType>> byLayout = new LinkedHashMap<String, List<IssueType>>()
             Map<String, FieldLayout> layouts = new LinkedHashMap<String, FieldLayout>()
-            for (IssueType type : types) {
+            Iterator<IssueType> typeCursor = types.iterator()
+            while (typeCursor.hasNext()) {
+                IssueType type = typeCursor.next()
                 try {
                     FieldLayout layout = manager.getFieldLayout(project, type.getId())
                     String key = layout == null ? "none" : String.valueOf(layout.getId())
@@ -2844,10 +2870,14 @@ class Scan {
                 }
             }
 
-            for (Map.Entry<String, List<IssueType>> entry : byLayout.entrySet()) {
+            Iterator<Map.Entry<String, List<IssueType>>> layoutCursor = byLayout.entrySet().iterator()
+            while (layoutCursor.hasNext()) {
+                Map.Entry<String, List<IssueType>> entry = layoutCursor.next()
                 FieldLayout layout = layouts.get(entry.getKey())
                 List<String> names = new ArrayList<String>()
-                for (IssueType type : entry.getValue()) {
+                Iterator<IssueType> layoutTypeCursor = entry.getValue().iterator()
+                while (layoutTypeCursor.hasNext()) {
+                    IssueType type = layoutTypeCursor.next()
                     names.add(type.getName())
                 }
                 Nd layoutNode = fieldConfigurationNode(layout)
@@ -2885,7 +2915,9 @@ class Scan {
                 String b = fieldLayoutItemName(right)
                 return a.compareToIgnoreCase(b)
             }
-            for (FieldLayoutItem item : ordered) {
+            Iterator<FieldLayoutItem> itemCursor = ordered.iterator()
+            while (itemCursor.hasNext()) {
+                FieldLayoutItem item = itemCursor.next()
                 Nd fieldNode = Nd.of("fieldBehaviour", fieldLayoutItemName(item))
                 guard(fieldNode) { Nd inner ->
                     List<String> parts = new ArrayList<String>()
@@ -2955,7 +2987,9 @@ class Scan {
                 return
             }
             List<String> issueTypeIds = new ArrayList<String>()
-            for (IssueType type : projectIssueTypes()) {
+            Iterator<IssueType> projectTypeCursor = projectIssueTypes().iterator()
+            while (projectTypeCursor.hasNext()) {
+                IssueType type = projectTypeCursor.next()
                 issueTypeIds.add(type.getId())
             }
             if (issueTypesFailure != null) {
@@ -2984,7 +3018,9 @@ class Scan {
              * only the project's own are expanded. */
             List<CustomField> configuredHere = new ArrayList<CustomField>()
             List<CustomField> everywhere = new ArrayList<CustomField>()
-            for (CustomField field : ordered) {
+            Iterator<CustomField> availableFieldCursor = ordered.iterator()
+            while (availableFieldCursor.hasNext()) {
+                CustomField field = availableFieldCursor.next()
                 if (namesThisProject(field)) {
                     configuredHere.add(field)
                 } else {
@@ -3001,7 +3037,9 @@ class Scan {
                     "Every field in scope reaches it through a context that reaches every project.")
             } else {
                 ownNode.val(Pc.plural(configuredHere.size(), "custom field"))
-                for (CustomField field : configuredHere) {
+                Iterator<CustomField> configuredFieldCursor = configuredHere.iterator()
+                while (configuredFieldCursor.hasNext()) {
+                    CustomField field = configuredFieldCursor.next()
                     ownNode.add(customFieldNode(field, optionsManager))
                 }
             }
@@ -3032,7 +3070,9 @@ class Scan {
         if (schemes == null) {
             return false
         }
-        for (FieldConfigScheme scheme : schemes) {
+        Iterator<FieldConfigScheme> schemeCursor = schemes.iterator()
+        while (schemeCursor.hasNext()) {
+            FieldConfigScheme scheme = schemeCursor.next()
             try {
                 if (scheme.isGlobal() || scheme.isAllProjects()) {
                     continue
@@ -3077,7 +3117,9 @@ class Scan {
                 return
             }
             int shown = 0
-            for (FieldConfigScheme scheme : schemes) {
+            Iterator<FieldConfigScheme> schemeCursor = schemes.iterator()
+            while (schemeCursor.hasNext()) {
+                FieldConfigScheme scheme = schemeCursor.next()
                 if (!appliesToProject(scheme)) {
                     continue
                 }
@@ -3128,7 +3170,9 @@ class Scan {
                 Collection<IssueType> types = scheme.getAssociatedIssueTypes()
                 List<String> names = new ArrayList<String>()
                 if (types != null) {
-                    for (IssueType type : types) {
+                    Iterator<IssueType> typeCursor = types.iterator()
+                    while (typeCursor.hasNext()) {
+                        IssueType type = typeCursor.next()
                         if (type != null) {
                             names.add(type.getName())
                         }
@@ -3145,7 +3189,9 @@ class Scan {
                 return
             }
             Set<Long> seen = new LinkedHashSet<Long>()
-            for (Map.Entry<String, FieldConfig> entry : configs.entrySet()) {
+            Iterator<Map.Entry<String, FieldConfig>> configCursor = configs.entrySet().iterator()
+            while (configCursor.hasNext()) {
+                Map.Entry<String, FieldConfig> entry = configCursor.next()
                 FieldConfig config = entry.getValue()
                 if (config == null || !seen.add(config.getId())) {
                     continue
@@ -3181,7 +3227,9 @@ class Scan {
             }
             self.val(Pc.plural(projects.size(), "project"))
             int shown = 0
-            for (Project associated : projects) {
+            Iterator<Project> associatedCursor = projects.iterator()
+            while (associatedCursor.hasNext()) {
+                Project associated = associatedCursor.next()
                 if (shown >= MAX_CONTEXT_PROJECTS) {
                     break
                 }
@@ -3236,7 +3284,9 @@ class Scan {
             }
             Nd optionsNode = Nd.of("contextOptions", "Options")
             optionsNode.val(String.valueOf(((Collection) options).size()) + " options")
-            for (Object raw : (Collection) options) {
+            Iterator<?> rawCursor = ((Collection) options).iterator()
+            while (rawCursor.hasNext()) {
+                Object raw = rawCursor.next()
                 optionsNode.add(optionNode((Option) raw))
             }
             self.add(optionsNode)
@@ -3271,7 +3321,9 @@ class Scan {
             }
             if (value instanceof Collection) {
                 List<String> parts = new ArrayList<String>()
-                for (Object element : (Collection<?>) value) {
+                Iterator<?> elementCursor = ((Collection<?>) value).iterator()
+                while (elementCursor.hasNext()) {
+                    Object element = elementCursor.next()
                     parts.add(defaultValueText(element))
                 }
                 self.val(parts.isEmpty() ? "No default. The field starts empty." : parts.join(", "))
@@ -3306,7 +3358,9 @@ class Scan {
         }
         List<Option> children = option.getChildOptions()
         if (children != null) {
-            for (Option child : children) {
+            Iterator<Option> childCursor = children.iterator()
+            while (childCursor.hasNext()) {
+                Option child = childCursor.next()
                 node.add(optionNode(child))
             }
         }
@@ -3359,7 +3413,9 @@ class Scan {
             }
 
             Map<String, String> issueTypeNames = new LinkedHashMap<String, String>()
-            for (IssueType type : projectIssueTypes()) {
+            Iterator<IssueType> typeCursor = projectIssueTypes().iterator()
+            while (typeCursor.hasNext()) {
+                IssueType type = typeCursor.next()
                 issueTypeNames.put(type.getId(), type.getName())
             }
             boolean issueTypesKnown = issueTypesFailure == null
@@ -3404,7 +3460,9 @@ class Scan {
             }
             self.add(defaultLayer)
 
-            for (Map.Entry<String, String> entry : mappings.entrySet()) {
+            Iterator<Map.Entry<String, String>> entryCursor = mappings.entrySet().iterator()
+            while (entryCursor.hasNext()) {
+                Map.Entry<String, String> entry = entryCursor.next()
                 String issueTypeId = entry.getKey()
                 /* The mapping carries the default workflow under a null issue type
                  * id. That is the same layer the block above already reported by
@@ -3471,7 +3529,9 @@ class Scan {
                 self.add(Nd.of("workflowStatus", "Statuses").absent("The workflow has no linked status."))
                 return
             }
-            for (Status status : statuses) {
+            Iterator<Status> statusCursor = statuses.iterator()
+            while (statusCursor.hasNext()) {
+                Status status = statusCursor.next()
                 self.add(statusNode(workflow, status))
             }
 
@@ -3518,7 +3578,9 @@ class Scan {
                 self.add(transitions)
                 return
             }
-            for (Object raw : actions) {
+            Iterator<?> rawCursor = actions.iterator()
+            while (rawCursor.hasNext()) {
+                Object raw = rawCursor.next()
                 self.add(transitionNode(workflow, (ActionDescriptor) raw, status))
             }
         }
@@ -3547,12 +3609,16 @@ class Scan {
             List globals = (List) Pc.duck(descriptor, "getGlobalActions", null)
             List initials = (List) Pc.duck(descriptor, "getInitialActions", null)
             if (globals != null) {
-                for (Object raw : globals) {
+                Iterator<?> globalActionCursor = globals.iterator()
+                while (globalActionCursor.hasNext()) {
+                    Object raw = globalActionCursor.next()
                     loose.add((ActionDescriptor) raw)
                 }
             }
             if (initials != null) {
-                for (Object raw : initials) {
+                Iterator<?> initialActionCursor = initials.iterator()
+                while (initialActionCursor.hasNext()) {
+                    Object raw = initialActionCursor.next()
                     loose.add((ActionDescriptor) raw)
                 }
             }
@@ -3562,7 +3628,9 @@ class Scan {
             }
             /* A global or initial transition belongs to no status, so there is no
              * status for a self transition to stay in and none is claimed. */
-            for (ActionDescriptor action : loose) {
+            Iterator<ActionDescriptor> actionCursor = loose.iterator()
+            while (actionCursor.hasNext()) {
+                ActionDescriptor action = actionCursor.next()
                 self.add(transitionNode(workflow, action, null))
             }
         }
@@ -3579,7 +3647,9 @@ class Scan {
             return node.absent("No property is set.")
         }
         List<Nd> entries = new ArrayList<Nd>()
-        for (Object rawEntry : meta.entrySet()) {
+        Iterator<?> metadataCursor = meta.entrySet().iterator()
+        while (metadataCursor.hasNext()) {
+            Object rawEntry = metadataCursor.next()
             Map.Entry<?, ?> entry = (Map.Entry<?, ?>) rawEntry
             String key = Pc.text(entry.getKey())
             if (key == null || key.equals(skipKey)) {
@@ -3644,7 +3714,9 @@ class Scan {
             return node.absent("none")
         }
         node.val(Pc.plural(items.size(), "entry").replace("entrys", "entries"))
-        for (Object item : items) {
+        Iterator<?> itemCursor = items.iterator()
+        while (itemCursor.hasNext()) {
+            Object item = itemCursor.next()
             Nd child = Nd.of(kind + "Item", descriptorLabel(item))
             String type = Pc.text(Pc.duck(item, "getType", null))
             if (type != null) {
@@ -3720,7 +3792,9 @@ class Scan {
         if (!(raw instanceof Collection)) {
             return
         }
-        for (Object entry : (Collection) raw) {
+        Iterator<?> entryCursor = ((Collection) raw).iterator()
+        while (entryCursor.hasNext()) {
+            Object entry = entryCursor.next()
             if (Pc.duck(entry, "getConditions", null) instanceof Collection) {
                 flattenConditions(entry, flat)
             } else {
@@ -3833,18 +3907,24 @@ class Scan {
             /* Grouped by permission, because that is the question an administrator
              * arrives with: who can do X here. */
             Map<String, List<SchemeEntity>> byPermission = new TreeMap<String, List<SchemeEntity>>()
-            for (SchemeEntity entity : entities) {
+            Iterator<SchemeEntity> permissionEntityCursor = entities.iterator()
+            while (permissionEntityCursor.hasNext()) {
+                SchemeEntity entity = permissionEntityCursor.next()
                 String permission = String.valueOf(entity.getEntityTypeId())
                 if (!byPermission.containsKey(permission)) {
                     byPermission.put(permission, new ArrayList<SchemeEntity>())
                 }
                 byPermission.get(permission).add(entity)
             }
-            for (Map.Entry<String, List<SchemeEntity>> entry : byPermission.entrySet()) {
+            Iterator<Map.Entry<String, List<SchemeEntity>>> permissionCursor = byPermission.entrySet().iterator()
+            while (permissionCursor.hasNext()) {
+                Map.Entry<String, List<SchemeEntity>> entry = permissionCursor.next()
                 Nd permissionNode = Nd.of("permission", permissionLabel(entry.getKey()))
                 permissionNode.ident(entry.getKey())
                 permissionNode.val(Pc.plural(entry.getValue().size(), "grant"))
-                for (SchemeEntity entity : entry.getValue()) {
+                Iterator<SchemeEntity> permissionGrantCursor = entry.getValue().iterator()
+                while (permissionGrantCursor.hasNext()) {
+                    SchemeEntity entity = permissionGrantCursor.next()
                     permissionNode.add(grantNode(entity, typeManager))
                 }
                 self.add(permissionNode)
@@ -3884,17 +3964,23 @@ class Scan {
                 return
             }
             Map<String, List<SchemeEntity>> byEvent = new LinkedHashMap<String, List<SchemeEntity>>()
-            for (SchemeEntity entity : entities) {
+            Iterator<SchemeEntity> notificationEntityCursor = entities.iterator()
+            while (notificationEntityCursor.hasNext()) {
+                SchemeEntity entity = notificationEntityCursor.next()
                 String event = eventLabel(eventTypeManager, entity.getEntityTypeId())
                 if (!byEvent.containsKey(event)) {
                     byEvent.put(event, new ArrayList<SchemeEntity>())
                 }
                 byEvent.get(event).add(entity)
             }
-            for (Map.Entry<String, List<SchemeEntity>> entry : byEvent.entrySet()) {
+            Iterator<Map.Entry<String, List<SchemeEntity>>> eventCursor = byEvent.entrySet().iterator()
+            while (eventCursor.hasNext()) {
+                Map.Entry<String, List<SchemeEntity>> entry = eventCursor.next()
                 Nd eventNode = Nd.of("event", entry.getKey())
                 eventNode.val(Pc.plural(entry.getValue().size(), "recipient"))
-                for (SchemeEntity entity : entry.getValue()) {
+                Iterator<SchemeEntity> eventNotificationCursor = entry.getValue().iterator()
+                while (eventNotificationCursor.hasNext()) {
+                    SchemeEntity entity = eventNotificationCursor.next()
                     eventNode.add(grantNode(entity, typeManager))
                 }
                 self.add(eventNode)
@@ -3954,7 +4040,9 @@ class Scan {
             Map<String, List<SchemeEntity>> byLevel = new LinkedHashMap<String, List<SchemeEntity>>()
             Collection<SchemeEntity> entities = scheme.getEntities()
             if (entities != null) {
-                for (SchemeEntity entity : entities) {
+                Iterator<SchemeEntity> securityEntityCursor = entities.iterator()
+                while (securityEntityCursor.hasNext()) {
+                    SchemeEntity entity = securityEntityCursor.next()
                     String level = String.valueOf(entity.getEntityTypeId())
                     if (!byLevel.containsKey(level)) {
                         byLevel.put(level, new ArrayList<SchemeEntity>())
@@ -3999,7 +4087,9 @@ class Scan {
             } else {
                 defaultNode.ident(defaultLevel)
                 String defaultName = null
-                for (IssueSecurityLevel candidate : levels) {
+                Iterator<IssueSecurityLevel> candidateLevelCursor = levels.iterator()
+                while (candidateLevelCursor.hasNext()) {
+                    IssueSecurityLevel candidate = candidateLevelCursor.next()
                     if (candidate.getId() != null &&
                             candidate.getId().longValue() == defaultLevel.longValue()) {
                         defaultName = candidate.getName()
@@ -4014,7 +4104,9 @@ class Scan {
             }
             self.add(defaultNode)
 
-            for (IssueSecurityLevel level : levels) {
+            Iterator<IssueSecurityLevel> levelCursor = levels.iterator()
+            while (levelCursor.hasNext()) {
+                IssueSecurityLevel level = levelCursor.next()
                 Nd levelNode = Nd.of("issueSecurityLevel", "Level: " + Pc.orNa(level.getName()))
                 levelNode.ident(level.getId())
                 List<String> levelFacts = new ArrayList<String>()
@@ -4033,7 +4125,9 @@ class Scan {
                     levelNode.add(Nd.of("issueSecurityMember", "Members")
                         .absent("Nobody is granted this level."))
                 } else {
-                    for (SchemeEntity entity : members) {
+                    Iterator<SchemeEntity> levelMemberCursor = members.iterator()
+                    while (levelMemberCursor.hasNext()) {
+                        SchemeEntity entity = levelMemberCursor.next()
                         levelNode.add(grantNode(entity, typeManager))
                     }
                 }
@@ -4151,7 +4245,9 @@ class Scan {
                 return
             }
             self.val(Pc.plural(total, "member"))
-            for (ApplicationUser member : members) {
+            Iterator<ApplicationUser> memberCursor = members.iterator()
+            while (memberCursor.hasNext()) {
+                ApplicationUser member = memberCursor.next()
                 self.add(Nd.of("grantGroupMember", userLabel(member))
                     .val(member.isActive() ? "active" : "inactive"))
             }
@@ -4217,7 +4313,9 @@ class Scan {
                 self.absent("This instance defines no project role.")
                 return
             }
-            for (ProjectRole role : roles) {
+            Iterator<ProjectRole> roleCursor = roles.iterator()
+            while (roleCursor.hasNext()) {
+                ProjectRole role = roleCursor.next()
                 Nd roleNode = Nd.of("projectRole", Pc.orNa(role.getName()))
                 roleNode.ident(role.getId())
                 if (Pc.text(role.getDescription()) != null) {
@@ -4230,7 +4328,9 @@ class Scan {
                         inner.absent("Nobody holds this role in this project.")
                         return
                     }
-                    for (RoleActor actor : roleActors) {
+                    Iterator<RoleActor> actorCursor = roleActors.iterator()
+                    while (actorCursor.hasNext()) {
+                        RoleActor actor = actorCursor.next()
                         Nd actorNode = Nd.of("roleActor", Pc.orNa(actor.getDescriptor()))
                         actorNode.val(Pc.orNa(actor.getType()))
                         actorNode.ident(actor.getId())
@@ -4262,7 +4362,9 @@ class Scan {
                 return
             }
             int hidden = 0
-            for (Version version : versions) {
+            Iterator<Version> versionCursor = versions.iterator()
+            while (versionCursor.hasNext()) {
+                Version version = versionCursor.next()
                 if (!includeInactive && (version.isArchived() || version.isReleased())) {
                     hidden++
                     continue
@@ -4315,7 +4417,9 @@ class Scan {
                 self.absent("This project has no component.")
                 return
             }
-            for (ProjectComponent component : components) {
+            Iterator<ProjectComponent> componentCursor = components.iterator()
+            while (componentCursor.hasNext()) {
+                ProjectComponent component = componentCursor.next()
                 Nd componentNode = Nd.of("component", Pc.orNa(component.getName()))
                 componentNode.ident(component.getId())
                 guard(componentNode) { Nd inner ->
@@ -4389,13 +4493,17 @@ class Scan {
             Map<String, Priority> byId = new LinkedHashMap<String, Priority>()
             Collection<Priority> priorities = manager.getPrioritiesFromIds(ids)
             if (priorities != null) {
-                for (Priority priority : priorities) {
+                Iterator<Priority> priorityCursor = priorities.iterator()
+                while (priorityCursor.hasNext()) {
+                    Priority priority = priorityCursor.next()
                     byId.put(priority.getId(), priority)
                 }
             }
             /* The order of the id list is the order of the picker, so it is kept
              * rather than sorted into something more readable. */
-            for (String id : ids) {
+            Iterator<String> idCursor = ids.iterator()
+            while (idCursor.hasNext()) {
+                String id = idCursor.next()
                 Priority priority = byId.get(id)
                 Nd priorityNode = Nd.of("priority",
                     priority == null ? "priority " + Pc.orNa(id) : Pc.orNa(priority.getName()))
@@ -4448,7 +4556,9 @@ class Scan {
                 return
             }
             self.val(Pc.plural(keys.size(), "property key"))
-            for (String key : keys) {
+            Iterator<String> keyCursor = keys.iterator()
+            while (keyCursor.hasNext()) {
+                String key = keyCursor.next()
                 self.add(Nd.of("projectProperty", Pc.orNa(key)))
             }
         }
@@ -4552,7 +4662,9 @@ class Scan {
         }
         Object raw = jsmCall(pagedResponse, "getResults", new Object[0])
         if (raw instanceof Collection) {
-            for (Object element : (Collection<?>) raw) {
+            Iterator<?> elementCursor = ((Collection<?>) raw).iterator()
+            while (elementCursor.hasNext()) {
+                Object element = elementCursor.next()
                 items.add(element)
             }
         }
@@ -4693,7 +4805,9 @@ class Scan {
                 self.diagnostics.add("The request type fields could not be read: " +
                     error.getClass().getSimpleName() + ". The request types themselves are complete.")
             }
-            for (Object type : types) {
+            Iterator<?> typeCursor = types.iterator()
+            while (typeCursor.hasNext()) {
+                Object type = typeCursor.next()
                 self.add(requestTypeNode(user, type, deskId, issueTypeNames, fieldService))
             }
         }
@@ -4739,7 +4853,9 @@ class Scan {
             Nd groupNode = Nd.of("serviceDeskRequestTypeField", "Portal groups")
             if (groups instanceof Collection && !((Collection) groups).isEmpty()) {
                 List<String> names = new ArrayList<String>()
-                for (Object group : (Collection<?>) groups) {
+                Iterator<?> groupCursor = ((Collection<?>) groups).iterator()
+                while (groupCursor.hasNext()) {
+                    Object group = groupCursor.next()
                     names.add(Pc.orNa(Pc.duckAll(group, "getName", new Object[0])))
                 }
                 groupNode.val(names.join(", "))
@@ -4797,7 +4913,9 @@ class Scan {
             Object rawFields = jsmCall(meta, "requestTypeFields", new Object[0])
             List<Object> fields = new ArrayList<Object>()
             if (rawFields instanceof Collection) {
-                for (Object element : (Collection<?>) rawFields) {
+                Iterator<?> rawFieldCursor = ((Collection<?>) rawFields).iterator()
+                while (rawFieldCursor.hasNext()) {
+                    Object element = rawFieldCursor.next()
                     fields.add(element)
                 }
             }
@@ -4809,7 +4927,9 @@ class Scan {
             facts.add(0, Pc.plural(fields.size(), "field"))
             self.val(facts.join(", "))
 
-            for (Object field : fields) {
+            Iterator<?> requestFieldCursor = fields.iterator()
+            while (requestFieldCursor.hasNext()) {
+                Object field = requestFieldCursor.next()
                 Object fieldId = Pc.duckAll(field, "fieldId", new Object[0])
                 Nd fieldNode = Nd.of("serviceDeskRequestTypeFieldEntry",
                     Pc.orNa(Pc.duckAll(field, "name", new Object[0])))
@@ -4826,7 +4946,9 @@ class Scan {
                 Object values = Pc.duckAll(field, "validValues", new Object[0])
                 if (values instanceof Collection && !((Collection) values).isEmpty()) {
                     List<String> labels = new ArrayList<String>()
-                    for (Object value : (Collection<?>) values) {
+                    Iterator<?> validValueCursor = ((Collection<?>) values).iterator()
+                    while (validValueCursor.hasNext()) {
+                        Object value = validValueCursor.next()
                         labels.add(Pc.orNa(Pc.duckAll(value, "label", new Object[0])))
                     }
                     detail.add("values: " + labels.join(", "))
@@ -4861,7 +4983,9 @@ class Scan {
                 return
             }
             self.val(Pc.plural(queues.size(), "queue"))
-            for (Object queue : queues) {
+            Iterator<?> queueCursor = queues.iterator()
+            while (queueCursor.hasNext()) {
+                Object queue = queueCursor.next()
                 Object queueId = Pc.duckAll(queue, "getId", new Object[0])
                 Nd queueNode = Nd.of("serviceDeskQueue",
                     Pc.orNa(Pc.duckAll(queue, "getName", new Object[0])))
@@ -4875,7 +4999,9 @@ class Scan {
                 Nd columnNode = Nd.of("serviceDeskQueueField", "Columns")
                 if (columns instanceof Collection && !((Collection) columns).isEmpty()) {
                     List<String> names = new ArrayList<String>()
-                    for (Object column : (Collection<?>) columns) {
+                    Iterator<?> columnCursor = ((Collection<?>) columns).iterator()
+                    while (columnCursor.hasNext()) {
+                        Object column = columnCursor.next()
                         names.add(String.valueOf(column))
                     }
                     columnNode.val(names.join(", "))
@@ -4903,7 +5029,9 @@ class Scan {
             Object raw = jsmCall(service, "getTimeMetrics", [user, desk] as Object[])
             List<Object> metrics = new ArrayList<Object>()
             if (raw instanceof Collection) {
-                for (Object element : (Collection<?>) raw) {
+                Iterator<?> rawMetricCursor = ((Collection<?>) raw).iterator()
+                while (rawMetricCursor.hasNext()) {
+                    Object element = rawMetricCursor.next()
                     metrics.add(element)
                 }
             }
@@ -4915,7 +5043,9 @@ class Scan {
             self.note("Goals, calendars and the start, pause and stop conditions of a metric are " +
                 "not exposed by the Service Management API of this version. They are on the SLA " +
                 "page, not missing from the project.")
-            for (Object metric : metrics) {
+            Iterator<?> metricCursor = metrics.iterator()
+            while (metricCursor.hasNext()) {
+                Object metric = metricCursor.next()
                 Nd metricNode = Nd.of("serviceDeskSlaMetric",
                     Pc.orNa(Pc.duckAll(metric, "getName", new Object[0])))
                 metricNode.ident(Pc.duckAll(metric, "getId", new Object[0]))
@@ -4951,7 +5081,9 @@ class Scan {
 
     private Map<String, String> issueTypeNamesById() {
         Map<String, String> names = new LinkedHashMap<String, String>()
-        for (IssueType type : projectIssueTypes()) {
+        Iterator<IssueType> typeCursor = projectIssueTypes().iterator()
+        while (typeCursor.hasNext()) {
+            IssueType type = typeCursor.next()
             String id = Pc.text(type.getId())
             if (id != null) {
                 names.put(id, type.getName())
@@ -5069,7 +5201,9 @@ projectConfig(
                 String b = right.getName() == null ? "" : right.getName()
                 return a.compareToIgnoreCase(b)
             }
-            for (Project project : all) {
+            Iterator<Project> allProjectCursor = all.iterator()
+            while (allProjectCursor.hasNext()) {
+                Project project = allProjectCursor.next()
                 Map<String, String> row = new LinkedHashMap<String, String>()
                 row.put("key", project.getKey())
                 row.put("name", project.getName())
@@ -5091,12 +5225,16 @@ projectConfig(
                     String.valueOf(logStore.get("error")) + " The overview check of the bulk export still works.")
             } else {
                 List<String> keys = new ArrayList<String>()
-                for (Map<String, String> row : rows) {
+                Iterator<Map<String, String>> pickerMarkCursor = rows.iterator()
+                while (pickerMarkCursor.hasNext()) {
+                    Map<String, String> row = pickerMarkCursor.next()
                     keys.add(row.get("key"))
                 }
                 Map<String, Object> logRead = ExportLog.read(logStore.get("settings"), "jira", keys)
                 Map<String, Map<String, Object>> logEntries = (Map<String, Map<String, Object>>) logRead.get("entries")
-                for (Map<String, String> row : rows) {
+                Iterator<Map<String, String>> pickerStateCursor = rows.iterator()
+                while (pickerStateCursor.hasNext()) {
+                    Map<String, String> row = pickerStateCursor.next()
                     Map<String, Object> logEntry = logEntries.get(row.get("key"))
                     if (logEntry != null) {
                         row.put("logLabel", ExportLog.label(logEntry))
@@ -5195,7 +5333,9 @@ projectConfig(
                     Set<ApplicationRole> roles = roleManager.getRolesForUser(lead)
                     List<String> names = new ArrayList<String>()
                     if (roles != null) {
-                        for (ApplicationRole role : roles) {
+                        Iterator<ApplicationRole> roleCursor = roles.iterator()
+                        while (roleCursor.hasNext()) {
+                            ApplicationRole role = roleCursor.next()
                             names.add(Pc.orNa(role.getName()))
                         }
                     }
@@ -5494,7 +5634,9 @@ Map<String, Object> confluenceApplicationLinks() {
 
     try {
         if (type != null) {
-            for (ApplicationLink link : service.getApplicationLinks(type)) {
+            Iterator<ApplicationLink> typedLinkCursor = service.getApplicationLinks(type).iterator()
+            while (typedLinkCursor.hasNext()) {
+                ApplicationLink link = typedLinkCursor.next()
                 if (link != null) {
                     links.add(link)
                 }
@@ -5519,7 +5661,9 @@ Map<String, Object> confluenceApplicationLinks() {
             primaryId = null
             int seen = 0
             Set<String> seenTypes = new TreeSet<String>()
-            for (ApplicationLink link : service.getApplicationLinks()) {
+            Iterator<ApplicationLink> availableLinkCursor = service.getApplicationLinks().iterator()
+            while (availableLinkCursor.hasNext()) {
+                ApplicationLink link = availableLinkCursor.next()
                 if (link == null) {
                     continue
                 }
@@ -5545,7 +5689,9 @@ Map<String, Object> confluenceApplicationLinks() {
     /* Without the typed lookup the primary comes from the link itself, which the
      * applinks API documents as isPrimary(). */
     if (primaryId == null) {
-        for (ApplicationLink link : links) {
+        Iterator<ApplicationLink> selectedLinkCursor = links.iterator()
+        while (selectedLinkCursor.hasNext()) {
+            ApplicationLink link = selectedLinkCursor.next()
             boolean primary = false
             try {
                 primary = link.isPrimary()
@@ -5592,7 +5738,9 @@ Map<String, Object> confluenceTarget(List<ApplicationLink> links, String applica
     }
 
     ApplicationLink link = null
-    for (ApplicationLink candidate : links) {
+    Iterator<ApplicationLink> candidateLinkCursor = links.iterator()
+    while (candidateLinkCursor.hasNext()) {
+        ApplicationLink candidate = candidateLinkCursor.next()
         String id = confluenceLinkId(candidate)
         if (id != null && id == applicationLinkId) {
             link = candidate
@@ -5772,7 +5920,9 @@ Map<String, Object> confluenceSpaces(ApplicationLinkRequestFactory factory) {
 
         Map<String, Object> json = (Map<String, Object>) call.get("json")
         List<Map<String, Object>> rows = Cx.rowsOf(json, "results")
-        for (Map<String, Object> row : rows) {
+        Iterator<Map<String, Object>> labelRowCursor = rows.iterator()
+        while (labelRowCursor.hasNext()) {
+            Map<String, Object> row = labelRowCursor.next()
             String key = Cx.str(row, "key", "")
             if (key.isEmpty() || !seen.add(key)) {
                 continue
@@ -5956,7 +6106,9 @@ Map<String, Object> minimalAppIndex() {
             index.put("problem", "the installed apps could not be listed")
             return index
         }
-        for (Object plugin : (Collection) plugins) {
+        Iterator<?> pluginCursor = ((Collection) plugins).iterator()
+        while (pluginCursor.hasNext()) {
+            Object plugin = pluginCursor.next()
             String key = Pc.text(Pc.duck(plugin, "getKey", null))
             if (key == null) {
                 continue
@@ -5970,7 +6122,9 @@ Map<String, Object> minimalAppIndex() {
             if (!(descriptors instanceof Collection)) {
                 continue
             }
-            for (Object descriptor : (Collection) descriptors) {
+            Iterator<?> descriptorCursor = ((Collection) descriptors).iterator()
+            while (descriptorCursor.hasNext()) {
+                Object descriptor = descriptorCursor.next()
                 Object implementation = Pc.duck(descriptor, "getImplementationClass", null)
                 if (implementation instanceof Class) {
                     String className = ((Class) implementation).getName()
@@ -5999,7 +6153,9 @@ String minimalOwner(String fullKey, Set<String> pluginKeys, String separator) {
         return null
     }
     String best = null
-    for (String key : pluginKeys) {
+    Iterator<String> pluginKeyCursor = pluginKeys.iterator()
+    while (pluginKeyCursor.hasNext()) {
+        String key = pluginKeyCursor.next()
         if (fullKey.startsWith(key + separator) && (best == null || key.length() > best.length())) {
             best = key
         }
@@ -6013,18 +6169,26 @@ Map<String, String> minimalScreenFields(IssueTypeScreenScheme scheme, Map<String
     Map<String, String> appNames = (Map<String, String>) index.get("appNames")
     Map<String, String> found = new LinkedHashMap<String, String>()
     Set<String> fieldIds = new LinkedHashSet<String>()
-    for (IssueTypeScreenSchemeEntity entity : scheme.getEntities()) {
+    Iterator<IssueTypeScreenSchemeEntity> entityCursor = scheme.getEntities().iterator()
+    while (entityCursor.hasNext()) {
+        IssueTypeScreenSchemeEntity entity = entityCursor.next()
         FieldScreenScheme screenScheme = entity.getFieldScreenScheme()
         if (screenScheme == null) {
             continue
         }
-        for (FieldScreenSchemeItem item : screenScheme.getFieldScreenSchemeItems()) {
+        Iterator<FieldScreenSchemeItem> itemCursor = screenScheme.getFieldScreenSchemeItems().iterator()
+        while (itemCursor.hasNext()) {
+            FieldScreenSchemeItem item = itemCursor.next()
             FieldScreen screen = item.getFieldScreen()
             if (screen == null) {
                 continue
             }
-            for (FieldScreenTab tab : screen.getTabs()) {
-                for (FieldScreenLayoutItem layoutItem : tab.getFieldScreenLayoutItems()) {
+            Iterator<FieldScreenTab> tabCursor = screen.getTabs().iterator()
+            while (tabCursor.hasNext()) {
+                FieldScreenTab tab = tabCursor.next()
+                Iterator<FieldScreenLayoutItem> layoutItemCursor = tab.getFieldScreenLayoutItems().iterator()
+                while (layoutItemCursor.hasNext()) {
+                    FieldScreenLayoutItem layoutItem = layoutItemCursor.next()
                     String fieldId = layoutItem.getFieldId()
                     if (fieldId != null && fieldId.startsWith("customfield_")) {
                         fieldIds.add(fieldId)
@@ -6034,7 +6198,9 @@ Map<String, String> minimalScreenFields(IssueTypeScreenScheme scheme, Map<String
         }
     }
     CustomFieldManager fields = ComponentAccessor.getCustomFieldManager()
-    for (String fieldId : fieldIds) {
+    Iterator<String> fieldIdCursor = fieldIds.iterator()
+    while (fieldIdCursor.hasNext()) {
+        String fieldId = fieldIdCursor.next()
         CustomField field = fields.getCustomFieldObject(fieldId)
         CustomFieldType type = field == null ? null : field.getCustomFieldType()
         String owner = minimalOwner(type == null ? null : type.getKey(), pluginKeys, ":")
@@ -6050,7 +6216,9 @@ void minimalEntries(Object node, List<Object> sink, int depth) {
     if (node == null || depth > 12) {
         return
     }
-    for (String chain : ["getValidators", "getPreFunctions", "getPostFunctions"]) {
+    Iterator<String> actionChainCursor = ["getValidators", "getPreFunctions", "getPostFunctions"].iterator()
+    while (actionChainCursor.hasNext()) {
+        String chain = actionChainCursor.next()
         Object entries = Pc.duck(node, chain, null)
         if (entries instanceof List) {
             sink.addAll((List) entries)
@@ -6058,7 +6226,9 @@ void minimalEntries(Object node, List<Object> sink, int depth) {
     }
     Object conditions = Pc.duck(node, "getConditions", null)
     if (conditions instanceof List) {
-        for (Object member : (List) conditions) {
+        Iterator<?> conditionCursor = ((List) conditions).iterator()
+        while (conditionCursor.hasNext()) {
+            Object member = conditionCursor.next()
             if (Pc.duck(member, "getConditions", null) instanceof List) {
                 minimalEntries(member, sink, depth + 1)
             } else if (member != null) {
@@ -6070,7 +6240,9 @@ void minimalEntries(Object node, List<Object> sink, int depth) {
     minimalEntries(Pc.duck(node, "getUnconditionalResult", null), sink, depth + 1)
     Object conditional = Pc.duck(node, "getConditionalResults", null)
     if (conditional instanceof List) {
-        for (Object result : (List) conditional) {
+        Iterator<?> conditionalResultCursor = ((List) conditional).iterator()
+        while (conditionalResultCursor.hasNext()) {
+            Object result = conditionalResultCursor.next()
             minimalEntries(result, sink, depth + 1)
         }
     }
@@ -6083,14 +6255,20 @@ Map<String, Object> minimalWorkflow(JiraWorkflow workflow, Map<String, Object> i
     Map<String, String> implementationOwners = (Map<String, String>) index.get("implementationOwners")
     Map<String, String> moduleOwners = (Map<String, String>) index.get("moduleOwners")
     List<Object> entries = new ArrayList<Object>()
-    for (Object action : workflow.getAllActions()) {
+    Iterator<?> workflowActionCursor = workflow.getAllActions().iterator()
+    while (workflowActionCursor.hasNext()) {
+        Object action = workflowActionCursor.next()
         minimalEntries(action, entries, 0)
     }
     Object descriptor = workflow.getDescriptor()
     Object steps = Pc.duck(descriptor, "getSteps", null)
     if (steps instanceof List) {
-        for (Object step : (List) steps) {
-            for (String chain : ["getPreFunctions", "getPostFunctions"]) {
+        Iterator<?> workflowStepCursor = ((List) steps).iterator()
+        while (workflowStepCursor.hasNext()) {
+            Object step = workflowStepCursor.next()
+            Iterator<String> stepChainCursor = ["getPreFunctions", "getPostFunctions"].iterator()
+            while (stepChainCursor.hasNext()) {
+                String chain = stepChainCursor.next()
                 Object stepEntries = Pc.duck(step, chain, null)
                 if (stepEntries instanceof List) {
                     entries.addAll((List) stepEntries)
@@ -6101,7 +6279,9 @@ Map<String, Object> minimalWorkflow(JiraWorkflow workflow, Map<String, Object> i
     minimalEntries(Pc.duck(descriptor, "getGlobalConditions", null), entries, 0)
     int count = 0
     Set<String> apps = new TreeSet<String>(String.CASE_INSENSITIVE_ORDER)
-    for (Object entry : entries) {
+    Iterator<?> descriptorEntryCursor = entries.iterator()
+    while (descriptorEntryCursor.hasNext()) {
+        Object entry = descriptorEntryCursor.next()
         Object args = Pc.duck(entry, "getArgs", null)
         if (!(args instanceof Map)) {
             continue
@@ -6173,7 +6353,9 @@ void minimalApps(Project project, Map<String, Object> context, Map<String, Objec
         WorkflowManager workflowManager = ComponentAccessor.getComponent(WorkflowManager)
         Map<String, Map<String, Object>> cache = (Map<String, Map<String, Object>>) index.get("workflows")
         int count = 0
-        for (String name : names) {
+        Iterator<String> nameCursor = names.iterator()
+        while (nameCursor.hasNext()) {
+            String name = nameCursor.next()
             if (name == null) {
                 continue
             }
@@ -6215,7 +6397,9 @@ Map<String, Object> minimalRow(Project project, Map<String, Object> context) {
         Set<RoleActor> roleActors = actors == null ? null : actors.getRoleActors()
         List<String> names = new ArrayList<String>()
         if (roleActors != null) {
-            for (RoleActor actor : roleActors) {
+            Iterator<RoleActor> actorCursor = roleActors.iterator()
+            while (actorCursor.hasNext()) {
+                RoleActor actor = actorCursor.next()
                 String name = Pc.text(actor.getDescriptor())
                 if (name != null && !names.contains(name)) {
                     names.add(name)
@@ -6252,12 +6436,16 @@ Set<String> minimalExistingKeys(ProjectManager projectManager) {
         if (active == null || archived == null) {
             return null
         }
-        for (Project project : active) {
+        Iterator<Project> activeProjectCursor = active.iterator()
+        while (activeProjectCursor.hasNext()) {
+            Project project = activeProjectCursor.next()
             if (project != null && project.getKey() != null) {
                 keys.add(project.getKey())
             }
         }
-        for (Project project : archived) {
+        Iterator<Project> archivedProjectCursor = archived.iterator()
+        while (archivedProjectCursor.hasNext()) {
+            Project project = archivedProjectCursor.next()
             if (project != null && project.getKey() != null) {
                 keys.add(project.getKey())
             }
@@ -6292,7 +6480,9 @@ Object minimalResponse(Class responseClass, Report report, ProjectManager projec
         return Http.build(responseClass, 500, JsonOutput.prettyPrint(JsonOutput.toJson(failed)), Http.JSON, null)
     }
     List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>()
-    for (Project project : projects) {
+    Iterator<Project> matchingProjectCursor = projects.iterator()
+    while (matchingProjectCursor.hasNext()) {
+        Project project = matchingProjectCursor.next()
         Map<String, Object> entry = new LinkedHashMap<String, Object>()
         entry.put("project", [key: project.getKey(), name: project.getName()])
         entry.put("minimal", minimalRow(project, context))
@@ -6391,7 +6581,9 @@ Map<String, Object> confluenceChildPages(ApplicationLinkRequestFactory factory, 
             result.put("error", "The child listing of page " + parentId + " carried an entry that is not a page.")
             return result
         }
-        for (Map<String, Object> row : rows) {
+        Iterator<Map<String, Object>> refreshRowCursor = rows.iterator()
+        while (refreshRowCursor.hasNext()) {
+            Map<String, Object> row = refreshRowCursor.next()
             String id = Cx.str(row, "id", "")
             if (!(id ==~ /[0-9]+/)) {
                 id = ""
@@ -6508,7 +6700,9 @@ Map<String, Object> confluenceSearchPages(ApplicationLinkRequestFactory factory,
             rows.size() >= Cx.SEARCH_LIMIT) {
         result.put("truncated", Boolean.TRUE)
     }
-    for (Map<String, Object> row : rows) {
+    Iterator<Map<String, Object>> exportRowCursor = rows.iterator()
+    while (exportRowCursor.hasNext()) {
+        Map<String, Object> row = exportRowCursor.next()
         String id = Cx.str(row, "id", "")
         String title = Cx.str(row, "title", "")
         if (id.isEmpty() || title.isEmpty()) {
@@ -6894,7 +7088,9 @@ projectConfig(
         if (action == "links") {
             String primaryId = lookup.get("primaryId") == null ? null : lookup.get("primaryId").toString()
             List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>()
-            for (ApplicationLink link : confluenceLinks) {
+            Iterator<ApplicationLink> confluenceLinkCursor = confluenceLinks.iterator()
+            while (confluenceLinkCursor.hasNext()) {
+                ApplicationLink link = confluenceLinkCursor.next()
                 String id = confluenceLinkId(link)
                 if (id == null) {
                     continue
@@ -7010,7 +7206,9 @@ projectConfig(
             Map<String, Object> minimalCollect = minimalContext()
             List<Map<String, Object>> minimalItems = new ArrayList<Map<String, Object>>()
             List<String> minimalMissing = new ArrayList<String>()
-            for (String key : minimalKeys) {
+            Iterator<String> minimalKeyCursor = minimalKeys.iterator()
+            while (minimalKeyCursor.hasNext()) {
+                String key = minimalKeyCursor.next()
                 Project project = minimalProjects.getProjectObjByKeyIgnoreCase(key)
                 if (project == null) {
                     minimalMissing.add(key)
@@ -7059,7 +7257,9 @@ projectConfig(
             minimalPayload.put("error", minimalTable.get("state") == "failed" ? minimalTable.get("reason") : null)
             minimalPayload.put("rows", Integer.valueOf(minimalItems.size()))
             List<String> writtenKeys = new ArrayList<String>()
-            for (Map<String, Object> item : minimalItems) {
+            Iterator<Map<String, Object>> minimalItemCursor = minimalItems.iterator()
+            while (minimalItemCursor.hasNext()) {
+                Map<String, Object> item = minimalItemCursor.next()
                 writtenKeys.add(MinimalReport.shown(item.get("key")))
             }
             minimalPayload.put("keys", writtenKeys)
@@ -7149,7 +7349,9 @@ projectConfig(
             List<Map<String, Object>> rebuildPages = new ArrayList<Map<String, Object>>()
             List<Map<String, Object>> parsedPages = new ArrayList<Map<String, Object>>()
             List<Map<String, Object>> rebuildEntries = new ArrayList<Map<String, Object>>()
-            for (Map<String, Object> childRow : childRows) {
+            Iterator<Map<String, Object>> childRowCursor = childRows.iterator()
+            while (childRowCursor.hasNext()) {
+                Map<String, Object> childRow = childRowCursor.next()
                 String childId = Cx.str(childRow, "id", "")
                 Map<String, Object> childOutcome = [pageId: childId, title: Cx.str(childRow, "title", ""),
                     result: "unread", reason: null] as Map<String, Object>

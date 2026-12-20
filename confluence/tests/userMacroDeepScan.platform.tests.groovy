@@ -114,7 +114,30 @@ final class UserMacroPlatformSuite {
         unavailableShadowStoresDoNotInvalidateReadableMacros(get, fixture)
         singleDefinitionFailuresDoNotEraseReadableRows(get, fixture, components)
         parameterFailuresPreserveReadableDefinitions(get, fixture)
+        htmlExplainsTemplateSignalsWithoutLoadingResources(get, fixture)
         println "User macro HTTP behavior passed (${args[0]})"
+    }
+
+    private static void htmlExplainsTemplateSignalsWithoutLoadingResources(CustomEndpointDelegate.Endpoint get, RestFixture fixture) {
+        String template = '''#if ($content)
+  <p>$content.getTitle()</p>
+  <img src="https://img.example.invalid/banner.png" alt="Fixture">
+  <a href="https://docs.example.invalid/guide">Guide</a>
+  <ac:structured-macro ac:name="note" />
+#end'''
+        Store store = new Store()
+        store.configs.put('preview', config('preview', 'Preview', template))
+        Components components = new Components(library: new UserMacroLibrary(store, null, null))
+        RestFixture.Reply reply = request(get, fixture, [format: 'html', analyze: 'true', template: 'true'], '', components)
+        assert reply.status() == 200 && reply.type() == 'text/html; charset=utf-8'
+        String html = reply.entity().toString()
+        assert html.contains('Velocity logic') && html.contains('content metadata')
+        assert html.contains('loads from: img.example.invalid') && html.contains('links to: docs.example.invalid')
+        assert html.contains('macro candidates: note') && html.contains('1 method call')
+        assert html.contains('$content.getTitle()')
+        assert !html.contains('<img src="https://img.example.invalid')
+        assert !html.contains('<a href="https://docs.example.invalid')
+        assert !html.contains('<ac:structured-macro ac:name="note"')
     }
 
     private static void parameterFailuresPreserveReadableDefinitions(CustomEndpointDelegate.Endpoint get, RestFixture fixture) {

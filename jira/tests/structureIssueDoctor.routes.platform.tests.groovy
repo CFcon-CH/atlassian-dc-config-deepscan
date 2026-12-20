@@ -113,6 +113,7 @@ final class DoctorRouteSuite {
     private boolean includeGoal
     private boolean goalVisible = true
     private boolean editable = true
+    private boolean automationReport
     private LegacyUpdateScenario updateScenario
     private ArrayForest generatedForest
     private Map<Long, Long> creatorByRow = [:]
@@ -180,6 +181,10 @@ final class DoctorRouteSuite {
                 return editable
             }
             assert method.name == 'getIssue' && args.length == 2 && args[0].is(actor)
+            if (automationReport && args[1] == 17L) {
+                effects.add('relation:17')
+                return new IssueService.IssueResult(issue)
+            }
             assert args[1] in ['ABC-404', 'ABC-17']
             effects.add('issue:' + args[1])
             if (updateScenario != null) {
@@ -189,6 +194,8 @@ final class DoctorRouteSuite {
                         return new IssueService.IssueResult(null, new SimpleErrorCollection('Issue is not visible'))
                     }
                     if (updateScenario.contextChanges) parentLinkInContext = false
+                    if (updateScenario.goalContextChanges) sourceInContext = false
+                    if (updateScenario.goalRemoved) strategicGoals = []
                 }
             }
             if (args[1] == 'ABC-17') return new IssueService.IssueResult(issue, new SimpleErrorCollection())
@@ -239,6 +246,7 @@ final class DoctorRouteSuite {
         jira.put(PluginAccessor, api(PluginAccessor) { Method method, Object[] args ->
             assert method.name == 'getPlugin' && args.length == 1
             assert args[0] in ['com.atlassian.jpo', 'com.codebarrel.addons.automation']
+            if (automationReport) effects.add('plugin:' + args[0])
             return null
         })
         ComponentAccessor.Worker worker = api(ComponentAccessor.Worker) { Method method, Object[] args ->
@@ -253,6 +261,7 @@ final class DoctorRouteSuite {
             verifyDeclarationsAndGuards()
             wirePluginModule()
             verifyCatalogAndReports()
+            verifyAutomationFallback()
             verifyRepairRoutes()
             verifyLegacyInspectionRefusesWrites()
             verifyLegacyParentDiagnosis(parent)
@@ -267,6 +276,7 @@ final class DoctorRouteSuite {
 
     private MutableIssue exampleIssue(long id, String key) {
         IssueType type = api(IssueType) { Method method, Object[] args ->
+            if (automationReport && method.name == 'getId' && args.length == 0) return '10001'
             assert method.name == 'getName' && args.length == 0
             return 'Task'
         }
@@ -277,6 +287,10 @@ final class DoctorRouteSuite {
         Map<String, Object> values = [getId: id, getKey: key, getSummary: 'Task ' + key,
                                       getIssueType: type, getStatus: status]
         api(MutableIssue) { Method method, Object[] args ->
+            if (automationReport && args.length == 0) {
+                if (method.name == 'getProjectId') return 101L
+                if (method.name in ['getParentObject', 'getUpdated']) return null
+            }
             if (method.name == 'getCustomFieldValue') {
                 assert id == 17L && args.length == 1
                 if (args[0].is(sourceField)) return strategicGoals
@@ -487,8 +501,42 @@ final class DoctorRouteSuite {
         effects.clear()
     }
 
+    private void verifyAutomationFallback() {
+        automationReport = true
+        includeIssue = true
+        try {
+            String rule = JsonOutput.toJson([exportVersion: '1', rules: [[
+                id: 9001, enabled: true, projects: [101], issueTypes: [10001], reads: [], writes: [], clears: [],
+                sourcesByTarget: [:], trigger: 'issue-updated', orderedComponents: ['TRIGGER'], conditions: [],
+                asynchronous: false, allowOtherRuleTrigger: false, actor: 'UNSPECIFIED_ACTOR', revision: 'r1', complete: true
+            ]]])
+            String audit = JsonOutput.toJson([exportVersion: '1', requestedDays: 12, actualDays: 12, capped: false,
+                fromInclusive: '2026-09-08', toInclusive: '2026-09-20', entries: [[ruleId: 9001, issueId: 17,
+                    occurredAt: '2026-09-19T12:00:00Z', action: 'RULE_EXECUTION', target: 'UNPROVEN_FIELD_EFFECT',
+                    successful: false, revision: 'audit-r1']]])
+            String request = JsonOutput.toJson([structureId: 7, issueKeyFilter: 'ABC-17', requestedAuditDays: 12,
+                ruleExportRef: null, auditExportRef: null, ruleExportJson: rule, auditExportJson: audit])
+            String page = html(send('structureIssueDoctorAnalyze', 'POST', [:], request), 200)
+            assert page.contains('<td>9001</td><td>issue-updated</td><td>101</td>')
+            assert page.contains('1 protokollierte Regel-/Vorgangszuordnungen in dieser Anzeige.')
+            assert page.contains('Kein erfolgreicher Abschluss belegt') && !page.contains('Erfolg protokolliert')
+            assert page.contains('browse/ABC-17')
+            assert effects == ['catalog:VIEW', 'issue:ABC-17', 'plugin:com.atlassian.jpo', 'structure:7:VIEW',
+                'forest:7', 'row:21', 'relation:17', 'plugin:com.codebarrel.addons.automation',
+                'plugin:com.codebarrel.addons.automation', 'catalog:VIEW']
+        } finally {
+            automationReport = false
+            includeIssue = false
+            effects.clear()
+        }
+    }
+
     private void verifyRepairRoutes() {
         error('structureIssueDoctorApply', 'POST', 400, 'INVALID_APPLY_REQUEST', [:], '{}')
+        for (String body : [(String) null, '   ']) {
+            error('structureIssueDoctorApply', 'POST', 400, 'INVALID_JSON', [:], body)
+        }
+        assert effects.isEmpty()
         String apply = JsonOutput.toJson([snapshotId: 'analysis-example', repairPackageId: 'package-example',
             operationId: 'operation-example', confirmStructureChange: true, confirmJiraDataChange: true])
         Map<String, Object> refused = json(send('structureIssueDoctorApply', 'POST', [:], apply), 409)
@@ -692,6 +740,17 @@ final class DoctorRouteSuite {
         updateScenario.verify(2, 0, 0)
         parentLinkInContext = true
 
+        // The goal configuration or field value can change between inspection and update.
+        for (boolean contextRemoved : [true, false]) {
+            updateScenario = new LegacyUpdateScenario(['ABC-18'], [1])
+            updateScenario.goalContextChanges = contextRemoved
+            updateScenario.goalRemoved = !contextRemoved
+            error(route, 'POST', 409, 'FIX_PRECONDITION_CHANGED', [:], body)
+            updateScenario.verify(2, 0, 0)
+            sourceInContext = true
+            strategicGoals = goal
+        }
+
         // The initial inspection accepted the issue key; the just-in-time validation rejects both values.
         updateScenario = new LegacyUpdateScenario(['ABC-18', 'ABC-18', '18'], [1])
         assert error(route, 'POST', 409, 'UPDATE_VALIDATION_FAILED', [:], body).get('details') == invalidField
@@ -726,6 +785,14 @@ final class DoctorRouteSuite {
         updateScenario.verify(3, 1, 1)
         assert repairLog.warnings == ['Structure Issue Doctor fix by doctor-admin: structure=7, issue=ABC-17, ' +
             'field=customfield_10202, oldParent=ABC-19, newParent=ABC-18']
+
+        configuredParent = null
+        updateScenario = new LegacyUpdateScenario(['ABC-18', 'ABC-18'], [1, 2])
+        updateScenario.persistedParent = goal
+        Map<String, Object> firstParent = json(send(route, 'POST', [:], body), 200)
+        assert !firstParent.get('oldParent') && firstParent.get('newParent') == 'ABC-18' && firstParent.get('verified') == true
+        updateScenario.verify(3, 1, 1)
+        assert repairLog.warnings.last().endsWith('field=customfield_10202, oldParent=(empty), newParent=ABC-18')
         updateScenario = null
     }
 
@@ -793,6 +860,23 @@ final class DoctorRouteSuite {
         // The generator ID (31) is not the transient creator row ID (24).
         assert siblingsByGenerator*.get('creatorId') == [24, 24]
         assert filteredDuplicates.get('recommendedAction').toString().contains('verify the existing duplicates filter configuration')
+
+        // An installed Filter without a query is distinct from a failed or excluding query.
+        fixtureGenerators = [
+            (49L): new GeneratorSpec('synthetic:filter-jql-legacy', [:], 7L),
+            (50L): new GeneratorSpec('synthetic:inserter-jql-legacy', [(CoreGeneratorParameters.JQL): included], 7L),
+            (51L): new GeneratorSpec('synthetic:attribute-filter', [:], 7L),
+            (52L): new GeneratorSpec('synthetic:sort-by-field', [:], 7L)
+        ]
+        generatedForest = new ArrayForest(new LongArray([22L, 24L, 21L, 49L, 50L, 51L, 52L] as long[]),
+            new IntArray([0, 0, 1, 0, 0, 0, 0] as int[])).makeImmutable()
+        creatorByRow = [(21L): 24L]
+        Map unconfigured = generatedDiagnosis()
+        List<Map> discovered = (List<Map>) unconfigured.get('generators')
+        assert discovered*.get('kind') == ['advanced-roadmaps-children', 'jql-filter', 'jql-inserter', 'other', 'other']
+        assert discovered[1].get('jql') == null && discovered[1].get('issueMatch') == null
+        assert ((List<Map>) unconfigured.get('diagnosis'))*.get('code') == ['ISSUE_PRESENT']
+        assert effects.findAll { String effect -> effect.startsWith('jql:') } == ['jql:' + included]
     }
 
     private Map generatedDiagnosis() {
@@ -926,6 +1010,8 @@ final class LegacyUpdateScenario {
     boolean rejectWrite
     boolean issueDisappears
     boolean contextChanges
+    boolean goalContextChanges
+    boolean goalRemoved
     Issue persistedParent
     int issueReads
     int writeCount

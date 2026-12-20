@@ -198,6 +198,49 @@ fails('generator order overflow', IllegalArgumentException, 'order is outside th
     LiveStructureGateway.mapStructure(9L, 'r1', [generator(21, 3000000000L)], [], true)
 }
 
+LiveStructureGateway noResult = new LiveStructureGateway({ -> null }, { long id ->
+    assert id == 9L
+    null
+})
+read('catalog reader without a result', noResult.listStructures(), ReadState.FAILED,
+    'The Structure catalog reader returned no result')
+read('snapshot reader without a result', noResult.readStructure(9L), ReadState.FAILED,
+    'The Structure snapshot reader returned no result')
+read('hierarchy reader without a result', new LiveConfigurationDiscovery({ -> null }).readHierarchy(), ReadState.FAILED,
+    'The Jira hierarchy reader returned no result')
+read('Jira reader without a result', new LiveJiraGateway({ Collection<Long> ids ->
+    assert ids == [1000L]
+    null
+}).readIssues([1000L]), ReadState.FAILED, 'The Jira relationship reader returned no result')
+
+fails('empty hierarchy inventory is not a hierarchy', IllegalArgumentException, 'Jira hierarchy is empty') {
+    LiveConfigurationDiscovery.mapHierarchy([])
+}
+fails('negative Structure identity cannot bind a snapshot', IllegalArgumentException, 'Structure snapshot input is invalid') {
+    LiveStructureGateway.mapStructure(-1L, 'r1', [], [], true)
+}
+fails('missing forest is not an empty forest', IllegalArgumentException, 'Structure snapshot input is invalid') {
+    LiveStructureGateway.mapStructure(9L, 'r1', [], null, true)
+}
+fails('order underflow', IllegalArgumentException, 'order is outside the supported range') {
+    LiveStructureGateway.mapStructure(9L, 'r1', [generator(21, -3000000000L)], [], true)
+}
+for (Object missingRowId : [null, ' ']) {
+    fails('occurrence cannot be identified without its Structure row ID', IllegalArgumentException, 'rowId is required') {
+        LiveStructureGateway.mapStructure(9L, 'r1', [], [row(1, -1) + [rowId: missingRowId]], true)
+    }
+}
+StructureSnapshot partialGenerator = LiveStructureGateway.mapStructure(9L, 'r1',
+    [generator('21', '1') + [complete: false]], [row(1, -1)], true)
+check('an unreadable generator does not hide the observed work item',
+    [partialGenerator.complete, partialGenerator.generators*.generatorId, partialGenerator.occurrences*.issueId],
+    [false, [21L], [1L]])
+StructureSnapshot partialProvenance = LiveStructureGateway.mapStructure(9L, 'r1', [generator(21, 1)],
+    [row(1, -1), row(2, 0) + [provenance: 'UNKNOWN', provenanceComplete: false]], true)
+check('unresolved provenance preserves parent evidence but does not certify the snapshot',
+    [partialProvenance.complete, partialProvenance.occurrences*.parentIssueId, partialProvenance.occurrences*.provenanceComplete],
+    [false, [null, 1L], [true, false]])
+
 // ---------------------------------------------------------- Legacy doctor
 fails('legacy analysis without inspector', IllegalStateException, 'Legacy issue analysis is unavailable') {
     new LegacyIssueDoctor(null, null).analyze(9L, 'DEMO-1')
@@ -251,6 +294,19 @@ hugeRule.put('trigger', hugeTrigger)
 fails('oversized component value', IllegalArgumentException, 'Automation component size limit') {
     DcAutomationMapping.rule(hugeRule)
 }
+Map<String, Object> mappedBranch = [id: 'branch', component: 'BRANCH', type: 'jira.issue.related',
+    schemaVersion: 1, value: [:], children: [], conditions: []]
+Map<String, Object> deepest = mappedBranch
+50.times {
+    deepest = mappedBranch + [children: [deepest]]
+}
+check('the supported nesting boundary retains the trigger and all branches',
+    DcAutomationMapping.rule(ruleBean + [components: [deepest]]).orderedComponents,
+    ['TRIGGER'] + Collections.nCopies(51, 'BRANCH'))
+fails('an over-deep rule does not yield a truncated safe-looking definition', IllegalArgumentException,
+    'Automation component depth limit') {
+    DcAutomationMapping.rule(ruleBean + [components: [mappedBranch + [children: [deepest]]]])
+}
 Instant executed = Instant.parse('2026-09-20T11:59:00Z')
 Map<String, Object> auditBean = [id: 10L, objectItem: [id: 9001L], created: Date.from(executed),
     category: 'FAILURE', componentChanges: [],
@@ -261,6 +317,10 @@ check('the requested issue is still attributed',
     ((List<AutomationAuditSnapshot>) normalizedAudit.entries)*.issueId, [201L])
 check('a failed execution is recorded as unsuccessful',
     ((List<AutomationAuditSnapshot>) normalizedAudit.entries)*.successful, [false])
+Map malformedAssociation = DcAutomationMapping.audit(auditBean + [globalAssociatedItems: [
+    [id: 'DEMO-2', typeName: 'ISSUE'], [id: '201', typeName: 'ISSUE']]], [201L] as Set<Long>, null)
+check('an issue key in a numeric audit association keeps the read partial without dropping the valid ID',
+    [malformedAssociation.complete, malformedAssociation.entries*.issueId], [false, [201L]])
 
 // --------------------------------------------- DC Automation provider
 Instant now = Instant.parse('2026-09-20T12:00:00Z')
@@ -286,6 +346,41 @@ check('the provider read retention, one page and the detail', auditService.calls
 Closure<Object> failingConnection = { String api, Closure<Object> reader -> throw new IllegalStateException('down') }
 read('audit service failure', new DcAutomationProvider(failingConnection, filters, clock, 10).readAudit(auditRequest),
     ReadState.FAILED, 'Automation-Audit konnte nicht gelesen werden (IllegalStateException)')
+
+// Named evidence is not enough to opt into fallback when no export provider is configured.
+DoctorAutomationReads noConfiguredExport = noProviders.read(
+    analyzeRequest.copyWith(ruleExportRef: 'rules', auditExportRef: 'audit'), scope, [201L], 30)
+check('a reference alone does not supply either export',
+    [noConfiguredExport.rules.state, noConfiguredExport.audit.state,
+        noConfiguredExport.ruleProvider, noConfiguredExport.auditProvider, noConfiguredExport.inlineExport],
+    [ReadState.UNAVAILABLE, ReadState.UNAVAILABLE, 'LIVE', 'LIVE', false])
+DoctorAutomationReads auditOnly = noProviders.read(
+    analyzeRequest.copyWith(auditExportJson: JsonOutput.toJson(auditValue)), scope, [201L], 30)
+check('an inline audit does not also replace the missing live rules',
+    [auditOnly.rules.state, auditOnly.audit.state, auditOnly.ruleProvider, auditOnly.auditProvider, auditOnly.inlineExport],
+    [ReadState.UNAVAILABLE, ReadState.COMPLETE, 'LIVE', 'JSON_FALLBACK', true])
+
+// Complete global rules still need to intersect any field selection.
+check('a global export is applicable when the caller has not narrowed any dimension', exports.readRules(
+    scope.copyWith(projectIds: null, issueTypeIds: null, fieldIds: [], linkTypeIds: [])).value*.ruleId, [541L])
+Map<String, Object> scopedValue = ruleValue + [projects: [10L], issueTypes: [200L]]
+JsonAutomationProvider scopedExport = new JsonAutomationProvider(json([exportVersion: '1', rules: [scopedValue]]), null, 100000)
+check('an unspecified project selection does not hide an otherwise matching scoped rule', scopedExport.readRules(
+    scope.copyWith(projectIds: null, fieldIds: ['field:parent'])).value*.ruleId, [541L])
+check('an empty project selection still preserves the field filter', scopedExport.readRules(
+    scope.copyWith(projectIds: [], fieldIds: ['field:unrelated'])).value*.ruleId, [])
+read('official export with a textual cloud flag',
+    new JsonAutomationProvider(json([cloud: 'false', rules: []]), null, 1000).readRules(scope),
+    ReadState.FAILED, 'Automation rule export was rejected')
+
+// An incomplete association page must not discard the visible matching issue.
+Map offsetAudit = DcAutomationMapping.audit(auditBean + [globalAssociatedItems: [], componentChanges: [
+    [associatedItems: [offset: 1L, total: 2L, results: [[id: '201', typeName: 'issue']]]]]], [201L] as Set<Long>, 9001L)
+check('an offset association page cannot prove a full audit result', [offsetAudit.complete, offsetAudit.entries*.issueId],
+    [false, [201L]])
+fails('an audit record with no execution timestamp is not accepted', IllegalArgumentException, 'Missing audit date') {
+    DcAutomationMapping.audit(auditBean + [created: null], [201L] as Set<Long>, 9001L)
+}
 
 println "Structure Doctor gateway tests: ${passed} passed, ${failed} failed"
 if (!failures.isEmpty()) {

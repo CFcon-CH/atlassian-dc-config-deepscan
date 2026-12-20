@@ -140,6 +140,16 @@ ok('both groups are selectable', placed.groups.every { DuplicateGroup group -> g
 ok('the complete analysis has no blockers', placed.complete && placed.blockers.isEmpty())
 
 List<OccurrenceSnapshot> twice = [occurrence('a', 1000L, 2000L), occurrence('b', 1000L, 2000L)]
+List<OccurrenceSnapshot> permanentSiblings = twice.collect { it.copyWith(provenance: 'PERMANENT', creatorId: null) }
+DuplicateGroup repeatedPlacement = duplicates.analyze(snapshotOf(permanentSiblings, relations)).groups[0]
+check('two permanent rows at the same position do not imply generated overlap', repeatedPlacement.explanations,
+    ['No enabled duplicates filter is present', 'Semantically identical occurrences remain separate physical rows'])
+GeneratorSnapshot secondSource = generator.copyWith(generatorId: 42L, order: 2)
+DuplicateGroup overlappingSources = duplicates.analyze(snapshotOf([
+    twice[0], twice[1].copyWith(creatorId: '42')
+], relations).copyWith(generators: [generator, secondSource])).groups[0]
+check('coincident rows from different sources are not described as semantically identical',
+    overlappingSources.explanations, ['Multiple generators render this work item', 'No enabled duplicates filter is present'])
 DuplicateAnalysis incompleteGenerator = duplicates.analyze(
     snapshotOf(twice, relations).copyWith(generators: [generator.copyWith(complete: false)]))
 check('an incomplete generator blocks the group', incompleteGenerator.blockers, ['structure-generators'])

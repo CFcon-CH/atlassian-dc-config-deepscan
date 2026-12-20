@@ -779,6 +779,7 @@ final class ProjectConfigPlatformSuite {
         assertMinimalRepresentations(rest, script)
         assertMinimalSharedInventory(rest, script)
         assertVersionFiltering(rest, script)
+        assertNoAppProperties(rest, script)
         assertFullReportRepresentations(rest, script)
         assertPreviousExport(rest, script, false)
         assertPreviousExport(rest, script, true)
@@ -1395,7 +1396,7 @@ final class ProjectConfigPlatformSuite {
     }
 
     private static JiraProjectRead fullProjectFixture(String projectType, Closure serviceDesk, Closure issueSecurity,
-                                                       boolean hasFormConfiguration) {
+                                                       boolean hasFormConfiguration, List<String> propertyKeys = null) {
         JiraProjectRead fixture = new JiraProjectRead()
         fixture.readHeader(false)
         ProjectTypeKey type = projectType == null ? null : new ProjectTypeKey(projectType)
@@ -1444,10 +1445,11 @@ final class ProjectConfigPlatformSuite {
         fixture.expect('VersionManager.getVersions', [54L], [version(101L, 'Next', false, false, 4L, 'Current release train'),
             version(102L, 'Last', true, false, null, null), version(103L, 'Parked', false, true, null, null)])
         expectComponents(fixture, hasFormConfiguration)
-        fixture.expect('Worker.getComponent', [JsonEntityPropertyManager], hasFormConfiguration ? fixture.proxy(JsonEntityPropertyManager) : null)
-        if (hasFormConfiguration) {
+        if (hasFormConfiguration && propertyKeys == null) propertyKeys = ['delivery.context', 'release.channel']
+        fixture.expect('Worker.getComponent', [JsonEntityPropertyManager], propertyKeys != null ? fixture.proxy(JsonEntityPropertyManager) : null)
+        if (propertyKeys != null) {
             fixture.expect('JsonEntityPropertyManager.findKeys', [EntityPropertyType.PROJECT_PROPERTY.getDbEntityName(), 54L],
-                ['delivery.context', 'release.channel'])
+                propertyKeys)
         }
         if (serviceDesk != null) serviceDesk.call(fixture, project)
         return fixture
@@ -1491,6 +1493,22 @@ final class ProjectConfigPlatformSuite {
         List<Map> keys = nodesOfKind(section, 'projectProperty')
         assert keys.collect { Map node -> node.get('label') } == ['delivery.context', 'release.channel']
         assert keys.every { Map node -> !node.containsKey('value') && !node.containsKey('children') }
+    }
+
+    private static void assertNoAppProperties(RestFixture rest, CustomEndpointDelegate script) {
+        List<String> noKeys = Collections.emptyList()
+        JiraProjectRead fixture = fullProjectFixture('software', null, null, false, noKeys)
+        RestFixture.Reply reply = send(rest, script, fixture, [project: 'dev', format: 'json'])
+        assert reply.status() == 200 && reply.type().startsWith('application/json')
+        Map payload = (Map) new JsonSlurper().parseText(reply.entity().toString())
+        List<Map> propertySections = ((List<Map>) payload.get('sections')).findAll { Map section ->
+            section.get('kind') == 'projectProperties'
+        }
+        assert propertySections.size() == 1
+        Map properties = propertySections.first()
+        assert properties.get('state') == 'absent'
+        assert properties.get('value') == 'No app has stored a property on this project.'
+        assert !properties.containsKey('children')
     }
 
     private static void assertFullReportRepresentations(RestFixture rest, CustomEndpointDelegate script) {

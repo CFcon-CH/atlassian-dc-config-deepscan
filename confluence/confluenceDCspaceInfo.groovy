@@ -251,7 +251,9 @@ class P {
         StringBuilder out = new StringBuilder()
         out.append("spaceKey;title;contentId;createdBy;created;lastModifiedBy;lastModified;")
         out.append("listState;listCap;listOrder\n")
-        for (Map<String, String> row : pages.rows) {
+        Iterator<Map<String, String>> rowCursor = pages.rows.iterator()
+        while (rowCursor.hasNext()) {
+            Map<String, String> row = rowCursor.next()
             out.append(csv(spaceKey)).append(";")
             out.append(csv(P.orNa(P.cell(row, "title")))).append(";")
             out.append(csv(P.orNa(P.cell(row, "contentid")))).append(";")
@@ -406,7 +408,9 @@ class Sql {
                         break
                     }
                     Map<String, String> row = new LinkedHashMap<String, String>()
-                    for (String column : columns) {
+                    Iterator<String> columnCursor = columns.iterator()
+                    while (columnCursor.hasNext()) {
+                        String column = columnCursor.next()
                         row.put(column, results.getString(column))
                     }
                     out.rows.add(row)
@@ -822,7 +826,9 @@ spaceInfo(
     if ("suggest".equals(result.get("kind"))) {
         Rows hits = (Rows) result.get("hits")
         List<Map<String, Object>> items = new ArrayList<Map<String, Object>>()
-        for (Map<String, String> row : hits.rows) {
+        Iterator<Map<String, String>> hitCursor = hits.rows.iterator()
+        while (hitCursor.hasNext()) {
+            Map<String, String> row = hitCursor.next()
             Map<String, Object> item = new LinkedHashMap<String, Object>()
             item.put("key", P.cell(row, "spacekey"))
             item.put("name", P.cell(row, "spacename"))
@@ -1018,7 +1024,9 @@ spaceInfo(
             pageNode.put("error", pages.failure)
         } else {
             List<Map<String, Object>> items = new ArrayList<Map<String, Object>>()
-            for (Map<String, String> row : pages.rows) {
+            Iterator<Map<String, String>> searchPageCursor = pages.rows.iterator()
+            while (searchPageCursor.hasNext()) {
+                Map<String, String> row = searchPageCursor.next()
                 Map<String, Object> item = new LinkedHashMap<String, Object>()
                 item.put("contentId", P.cell(row, "contentid"))
                 item.put("title", P.cell(row, "title"))
@@ -1125,7 +1133,9 @@ spaceInfo(
         out.append("<table>\n<thead><tr><th>Title</th><th>Created by</th><th>Created</th>")
         out.append("<th>Last modified</th><th>Last modified by</th></tr></thead>\n")
         out.append("<tbody id=\"pb\">\n")
-        for (Map<String, String> row : pages.rows) {
+        Iterator<Map<String, String>> exportPageCursor = pages.rows.iterator()
+        while (exportPageCursor.hasNext()) {
+            Map<String, String> row = exportPageCursor.next()
             String title = P.orNa(P.cell(row, "title"))
             out.append("<tr data-find=\"").append(P.html(title.toLowerCase(Locale.ROOT))).append("\">")
             out.append("<td>").append(P.html(title)).append(" <span class=\"muted\">id ")

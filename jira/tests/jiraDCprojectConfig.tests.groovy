@@ -834,6 +834,23 @@ String edited = fresh.storage.substring(0, lastSeed) + "<td>keep this one</td>" 
 RemarkRead afterEdit = Cx.parseRemarks(edited)
 check("the edited remark is read back", afterEdit.remarks.size(), 1)
 
+/* Confluence editors can insert separate tables and note rows that are not
+ * configuration items. Only a real export Path may own a carried remark. */
+String notesTable = "<table><tbody><tr><th>Owner</th><th>" + Cx.COL_REMARK + "</th></tr>" +
+    "<tr><td>Release team</td><td>Unrelated notes</td></tr></tbody></table>"
+String pathOnlyTable = "<table><tbody><tr><th>" + Cx.COL_PATH + "</th><th>Owner</th></tr>" +
+    "<tr><td>Support</td><td>Release team</td></tr></tbody></table>"
+String addedNotes = edited.replaceFirst("</tbody>",
+    "<tr><td> </td><td>Note</td><td></td><td></td><td></td>" +
+    "<td>Notes without an exported item</td></tr></tbody>")
+String withEditorialTables = notesTable + pathOnlyTable + addedNotes
+RemarkRead editorialRead = Cx.parseRemarks(withEditorialTables)
+check("unrelated tables and unkeyed notes do not prevent a successful remark read", editorialRead.outcome, RemarkRead.PARSED)
+check("only the keyed administrator remark is carried forward", editorialRead.remarks, afterEdit.remarks)
+ExportOutcome rebuiltWithNotes = Cx.render(exportModel, editorialRead)
+check("rebuilding with editorial tables carries exactly the original remark", rebuiltWithNotes.remarksCarried, 1)
+check("unkeyed notes do not become orphaned configuration remarks", rebuiltWithNotes.orphanKeys, [])
+
 /* A row that lost its remark cell means the table was edited out of shape. */
 String shortened = fresh.storage.substring(0, lastSeed) + fresh.storage.substring(lastSeed + seedCell.length())
 RemarkRead shortRead = Cx.parseRemarks(shortened)

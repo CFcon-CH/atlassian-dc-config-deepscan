@@ -1807,7 +1807,6 @@ final class SpaceConfigPlatformSuite {
         }
     }
 
-    // Insert inside SpaceConfigPlatformSuite. In main, call exportPersistenceReadback(endpoint, fixture).
     private static void exportPersistenceReadback(CustomEndpointDelegate endpoint, RestFixture fixture) {
         String detailStorage = ''
         for (ExportPosition outcome : ExportPosition.values()) {
@@ -1830,11 +1829,21 @@ final class SpaceConfigPlatformSuite {
         @Override Page getParent() { throw new IllegalStateException('former parent association unavailable') }
     }
 
+    private static final class ExportParentFixture extends Page {
+        // Model the transient child association without Hibernate-backed Page.equals.
+        @Override void addChild(Page child) {
+            if (!getChildren().any { Page attached -> attached.is(child) }) getChildren().add(child)
+        }
+    }
+
     private enum ExportPosition { CONFIRMED, STAYED_AT_ROOT, MOVE_REFUSED, ANCESTORS_UNREADABLE, PAGE_UNREADABLE, SAVE_REFUSED }
 
     private static String detailPositionReadback(CustomEndpointDelegate endpoint, RestFixture fixture,
                                                  ExportPosition outcome, String initialReport) {
-        Page parent = page(210L, 'DOC', 'Configuration index')
+        Page parent = new ExportParentFixture()
+        parent.setId(210L)
+        parent.setTitle('Configuration index')
+        parent.setSpace(new Space('DOC'))
         parent.setBodyAsString('<p>Preserve the overview introduction.</p>')
         parent.setVersion(3)
         Page root = page(211L, 'DOC', 'Front page')
@@ -1904,7 +1913,9 @@ final class SpaceConfigPlatformSuite {
                 assert !original.is(submitted) && original.version == 4 && original.bodyAsString == initialReport
             } else {
                 assert arguments.length == 2 && submitted.version == 1
-                assert submitted.parent.is(parent) && submitted.ancestors == [root, parent]
+                assert submitted.parent.is(parent) && submitted.ancestors.size() == 2
+                assert submitted.ancestors.first().is(root) && submitted.ancestors.last().is(parent)
+                assert parent.children.size() == 1 && parent.children.first().is(submitted)
             }
             if (outcome == ExportPosition.SAVE_REFUSED) {
                 throw new com.atlassian.confluence.pages.exceptions.ExternalChangesException('A newer draft must be reconciled')

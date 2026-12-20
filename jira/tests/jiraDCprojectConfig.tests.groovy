@@ -869,6 +869,12 @@ ExportOutcome rebuiltWithNotes = Cx.render(exportModel, editorialRead)
 check("rebuilding with editorial tables carries exactly the original remark", rebuiltWithNotes.remarksCarried, 1)
 check("unkeyed notes do not become orphaned configuration remarks", rebuiltWithNotes.orphanKeys, [])
 
+String withEmptyBodyAndRow = "<table><tbody> </tbody></table>" + edited.replaceFirst("</tbody>",
+    "<tr> </tr></tbody>")
+RemarkRead afterEmptyRows = Cx.parseRemarks(withEmptyBodyAndRow)
+check("empty editor placeholders do not block an export", afterEmptyRows.outcome, RemarkRead.PARSED)
+check("empty editor placeholders do not change the keyed remarks", afterEmptyRows.remarks, afterEdit.remarks)
+
 /* A row that lost its remark cell means the table was edited out of shape. */
 String shortened = fresh.storage.substring(0, lastSeed) + fresh.storage.substring(lastSeed + seedCell.length())
 RemarkRead shortRead = Cx.parseRemarks(shortened)

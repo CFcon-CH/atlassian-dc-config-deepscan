@@ -319,14 +319,19 @@ test('writes generic coverage sorted by path and line, escaped', () => {
   })
 })
 
+function copyGeneratedCoverageInputs(root) {
+  cpSync(join(repoRoot, 'shared'), join(root, 'shared'), { recursive: true })
+  const paths = new Set([
+    ...ENDPOINTS.flatMap(({ template, output }) => [template, output]),
+    ...CUTS.map(({ output }) => output),
+  ])
+  for (const path of paths) cpSync(join(repoRoot, path), join(root, path))
+}
+
 test('refuses to report against generated files the sources no longer produce', () => {
   const root = scratchDir()
   try {
-    cpSync(join(repoRoot, 'shared'), join(root, 'shared'), { recursive: true })
-    for (const endpoint of ENDPOINTS) {
-      cpSync(join(repoRoot, endpoint.template), join(root, endpoint.template))
-      cpSync(join(repoRoot, endpoint.output), join(root, endpoint.output))
-    }
+    copyGeneratedCoverageInputs(root)
     const stale = ENDPOINTS[1].output
     writeFileSync(join(root, stale), `${readFileSync(join(root, stale), 'utf8')}// hand edit\n`)
     expectFailure(() => run(['report', join(root, 'out.xml'), `${stale}=none`], root, () => {}),
@@ -452,6 +457,37 @@ test('maps whole Structure Doctor reports to the controller and separately compi
     assert.equal(readFileSync(report, 'utf8'), xml)
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('refuses Structure Doctor coverage if a maintained bundle module is missing', () => {
+  const root = scratchDir()
+  try {
+    copyGeneratedCoverageInputs(root)
+    const controller = 'jira/structureIssueDoctor.groovy'
+    const bundle = 'dist/structuredoctor/structureIssueDoctor.groovy'
+    const modules = 'jira/structuredoctor'
+    cpSync(join(repoRoot, controller), join(root, controller))
+    cpSync(join(repoRoot, bundle), join(root, bundle))
+    cpSync(join(repoRoot, modules), join(root, modules), { recursive: true })
+    const nr = readFileSync(join(root, bundle), 'utf8').split('\n')
+      .findIndex(line => line.includes('if (actor == null) return ReadResult.failed')) + 1
+    assert.ok(nr > 0)
+    const input = join(root, 'doctor.xml')
+    const output = join(root, 'out.xml')
+    writeFileSync(input, `<report><package name=""><sourcefile name="structureIssueDoctor.groovy"><line nr="${nr}" mi="0" ci="1"/></sourcefile></package></report>`)
+    const argv = ['report', output, `whole:${bundle}=${input}`]
+    const errors = []
+    assert.equal(main(argv, root, () => {}, error => errors.push(error)), 0)
+    const published = readFileSync(output, 'utf8')
+    assert.match(published, /<file path="jira\/structureIssueDoctor\.groovy">/)
+
+    rmSync(join(root, modules, 'LiveJiraGateway.groovy'))
+    assert.equal(main(argv, root, () => {}, error => errors.push(error)), 1)
+    assert.deepEqual(errors, ['config coverage failed: cannot map Structure Doctor coverage: Expected 38 Structure Doctor modules, found 37'])
+    assert.equal(readFileSync(output, 'utf8'), published)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
   }
 })
 

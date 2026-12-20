@@ -6,6 +6,9 @@ import com.almworks.jira.structure.api.forest.ForestSource
 import com.almworks.jira.structure.api.forest.ForestSpec
 import com.almworks.jira.structure.api.forest.VersionedForest
 import com.almworks.jira.structure.api.forest.raw.ArrayForest
+import com.almworks.jira.structure.api.generator.CoreStructureGenerators
+import com.almworks.jira.structure.api.generator.GeneratorManager
+import com.almworks.jira.structure.api.generator.GeneratorSpec
 import com.almworks.jira.structure.api.item.CoreIdentities
 import com.almworks.jira.structure.api.permissions.PermissionLevel
 import com.almworks.jira.structure.api.row.RowManager
@@ -180,5 +183,87 @@ void verifyForest() {
     println 'Doctor forest read: hierarchy retained and permission checked before accessing data'
 }
 
+@TypeChecked
+void verifyGeneratorRead(boolean readable) {
+    ArrayForest data = new ArrayForest(new LongArray([31L, 32L] as long[]), new IntArray([0, 1] as int[])).makeImmutable()
+    ForestSource source = proxy(ForestSource) { Method method, Object[] args ->
+        assert method.getName() == 'getLatest' && args.length == 0
+        return new VersionedForest(data, VersionedForest.EMPTY.getVersion())
+    }
+    ForestService forests = proxy(ForestService) { Method method, Object[] args ->
+        assert method.getName() == 'getForestSource' && args.toList() == [ForestSpec.structure(7L)]
+        return source
+    }
+    RowManager rows = proxy(RowManager) { Method method, Object[] args ->
+        assert method.getName() == 'getRow' && args.length == 1
+        assert args[0] == 31L || args[0] == 32L
+        boolean creator = args[0] == 31L
+        StructureRow row = proxy(StructureRow) { Method member, Object[] rowArgs ->
+            assert member.getName() == 'getItemId' && rowArgs.length == 0
+            return creator ? CoreIdentities.generator(71L) : CoreIdentities.issue(132L)
+        }
+        return creator ? row : new TransientRow(row, 31L, 320L)
+    }
+    List<Long> reads = new ArrayList<Long>()
+    String moduleKey = CoreStructureGenerators.EXTENDER_LINKS
+    Map<String, Object> parameters = [linkType: 'Blocks']
+    GeneratorManager generators = proxy(GeneratorManager) { Method method, Object[] args ->
+        assert method.getName() == 'getGenerator' && args.toList() == [71L]
+        reads.add((Long) args[0])
+        if (!readable) throw new IllegalStateException('Definition unavailable')
+        return new GeneratorSpec(moduleKey, parameters, 7L)
+    }
+    StructureManager manager = proxy(StructureManager) { Method method, Object[] args ->
+        assert method.getName() == 'getStructure' && args.toList() == [7L, PermissionLevel.VIEW]
+        return proxy(Structure) { Method ignored, Object[] ignoredArgs ->
+            throw new AssertionError((Object) ignored.getName())
+        }
+    }
+    StructureComponents components = proxy(StructureComponents) { Method method, Object[] args ->
+        assert args.length == 0
+        switch (method.getName()) {
+        case 'getStructureManager': return manager
+        case 'getForestService': return forests
+        case 'getRowManager': return rows
+        case 'getGeneratorManager': return generators
+        default: throw new AssertionError((Object) method.getName())
+        }
+    }
+    JiraAuthenticationContext auth = proxy(JiraAuthenticationContext) { Method method, Object[] args ->
+        assert method.getName() == 'getLoggedInUser' && args.length == 0
+        return null
+    }
+    ComponentAccessor.Worker worker = proxy(ComponentAccessor.Worker) { Method method, Object[] args ->
+        assert method.getName() == 'getComponent' && args.toList() == [JiraAuthenticationContext]
+        return auth
+    }
+    ComponentAccessor.Worker previous = ComponentAccessor.initialiseWorker(worker)
+    ReadResult<StructureSnapshot> result
+    try {
+        result = DoctorLiveAccess.readStructure(components, 7L)
+    } finally {
+        ComponentAccessor.initialiseWorker(previous)
+    }
+    assert reads == [71L]: result.getReason()
+    assert result.complete() == readable: result.getReason()
+    StructureSnapshot snapshot = result.getValue()
+    assert snapshot.getOccurrences()*.issueId == [132L]
+    OccurrenceSnapshot occurrence = snapshot.getOccurrences().first()
+    assert occurrence.creatorId == '71' && occurrence.provenanceComplete == readable
+    if (readable) {
+        assert occurrence.provenance == 'JIRA_LINK'
+        assert snapshot.generators*.generatorId == [71L]
+        GeneratorSnapshot definition = snapshot.generators.first()
+        assert definition.moduleKey == moduleKey && definition.type == 'EXTENDER'
+        assert definition.parameters == parameters && definition.complete
+    } else {
+        assert result.getReason() == 'Structure snapshot is incomplete: 1 generator definition(s) could not be read'
+        assert occurrence.provenance == 'UNKNOWN' && snapshot.generators.isEmpty()
+    }
+    println "Doctor generator read: ${readable ? 'visible definition retains provenance' : 'unreadable definition retains the row without claiming provenance'}"
+}
+
 verifyRead()
 verifyForest()
+verifyGeneratorRead(true)
+verifyGeneratorRead(false)

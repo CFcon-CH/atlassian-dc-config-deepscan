@@ -54,6 +54,14 @@ final class SpaceConfigReachabilityPlatformSuite {
         }
     }
 
+    static final class UnreadableQuery {
+        final List<String> names = new ArrayList<String>()
+        String getFirst(String name) {
+            names.add(name)
+            throw new IllegalStateException('Fixture query parameter could not be read')
+        }
+    }
+
     static void main(String[] args) {
         String namespace = args[0]
         ClassLoader loader = SpaceConfigReachabilityPlatformSuite.class.classLoader
@@ -70,6 +78,7 @@ final class SpaceConfigReachabilityPlatformSuite {
         partialSqlDoesNotEraseApiOrHealthyTables(route, fixture)
         discoveryFailureAndCatalogueFailureRemainSeparate(route, fixture)
         failedBandanaControlDoesNotHideIndependentEvidence(route, fixture)
+        unreadableQueryUsesDocumentedDefaultSpaces(route, fixture)
         println "SpaceConfig reachability behavior passed (${namespace})"
     }
 
@@ -197,12 +206,32 @@ final class SpaceConfigReachabilityPlatformSuite {
         assert report.get('viaSqlWhy').toString().contains('no statement was attempted')
     }
 
+    private static void unreadableQueryUsesDocumentedDefaultSpaces(CustomEndpointDelegate.Endpoint route, RestFixture fixture) {
+        UnreadableQuery query = new UnreadableQuery()
+        Components components = new Components()
+        List<String> observed = new ArrayList<String>()
+        components.values.put(BandanaManager, [getKeys: { BandanaContext context ->
+            observed.add(((ConfluenceBandanaContext) context).contextKey)
+            return Collections.emptyList()
+        }] as BandanaManager)
+        Map<?, ?> report = requestWithQuery(route, fixture, query, components)
+        assert query.names == ['spaces']
+        assert report.get('spacesProbed') == ['DEV', 'ENG', 'HR']
+        assert observed == ['DEV', 'ENG', 'HR']
+        assert report.get('controlBandanaAcquired') == true && report.get('viaSql') == null
+    }
+
     private static Map<?, ?> request(CustomEndpointDelegate.Endpoint route, RestFixture fixture,
                                     Map<String, String> parameters, Components components) {
+        return requestWithQuery(route, fixture, fixture.query(parameters), components)
+    }
+
+    private static Map<?, ?> requestWithQuery(CustomEndpointDelegate.Endpoint route, RestFixture fixture,
+                                             Object query, Components components) {
         ComponentLocator.setComponentLocator(components)
         AutoCloseable installed = fixture.install()
         try {
-            Object raw = route.dispatch(fixture.query(parameters), '', null)
+            Object raw = route.dispatch(query, '', null)
             assert fixture.responseType().isInstance(raw)
             RestFixture.Reply reply = fixture.snapshot(raw)
             assert reply.status() == 200

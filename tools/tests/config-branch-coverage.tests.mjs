@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -213,7 +213,19 @@ class Hidden {
   const data = { output, mode: 'whole', xml, sourceSha256: sha(source), reportSha256: sha(xml) }
   assert.throws(() => genericXml(new Map(), map([data], new Map(), [fixture])), error =>
     error instanceof CoverageError && /Hidden\.decide\(Z\)I.*BRANCH.*LineNumberTable/.test(error.message))
+  if (process.env.GROOVY_CP) {
+    assertBranchToolRefusal(dir, cli, 'classes', 'fixture.exec', /Hidden\.decide: branch without source line/)
+  }
 })
+
+function assertBranchToolRefusal(dir, cli, classes, probes, message) {
+  const result = spawnSync('java', ['-cp', `${process.env.GROOVY_CP}${process.platform === 'win32' ? ';' : ':'}${cli}`,
+    'groovy.ui.GroovyMain', join(repoRoot, 'tools', 'branch-outcomes.groovy'), classes, probes], { cwd: dir, encoding: 'utf8' })
+  assert.ifError(result.error)
+  assert.notEqual(result.status, 0)
+  assert.equal(result.stdout, '')
+  assert.match(result.stderr, message)
+}
 
 function map(measurements, owners = new Map(), built = builds) {
   return mapGeneratedBranches(built, measurements, owners, text)
@@ -315,6 +327,10 @@ test('real compiler and JaCoCo expose different outcomes of the same decision', 
   assert.deepEqual([...a.values()].sort(), [false, true])
   assert.deepEqual([...b.values()].sort(), [false, true])
   assert.deepEqual(branchCoverage.mergeBranchOutcomes('Example.java:2', [a, b]), { total: 2, covered: 2 })
+  copyFileSync(join(dir, 'classes', 'Example.class'), join(dir, 'classes', 'Copy.class'))
+  assertBranchToolRefusal(dir, cli, 'classes', 'with.exec', /Duplicate reference class: Example/)
+  run('javac', '-g:none', '-d', 'changed', 'Example.java')
+  assertBranchToolRefusal(dir, cli, 'changed', 'with.exec', /Class ID mismatch: Example/)
 })
 
 test('project measurement refuses a lost branch outcome before canonical source mapping', () => {
@@ -330,6 +346,66 @@ test('project measurement refuses a lost branch outcome before canonical source 
   const copy = { ...spaceInfo, output: `another/${basename(spaceInfo.output)}` }
   const silent = { ...measurement(copy, undefined, [line(nr, 0, 0)]), outcomes: [] }
   assert.throws(() => branchCoverage.mapProjectBranches([spaceInfo, copy], [reference, silent], text), /missing branch identity/)
+})
+
+test('project outcomes fail closed on malformed rows, mismatched provenance and ambiguous origins', () => {
+  const output = 'example/Decision.groovy'
+  const build = { output, text: 'if (a) one()\nif (b) two()\n',
+    origins: [{ path: output, line: 1 }, { path: output, line: 2 }] }
+  const row = { source: basename(output), owner: 'Example', method: 'decide()V',
+    shape: 'e'.repeat(64), instruction: 0, line: 1, hits: [false, true] }
+  const data = { ...measurement(build, undefined, [line(1, 1, 1)], [1, 1]), outcomes: [row] }
+  const map = (refs, builds = [build]) => branchCoverage.mapProjectBranches(builds, refs, text)
+  const reject = (refs, message, builds) => assert.throws(() => map(refs, builds), hasMessage(`${output}${message}`))
+  const unrelated = [{ ...row, source: 'Foreign.groovy' }, { ...row, owner: 'foreign/Example' }, { ...row, owner: null }]
+  assert.deepEqual(getBranch(map([{ ...data, outcomes: [...unrelated, row] }]), build, 1),
+    { total: 2, covered: 1, executed: true })
+
+  for (const invalid of [{ owner: 'Other' }, { method: null }, { shape: 'not-a-shape' },
+    { instruction: 0.5 }, { instruction: -1 }, { line: 1.5 }, { line: 0 },
+    { hits: null }, { hits: [true] }, { hits: [true, 1] }]) {
+    reject([{ ...data, outcomes: [{ ...row, ...invalid }] }], `: malformed branch outcome or unknown owner ${invalid.owner ?? row.owner}`)
+  }
+  for (const field of ['sourceSha256', 'reportSha256']) {
+    reject([{ ...data, [field]: '0'.repeat(64) }], ': source or report hash mismatch')
+  }
+  reject([data, data], ': duplicate whole reference')
+  reject([data], ': no matching compiled output', [])
+  reject([{ ...data, outcomes: [row, row] }], ':1: duplicate branch identity')
+  reject([data], ':1: missing origin for branch outcomes', [{ ...build, origins: [null, build.origins[1]] }])
+  const twice = { ...measurement(build, undefined, [line(1, 1, 1), line(2, 1, 1)], [2, 2]),
+    outcomes: [row, { ...row, instruction: 4, line: 2 }] }
+  reject([twice], ':2: duplicate canonical origin', [{ ...build, origins: [build.origins[0], build.origins[0]] }])
+})
+
+test('module branch input uses its package to distinguish otherwise matching classes', () => {
+  const output = 'jira/structuredoctor/Example.groovy'
+  const source = 'if (a) one()\n'
+  const build = { output, text: source, origins: [{ path: output, line: 1 }] }
+  const name = basename(output)
+  const pkg = 'structuredoctor'
+  const owner = `${pkg}/Example`
+  const xml = report(name, classXml(owner, name, [1, 1]), [line(1, 1, 1)])
+    .replace('<package name="">', `<package name="${pkg}">`)
+  const row = { source: name, owner, method: 'decide()V', shape: 'e'.repeat(64), instruction: 0, line: 1, hits: [true, false] }
+  const data = { output, pkg, mode: 'whole', sourceSha256: sha(source), ...reportWithDigest(xml),
+    outcomes: [{ ...row, owner: 'Example' }, row] }
+  const result = branchCoverage.mapProjectBranches([build], [data], text)
+  assert.deepEqual(getBranch(result, build, 1), { total: 2, covered: 1, executed: true })
+})
+
+test('project cuts verify outcomes outside the maintained block without importing them', () => {
+  const cut = CUTS.find(item => item.output === spaceInfo.output)
+  const { start, end } = blockRange(spaceInfo.text.split('\n'), cut)
+  const rows = [start - 1, start, end + 1]
+  const data = measurement(spaceInfo, cut, rows.map(nr => line(nr, 1, 1)), [3, 3])
+  const outcomes = rows.map((nr, instruction) => ({ source: basename(data.output), owner: 'Example',
+    method: 'decide()V', shape: 'e'.repeat(64), instruction, line: nr, hits: [false, true] }))
+  const result = branchCoverage.mapProjectBranches([spaceInfo], [{ ...data, outcomes }], text)
+  assert.deepEqual(getBranch(result, spaceInfo, start), { total: 2, covered: 1, executed: true })
+  assert.equal([...result.values()].flatMap(found => [...found]).length, 1)
+  assert.throws(() => branchCoverage.mapProjectBranches([spaceInfo], [{ ...data, outcomes: outcomes.slice(1) }], text),
+    hasMessage(`${spaceInfo.output}: class Example branch slots disagree with JaCoCo`))
 })
 
 test('fails mismatched report or build provenance and missing non-generated origins', () => {

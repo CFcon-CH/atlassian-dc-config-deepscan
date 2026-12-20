@@ -243,6 +243,17 @@ check("miss.wrongMapNamed", Uma.listOf(missWrongMap, "notes").any { it.contains(
 Map missEmptyMap = Uma.shadowScan(["k"], { String key -> [:] }, new LinkedHashSet<String>(), true)
 check("miss.emptyMapNamed", Uma.listOf(missEmptyMap, "notes").any { it.contains("holding empty map") }, true)
 
+Map nullEntries = [retired: null, removed: null]
+Map missNullEntries = Uma.shadowScan(["legacy.user.macros"], { String key -> nullEntries },
+    new LinkedHashSet<String>(), true)
+check("shadow.nullEntriesAreNotEvidenceOfMacroStorage", missNullEntries.scanned, false)
+check("shadow.nullEntriesDoNotBecomeKnownZero", Uma.strOf(missNullEntries, "reason").contains("UNKNOWN"), true)
+check("shadow.nullEntriesAreExplained", Uma.listOf(missNullEntries, "notes"),
+    ["key 'legacy.user.macros' returned a Map of 2 holding null values, not UserMacroConfig"])
+Map missQuietMap = Uma.shadowScan(["legacy.user.macros"], { String key -> nullEntries }, new LinkedHashSet<String>())
+check("shadow.quietMapIsStillUnknown", missQuietMap.scanned, false)
+check("shadow.quietMapOmitsStorageDiagnostic", Uma.listOf(missQuietMap, "notes"), [])
+
 /* Silent by default: the same miss across a whole enumeration would drown the
  * one note that matters. */
 Map missQuiet = Uma.shadowScan(["k"], { String key -> null }, new LinkedHashSet<String>())

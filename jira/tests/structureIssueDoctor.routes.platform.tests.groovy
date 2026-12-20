@@ -100,8 +100,11 @@ final class DoctorRouteSuite {
     private boolean structureUnavailable
     private CustomField sourceField
     private CustomField parentLink
-    private List<Issue> strategicGoals = []
+    private Object strategicGoals = []
     private Issue configuredParent
+    private boolean editPermission = true
+    private boolean sourceConfigUnreadable
+    private boolean parentConfigUnreadable
     private boolean fieldsConfigured
     private boolean sourceInContext
     private boolean parentLinkInContext
@@ -153,9 +156,15 @@ final class DoctorRouteSuite {
         MutableIssue issue = exampleIssue(17L, 'ABC-17')
         MutableIssue parent = exampleIssue(18L, 'ABC-18')
         sourceField = customField(issue, 'customfield_10201', 'Strategische Ziele KPI', 'com.example:issue-picker',
-            { -> sourceInContext })
+            { ->
+                if (sourceConfigUnreadable) throw new IllegalStateException('Source field configuration unavailable')
+                return sourceInContext
+            })
         parentLink = customField(issue, 'customfield_10202', 'Parent Link', 'com.atlassian.jpo:jpo-custom-field-parent',
-            { -> parentLinkInContext })
+            { ->
+                if (parentConfigUnreadable) throw new IllegalStateException('Parent Link configuration unavailable')
+                return parentLinkInContext
+            })
         Map<Class<?>, Object> jira = [:]
         jira.put(JiraAuthenticationContext, api(JiraAuthenticationContext) { Method method, Object[] args ->
             assert method.name == 'getLoggedInUser' && args.length == 0
@@ -186,6 +195,12 @@ final class DoctorRouteSuite {
             return new IssueService.IssueResult(null, new SimpleErrorCollection('Issue is not visible'))
         })
         jira.put(IssueManager, api(IssueManager) { Method method, Object[] args ->
+            assert method.name == 'getIssueObject' && args.length == 1
+            if (args[0] instanceof String) {
+                assert args[0] in ['ABC-18', 'ABC-404']
+                effects.add('parent-key:' + args[0])
+                return args[0] == 'ABC-18' ? parent : null
+            }
             if (updateScenario != null && args.toList() == [17L]) {
                 assert method.name == 'getIssueObject' && updateScenario.writeCount == 1
                 updateScenario.rereads++
@@ -200,13 +215,13 @@ final class DoctorRouteSuite {
             assert method.name == 'hasPermission' && args.length == 3
             assert args[2].is(actor)
             if (args[0] == ProjectPermissions.BROWSE_PROJECTS) {
-                assert args[1].is(parent)
-                effects.add('permission:BROWSE_PROJECTS:18')
+                assert args[1].is(parent) || args[1].is(issue)
+                effects.add('permission:BROWSE_PROJECTS:' + ((Issue) args[1]).getId())
                 return goalVisible
             }
             assert args[0] == ProjectPermissions.EDIT_ISSUES && args[1].is(issue)
             effects.add('permission:EDIT_ISSUES')
-            return true
+            return editPermission
         })
         jira.put(CustomFieldManager, api(CustomFieldManager) { Method method, Object[] args ->
             if (method.name == 'getCustomFieldObjectsByName') {
@@ -241,6 +256,7 @@ final class DoctorRouteSuite {
             verifyRepairRoutes()
             verifyLegacyInspectionRefusesWrites()
             verifyLegacyParentDiagnosis(parent)
+            verifyLegacyFieldEvidence(issue, parent)
             verifyLegacyUpdates(parent, exampleIssue(19L, 'ABC-19'))
             verifyLegacyGeneratorEvidence()
         } finally {
@@ -455,6 +471,11 @@ final class DoctorRouteSuite {
         assert effects == ['catalog:VIEW', 'structure:7:VIEW', 'forest:7', 'catalog:VIEW']
         effects.clear()
 
+        String filtered = html(send('structureIssueDoctorAnalyze', 'POST', [:], analyzeBody(7L, 'abc-17')), 200)
+        assert filtered.contains('<p>Anzeigefilter: abc-17</p>')
+        assert effects == ['catalog:VIEW', 'issue:ABC-17', 'structure:7:VIEW', 'forest:7', 'catalog:VIEW']
+        effects.clear()
+
         error('structureIssueDoctorPlan', 'POST', 400, 'INVALID_PLAN_REQUEST', [:], '{}')
         String missing = html(send('structureIssueDoctorPlan', 'POST', [:], planBody('unknown')), 404)
         assert missing.contains('unknown-snapshot') && !missing.contains('data-snapshot-id="')
@@ -482,6 +503,12 @@ final class DoctorRouteSuite {
         error('structureIssueDoctorFix', 'POST', 400, 'INVALID_FIX_REQUEST', [:], '{}')
         error('structureIssueDoctorFix', 'POST', 400, 'CONFIRMATION_REQUIRED', [:], fixBody('7', 'no'))
         error('structureIssueDoctorFix', 'POST', 400, 'INVALID_STRUCTURE_ID', [:], fixBody('bad', 'SET_PARENT_LINK'))
+        for (String key : ['', 'not-a-key']) {
+            String invalid = JsonOutput.toJson([structureId: 7, issueKey: key, confirm: 'SET_PARENT_LINK'])
+            Map<String, Object> refusedKey = error('structureIssueDoctorFix', 'POST', 400, 'INVALID_ISSUE_KEY', [:], invalid)
+            assert refusedKey.get('message') == 'Please enter a valid issue key.'
+            assert effects.isEmpty()
+        }
         Map<String, Object> legacy = error('structureIssueDoctorFix', 'POST', 404, 'ISSUE_NOT_FOUND_OR_NOT_VISIBLE',
             [:], fixBody('7', 'SET_PARENT_LINK'))
         assert legacy.get('details') == [messages: ['Issue is not visible'], fields: [:]]
@@ -597,6 +624,49 @@ final class DoctorRouteSuite {
         return diagnosis
     }
 
+    private void verifyLegacyFieldEvidence(Issue issue, Issue parent) {
+        includeGoal = true
+        strategicGoals = ['ABC-18', 'ABC-404', parent]
+        Map keyed = legacyDiagnosis('RELATION_CORRECT_BUT_ISSUE_ABSENT', ['Parent Link is already correct.'])
+        assert ((Map) ((Map) keyed.get('fields')).get('source')).get('value') == ['ABC-18']
+        assert effects.findAll { String effect -> effect.startsWith('parent-key:') } ==
+            ['parent-key:ABC-18', 'parent-key:ABC-404']
+
+        strategicGoals = null
+        Map empty = legacyDiagnosis('SOURCE_FIELD_EMPTY', ['Strategische Ziele KPI does not provide an unambiguous parent.',
+            'The target parent is not visible to the current user.'])
+        assert ((Map) ((Map) empty.get('fields')).get('source')).get('value') == []
+
+        strategicGoals = parent
+        sourceConfigUnreadable = true
+        Map unknownSource = legacyDiagnosis('SOURCE_FIELD_NOT_UNIQUE_OR_NOT_IN_CONTEXT',
+            ['Strategische Ziele KPI does not provide an unambiguous parent.', 'The target parent is not visible to the current user.'])
+        assert ((Map) ((Map) unknownSource.get('fields')).get('source')).get('lookup') ==
+            [namedCount: 1, relevantCount: 0, candidates: []]
+        sourceConfigUnreadable = false
+
+        parentConfigUnreadable = true
+        Map unknownLink = legacyDiagnosis('PARENT_LINK_FIELD_NOT_UNIQUE_OR_NOT_IN_CONTEXT',
+            ['The Parent Link field is ambiguous or outside the field context.'])
+        assert ((Map) ((Map) unknownLink.get('fields')).get('parentLink')).get('lookup') ==
+            [typedCount: 1, relevantCount: 0, candidates: []]
+        parentConfigUnreadable = false
+
+        configuredParent = null
+        editPermission = false
+        legacyDiagnosis('PARENT_LINK_MISMATCH', ['The issue is not editable by the current user.'])
+        assert effects.count('permission:EDIT_ISSUES') == 1
+        editPermission = true
+
+        includeIssue = true
+        strategicGoals = issue
+        Map self = legacyDiagnosis('PARENT_LINK_MISMATCH', ['An issue cannot be its own parent.'])
+        assert ((Map) self.get('fix')).get('to') == 'ABC-17'
+        assert effects.count('permission:BROWSE_PROJECTS:17') == 1
+        strategicGoals = parent
+        includeIssue = false
+    }
+
     private void verifyLegacyUpdates(Issue goal, Issue previous) {
         String route = 'structureIssueDoctorFix'
         String body = JsonOutput.toJson([structureId: 7, issueKey: 'ABC-17', confirm: 'SET_PARENT_LINK'])
@@ -702,6 +772,27 @@ final class DoctorRouteSuite {
             'MIXED_ROW_PROVENANCE', 'NO_DUPLICATES_FILTER']
         assert ((List<Map>) mixed.get('occurrences'))*.get('sourceLabel') ==
             ['jql-inserter #41', 'Unresolved generator or transform #46']
+
+        // The active duplicate filter does not prove why sibling rows remain.
+        fixtureGenerators = [
+            (47L): new GeneratorSpec('synthetic:duplicates-filter', [:], 7L),
+            (48L): new GeneratorSpec(CoreStructureGenerators.FILTER_JQL, [(CoreGeneratorParameters.JQL): included], 7L)
+        ]
+        generatedForest = new ArrayForest(new LongArray([22L, 24L, 21L, 23L, 47L, 48L] as long[]),
+            new IntArray([0, 0, 1, 1, 0, 0] as int[])).makeImmutable()
+        creatorByRow = [(21L): 24L, (23L): 24L]
+        Map siblings = generatedDiagnosis()
+        assert ((List<Map>) siblings.get('diagnosis'))*.get('code') == ['ISSUE_PRESENT', 'DUPLICATE_OCCURRENCES']
+        Map filteredDuplicates = (Map) siblings.get('duplicates')
+        assert filteredDuplicates.get('duplicateFilterDetected') == true
+        assert duplicateCodes(filteredDuplicates) == ['MULTIPLE_STRUCTURE_ROWS']
+        assert ((List<Map>) filteredDuplicates.get('reasons')).first().get('evidence') == [rowIds: [21, 23]]
+        List<Map> siblingsByGenerator = (List<Map>) filteredDuplicates.get('occurrences')
+        assert siblingsByGenerator*.get('parentGeneratorId') == [31, 31]
+        assert siblingsByGenerator*.get('parentLabel') == ['Generator 31', 'Generator 31']
+        // The generator ID (31) is not the transient creator row ID (24).
+        assert siblingsByGenerator*.get('creatorId') == [24, 24]
+        assert filteredDuplicates.get('recommendedAction').toString().contains('verify the existing duplicates filter configuration')
     }
 
     private Map generatedDiagnosis() {

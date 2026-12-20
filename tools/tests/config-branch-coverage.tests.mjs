@@ -8,7 +8,9 @@ import { test } from 'node:test'
 
 import { buildAll, repoRoot } from '../build-config-endpoints.mjs'
 import { CUTS, CoverageError, blockRange, cutText, genericXml } from '../config-coverage.mjs'
-import { mapGeneratedBranches } from '../config-branch-coverage.mjs'
+import * as branchCoverage from '../config-branch-coverage.mjs'
+
+const { mapGeneratedBranches } = branchCoverage
 
 const builds = buildAll(repoRoot)
 const [jira, confluence, spaceInfo] = builds
@@ -272,6 +274,62 @@ test('shared lines require an explicit reference owner; counts from other builds
   assert.throws(() => map([silentA, b], owner), /branch owner .* has no evidence/)
   assert.throws(() => map([b], owner), /owner .* does not own/)
   assert.throws(() => map([a, b], new Map([[source, spaceInfo.output]])), /owner .* does not own/)
+})
+
+test('shared branch slots count once, and complementary outcomes are both credited', () => {
+  const scopeA = new Map([['false', false], ['true', true]])
+  const scopeB = new Map([['true', false], ['false', true]])
+  assert.deepEqual(branchCoverage.mergeBranchOutcomes('shared.groovy:3', [scopeA, scopeB]), { total: 2, covered: 2 })
+  assert.deepEqual(branchCoverage.mergeBranchOutcomes('shared.groovy:3', [scopeA, scopeA]), { total: 2, covered: 1 })
+})
+
+test('equal denominators do not forgive unrecognized shared branch identities', () => {
+  const scopeA = new Map([['a', false], ['b', true]])
+  const scopeB = new Map([['a', true], ['different', false]])
+  assert.throws(() => branchCoverage.mergeBranchOutcomes('shared.groovy:3', [scopeA, scopeB]), /shared\.groovy:3:.*branch identity/)
+})
+
+test('real compiler and JaCoCo expose different outcomes of the same decision', {
+  skip: !process.env.JACOCO_DIR || !process.env.GROOVY_CP,
+}, t => {
+  const dir = mkdtempSync(join(tmpdir(), 'branch-outcomes-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const agent = join(process.env.JACOCO_DIR, 'org.jacoco.agent-0.8.13-runtime.jar')
+  const cli = join(process.env.JACOCO_DIR, 'org.jacoco.cli-0.8.13-nodeps.jar')
+  const run = (program, ...args) => execFileSync(program, args, { cwd: dir, encoding: 'utf8' })
+  writeFileSync(join(dir, 'Example.java'), `class Example {
+    public static void main(String[] args) { System.out.println(args.length > 0 ? 1 : 0); }
+  }`)
+  run('javac', '-g', '-d', 'classes', 'Example.java')
+  const readSlots = (name, args) => {
+    run('java', `-javaagent:${agent}=destfile=${name}.exec`, '-cp', 'classes', 'Example', ...args)
+    const json = run('java', '-cp', `${process.env.GROOVY_CP}${process.platform === 'win32' ? ';' : ':'}${cli}`,
+      'groovy.ui.GroovyMain', join(repoRoot, 'tools', 'branch-outcomes.groovy'), 'classes', `${name}.exec`)
+    const [row] = JSON.parse(json)
+    assert.equal(row.source, 'Example.java')
+    assert.equal(row.line, 2)
+    return new Map(row.hits.map((hit, slot) => [`${row.method}:${row.shape}:${row.instruction}:${slot}`, hit]))
+  }
+  const a = readSlots('without', [])
+  const b = readSlots('with', ['true'])
+  assert.deepEqual([...a.values()].sort(), [false, true])
+  assert.deepEqual([...b.values()].sort(), [false, true])
+  assert.deepEqual(branchCoverage.mergeBranchOutcomes('Example.java:2', [a, b]), { total: 2, covered: 2 })
+})
+
+test('project measurement refuses a lost branch outcome before canonical source mapping', () => {
+  const nr = firstOrigin(spaceInfo, value => value === 'class P {')
+  const data = measurement(spaceInfo, undefined, [line(nr, 1, 1)], [1, 1])
+  const row = { source: basename(data.output), owner: 'Example', method: 'decision()V',
+    shape: 'e'.repeat(64), instruction: 0, line: nr, hits: [false, true] }
+  const reference = { ...data, outcomes: [row] }
+  const mapper = item => branchCoverage.mapProjectBranches([spaceInfo], [item], text)
+  assert.equal(getBranch(mapper(reference), spaceInfo, nr).covered, 1)
+  assert.throws(() => mapper({ ...reference, outcomes: [] }), /branch slots disagree/)
+  assert.throws(() => mapper({ ...reference, outcomes: [{ ...row, line: nr + 1 }] }), /branch slots disagree/)
+  const copy = { ...spaceInfo, output: `another/${basename(spaceInfo.output)}` }
+  const silent = { ...measurement(copy, undefined, [line(nr, 0, 0)]), outcomes: [] }
+  assert.throws(() => branchCoverage.mapProjectBranches([spaceInfo, copy], [reference, silent], text), /missing branch identity/)
 })
 
 test('fails mismatched report or build provenance and missing non-generated origins', () => {

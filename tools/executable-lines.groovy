@@ -9,7 +9,7 @@
  *
  * A line is printed as
  *   <line>                         the line starts a statement
- *   <line> <kind> <class> [<names>] the line starts a field initialiser that
+ *   <line> <kind> <class> [<names>|field=<name>] a field initialiser that
  *                                  runs code; <class> is JaCoCo's name for its
  *                                  class, with '/'
  * Groovy does not give every initialiser a line in the bytecode, so the
@@ -39,6 +39,55 @@ import org.codehaus.groovy.ast.stmt.TryCatchStatement
 import org.codehaus.groovy.control.CompilationUnit
 import org.codehaus.groovy.control.Phases
 import org.codehaus.groovy.control.SourceUnit
+import groovy.transform.CompileStatic
+import groovyjarjarasm.asm.ClassReader
+import groovyjarjarasm.asm.ClassVisitor
+import groovyjarjarasm.asm.FieldVisitor
+import groovyjarjarasm.asm.MethodVisitor
+import groovyjarjarasm.asm.Opcodes
+
+@CompileStatic
+class ConstantFields extends ClassVisitor {
+    private final String owner
+    private final Collection<String> fields
+
+    ConstantFields(String owner, Collection<String> fields) {
+        super(Opcodes.ASM9)
+        this.owner = owner
+        this.fields = fields
+    }
+
+    @Override
+    FieldVisitor visitField(int access, String name, String descriptor, String signature, Object value) {
+        int required = Opcodes.ACC_STATIC | Opcodes.ACC_FINAL
+        if (value != null && (access & required) == required) fields.add(owner + ' ' + name)
+        return null
+    }
+
+    @Override
+    MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
+        String declaring = owner
+        Collection<String> candidates = fields
+        return new MethodVisitor(Opcodes.ASM9) {
+            @Override
+            void visitFieldInsn(int opcode, String type, String field, String desc) {
+                if (opcode == Opcodes.PUTSTATIC && type == declaring) candidates.remove(type + ' ' + field)
+            }
+        }
+    }
+
+    static Collection<String> of(File directory) {
+        if (!directory.isDirectory()) throw new IllegalArgumentException('Not a class directory: ' + directory)
+        SortedSet<String> result = new TreeSet<String>()
+        directory.eachFileRecurse { File file ->
+            if (file.name.endsWith('.class')) {
+                ClassReader reader = new ClassReader(file.bytes)
+                reader.accept(new ConstantFields(reader.className, result), ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES)
+            }
+        }
+        return result
+    }
+}
 
 class StatementLines extends ClassCodeVisitorSupport {
 
@@ -71,7 +120,13 @@ class StatementLines extends ClassCodeVisitorSupport {
             List<String> statics = owner.getMethods().findAll { MethodNode method -> method.isStatic() }
                 .collect { MethodNode method -> method.getName() }.unique().sort()
             if (parts[1] == 'object' && !statics.isEmpty()) parts << statics.join(',')
-            lines.putIfAbsent(line, parts.join(' '))
+            if (parts[1] == 'static' && field.isFinal()) parts << ('field=' + field.getName())
+            String prior = lines.putIfAbsent(line, parts.join(' '))
+            if (prior?.contains(' field=')) {
+                // More than one initializer shares the source line. Proof for
+                // only one field is not sufficient to drop that line.
+                lines.put(line, prior.substring(0, prior.indexOf(' field=')))
+            }
         }
         super.visitField(field)
     }
@@ -93,6 +148,10 @@ class StatementLines extends ClassCodeVisitorSupport {
     }
 }
 
+if (args.length == 2 && args[0] == '--constants') {
+    for (String field : ConstantFields.of(new File(args[1]))) println field
+    return
+}
 if (args.length != 1) {
     throw new IllegalArgumentException('usage: executable-lines.groovy <file.groovy>')
 }

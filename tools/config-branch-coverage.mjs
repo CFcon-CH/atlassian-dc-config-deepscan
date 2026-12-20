@@ -52,14 +52,15 @@ function classCounter(body, context) {
   return { raw, methodsBySignature }
 }
 
-function parseSource(output, xml) {
-  const packages = [...xml.matchAll(/<package name="">([\s\S]*?)<\/package>/g)]
-  const packageBody = packages[0]?.[1] ?? ''
+function parseSource(output, xml, packageName = '') {
+  const packages = [...xml.matchAll(/<package name="([^"]*)">([\s\S]*?)<\/package>/g)]
+    .filter(match => match[1] === packageName)
+  const packageBody = packages[0]?.[2] ?? ''
   const filename = basename(output)
   const sources = [...packageBody.matchAll(/<sourcefile name="([^"]+)"(?:>([\s\S]*?)<\/sourcefile>|\/>)/g)]
     .filter(source => source[1] === filename)
   if (packages.length !== 1 || sources.length !== 1) {
-    throw new CoverageError(`${output}: expected exactly one JaCoCo source in the default package`)
+    throw new CoverageError(`${output}: expected exactly one JaCoCo source in ${packageName || 'the default package'}`)
   }
   const classes = new Map()
   const remainder = packageBody.replace(/<class name="([^"]+)"(?: sourcefilename="([^"]+)")?(?:>([\s\S]*?)<\/class>|\/>)/g,
@@ -180,6 +181,106 @@ function selectReferences(built, measurements, readSuite) {
 }
 
 const sourceKey = (path, line) => `${path}:${line}`
+
+// Per-line totals do not identify outcomes: two 1/2 reports may have
+// exercised either the same outcome or complementary ones.
+export function mergeBranchOutcomes(context, scopes) {
+  const [first, ...others] = scopes
+  const merged = new Map(first)
+  for (const scope of others) {
+    if (scope.size !== merged.size || [...scope.keys()].some(id => !merged.has(id))) {
+      throw new CoverageError(`${context}: branch identity differs between compiled scopes`)
+    }
+    for (const [id, hit] of scope) if (hit) merged.set(id, true)
+  }
+  return { total: merged.size, covered: [...merged.values()].filter(Boolean).length }
+}
+
+function outcomeRow(scope, report, { owner, method, shape, instruction, line, hits }) {
+  if (!report.classes.has(owner) || typeof method !== 'string' || !/^[a-f0-9]{64}$/.test(shape) ||
+      !Number.isSafeInteger(instruction) || instruction < 0 || !Number.isSafeInteger(line) || line < 1 ||
+      !Array.isArray(hits) || hits.length < 2 || hits.some(hit => typeof hit !== 'boolean')) {
+    throw new CoverageError(`${scope}: malformed branch outcome or unknown owner ${owner}`)
+  }
+  const covered = hits.filter(Boolean).length
+  report.classSlots.set(owner, addSlots(report.classSlots.get(owner) ?? zero, [hits.length - covered, covered]))
+  const perLine = report.outcomes.get(line) ?? new Map()
+  const classIdentity = owner.replace(/^structuredoctor\//, '').replace(/_closure\d+/g, '_closure')
+  for (const [slot, hit] of hits.entries()) {
+    const identity = JSON.stringify([classIdentity, method, shape, instruction, slot])
+    if (perLine.has(identity)) throw new CoverageError(`${scope}:${line}: duplicate branch identity`)
+    perLine.set(identity, hit)
+  }
+  report.outcomes.set(line, perLine)
+}
+
+function validateOutcomes({ output, pkg = '', outcomes, xml }) {
+  const report = { ...parseSource(output, xml, pkg), classSlots: new Map(), outcomes: new Map() }
+  for (const row of outcomes) {
+    if (row.source !== basename(output)) continue
+    if (row.owner?.slice(0, row.owner.lastIndexOf('/') + 1) !== (pkg ? `${pkg}/` : '')) continue
+    outcomeRow(output, report, row)
+  }
+  for (const [owner, { raw }] of report.classes) {
+    if (!equalSlots(raw, report.classSlots.get(owner) ?? zero)) {
+      throw new CoverageError(`${output}: class ${owner} branch slots disagree with JaCoCo`)
+    }
+  }
+  for (const nr of new Set([...report.lines.keys(), ...report.outcomes.keys()])) {
+    const slots = report.outcomes.get(nr) ?? new Map()
+    const covered = [...slots.values()].filter(Boolean).length
+    const row = report.lines.get(nr)
+    if (row?.total !== slots.size || row.covered !== covered) {
+      throw new CoverageError(`${output}:${nr}: line branch slots disagree with JaCoCo`)
+    }
+  }
+  return report
+}
+
+// Keep hits from every equivalent scope. Reconcile raw outcomes before clipping.
+export function mapProjectBranches(built, measurements, readSuite) {
+  const files = new Map()
+  const seen = new Set()
+  const candidates = new Map()
+  for (const reference of measurements) {
+    const { output, mode, sourceSha256, reportSha256, xml } = reference
+    const build = built.find(candidate => candidate.output === output)
+    if (!build) throw new CoverageError(`${output}: no matching compiled output`)
+    const key = `${mode}:${output}`
+    if (seen.has(key)) throw new CoverageError(`${output}: duplicate ${mode} reference`)
+    seen.add(key)
+    const { source, start, end } = rangeFor(build, reference, readSuite)
+    if (digest(source) !== sourceSha256 || digest(xml) !== reportSha256) {
+      throw new CoverageError(`${output}: source or report hash mismatch`)
+    }
+    candidates.set(key, { start, end, build })
+    const { outcomes, lines } = validateOutcomes(reference)
+    for (const [nr, slots] of outcomes) {
+      if (nr < start || nr > end) continue
+      const origin = build.origins[nr - 1]
+      if (!origin) throw new CoverageError(`${output}:${nr}: missing origin for branch outcomes`)
+      const file = files.get(origin.path) ?? new Map()
+      const evidence = file.get(origin.line) ?? { collected: [], scopes: new Set(), executed: false }
+      if (evidence.scopes.has(key)) throw new CoverageError(`${output}:${nr}: duplicate canonical origin`)
+      evidence.scopes.add(key)
+      evidence.collected.push(slots)
+      evidence.executed ||= lines.get(nr).executed
+      file.set(origin.line, evidence)
+      files.set(origin.path, file)
+    }
+  }
+  for (const [origin, scopes] of buildCoverageOwners(candidates)) {
+    const boundary = origin.lastIndexOf(':')
+    const evidence = files.get(origin.slice(0, boundary))?.get(Number(origin.slice(boundary + 1)))
+    if (evidence && evidence.scopes.size !== scopes.size) {
+      const missing = [...scopes].filter(scope => !evidence.scopes.has(scope))
+      throw new CoverageError(`${origin}: missing branch identity in ${missing.join(', ')}`)
+    }
+  }
+  return new Map([...files].map(([path, file]) => [path, new Map([...file].map(([nr, evidence]) => [nr, {
+    ...mergeBranchOutcomes(sourceKey(path, nr), evidence.collected), executed: evidence.executed,
+  }]))]))
+}
 
 function buildCoverageOwners(selected) {
   const candidates = new Map()

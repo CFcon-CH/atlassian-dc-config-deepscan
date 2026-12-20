@@ -160,12 +160,12 @@ test('whole reports add product hits without crediting a cut suite’s trailing 
 })
 
 test('the command-line tools with a suite are reported under their own paths', () => {
-  const tools = ['config-overview-typecheck', 'executable-lines', 'parsecheck', 'scopecheck',
+  const tools = ['branch-outcomes', 'config-overview-typecheck', 'executable-lines', 'parsecheck', 'scopecheck',
     'structure-doctor-capability-probe', 'structure-doctor-mutation-probe']
   assert.deepEqual(Object.keys(SCRIPT_PATHS).filter(name => SCRIPT_PATHS[name].startsWith('tools/')),
     tools.map(name => `${name}.groovy`))
   const line = name => readFileSync(join(repoRoot, `tools/${name}.groovy`), 'utf8').split('\n')
-    .findIndex(text => /^(println|return JsonOutput|static String fingerprint)/.test(text.trim())) + 1
+    .findIndex(text => /^(?:println|return|static String fingerprint)\b/.test(text.trim())) + 1
   const reports = tools.map(name => ({ pkg: '', name: `${name}.groovy`, lines: [{ nr: line(name), covered: true }] }))
   const sources = merge(repoRoot, [], reports, {}, () => '')
   assert.deepEqual([...sources.keys()].sort(), tools.map(name => `tools/${name}.groovy`))
@@ -207,6 +207,13 @@ test('a method without an instruction counter did not run, and only an initialis
   for (const kind of [undefined, 'statement', 'Static']) {
     assert.equal(initialiserRan({ kind, statics: [] }, ran), false, `kind ${kind}`)
   }
+})
+
+test('a compiled interface without executable lines still accounts for its source', () => {
+  const xml = '<report><package name="structuredoctor"><class name="structuredoctor/Port" sourcefilename="Ports.groovy"/>' +
+    '<sourcefile name="Ports.groovy"/></package></report>'
+  assert.deepEqual(parseJacoco(xml), [{ pkg: 'structuredoctor', name: 'Ports.groovy',
+    lines: [], classes: [{ name: 'structuredoctor/Port', ran: [] }] }])
 })
 
 test('only a line of nothing but syntax is filtered', () => {
@@ -270,6 +277,15 @@ test('an initialiser JaCoCo saw run is in the generic report, covered', () => {
   assert.equal(outside.get(productOrigin.path).get(productOrigin.line), false)
 })
 
+test('ConstantValue proof suppresses only the corresponding AST fallback, never measured instructions', () => {
+  const path = 'confluence/userMacroDeepScan.groovy'
+  const reports = [{ pkg: '', name: 'userMacroDeepScan.groovy', whole: true, lines: [{ nr: 18, covered: false }],
+    constants: new Map([['Uma', new Set(['FOLDED', 'MEASURED'])]]) }]
+  const statements = { [path]: '16 static Uma field=FOLDED\n17 static Uma field=RUNTIME\n18 static Uma field=MEASURED\n' }
+  const merged = merge(repoRoot, [], reports, statements, text => text)
+  assert.deepEqual([...merged.get(path)], [[17, false], [18, false]])
+})
+
 test('a shared line is covered when either endpoint covered it', () => {
   const built = buildAll(repoRoot)
   const [jira, confluence] = CUTS.map(cut => built.find(result => result.output === cut.output))
@@ -294,6 +310,32 @@ test('a shared line is covered when either endpoint covered it', () => {
     ], {}, () => '')
     assert.equal(sources.get(inJira.origin.path).get(inJira.origin.line), order[0] || order[1])
   }
+})
+
+test('the report command imports reconciled outcomes and refuses an incomplete source inventory', t => {
+  const dir = scratchDir()
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const build = buildAll(repoRoot).find(item => item.output.endsWith('/confluenceDCspaceInfo.groovy'))
+  const nr = lineWhere(build, 1, Infinity, text => text.includes('return rows.isEmpty() ?'))
+  const origin = build.origins[nr - 1]
+  const name = 'confluenceDCspaceInfo.groovy'
+  const report = join(dir, 'jacoco.xml')
+  const result = join(dir, 'groovy.xml')
+  const inventory = join(dir, 'sources.txt')
+  writeFileSync(report, `<report><package name=""><class name="Rows" sourcefilename="${name}">` +
+    '<counter type="BRANCH" missed="1" covered="1"/></class>' +
+    `<sourcefile name="${name}"><line nr="${nr}" mi="2" ci="2" mb="1" cb="1"/></sourcefile></package></report>`)
+  const branches = [{ source: name, owner: 'Rows', method: 'first()Ljava/util/Map;', shape: 'a'.repeat(64),
+    instruction: 2, line: nr, hits: [false, true] }]
+  writeFileSync(`${report}.branches`, JSON.stringify(branches))
+  const args = ['report', result, `whole:${build.output}=${report}`, `branch:whole:${build.output}=${report}`]
+  run(args, repoRoot, () => {})
+  const original = readFileSync(result, 'utf8')
+  assert.ok(original.includes(`<file path="${origin.path}">`))
+  assert.ok(original.includes(`lineNumber="${origin.line}" covered="true" branchesToCover="2" coveredBranches="1"`))
+  writeFileSync(inventory, `${origin.path}\n`)
+  expectFailure(() => run([...args, `inventory=${inventory}`], repoRoot, () => {}), /missing whole Groovy reference/)
+  assert.equal(readFileSync(result, 'utf8'), original)
 })
 
 test('writes generic coverage sorted by path and line, escaped', () => {

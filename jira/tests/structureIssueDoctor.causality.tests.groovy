@@ -1,3 +1,4 @@
+import groovy.transform.TypeChecked
 import structuredoctor.CausalContext
 import structuredoctor.CausalEdge
 import structuredoctor.CausalEdgeType
@@ -129,6 +130,33 @@ try {
     duplicateEdgeRejected = true
 }
 ok('duplicate causal edge type is rejected', duplicateEdgeRejected)
+
+@TypeChecked
+void verifyIdentityAndEvidenceBoundaries(CoreCausalityEngine engine) {
+    CausalEdge observation = new CausalEdge(id: 'generator-row', type: CausalEdgeType.GENERATOR_TO_OCCURRENCE,
+        fromId: 'generator-21', toId: 'row-341', evidenceId: 'forest-7', present: true)
+    CausalContext context = new CausalContext(findingId: 'duplicate-341')
+    CausalClaim partial = engine.claim(context.copyWith(edges: [observation]))
+    assert partial.grade == EvidenceGrade.POSSIBLE_CAUSE
+    assert partial.requirements.isEmpty()
+    assert partial.edgeIds == ['generator-row']
+    assert partial.presentEvidence == ['forest-7']
+    assert partial.missingEvidence == ['AUTOMATION_TO_JIRA_DATA', 'JIRA_DATA_TO_GENERATOR', 'OCCURRENCE_TO_FINDING']
+    assert partial.blockers == ['automation-audit-coverage']
+
+    List<CausalEdge> invalid = [null, observation.copyWith(type: null), observation.copyWith(id: ' '),
+        observation.copyWith(fromId: null), observation.copyWith(toId: ' ')]
+    for (CausalEdge bad : invalid) {
+        try {
+            engine.claim(context.copyWith(edges: Collections.singletonList(bad)))
+            assert false: 'An edge with incomplete identity must not become evidence'
+        } catch (IllegalArgumentException rejection) {
+            assert rejection.message == 'causal edge identity is incomplete'
+        }
+    }
+}
+
+verifyIdentityAndEvidenceBoundaries(engine)
 
 File causalFixture = new File(System.getProperty('repoRoot', '.'),
     'jira/tests/fixtures/structuredoctor/causality-scenarios.json')

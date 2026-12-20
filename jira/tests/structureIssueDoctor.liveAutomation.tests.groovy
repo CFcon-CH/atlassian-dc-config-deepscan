@@ -90,4 +90,22 @@ int projectReads = 0
 ruleService.getRules = { context, project -> projectReads++; [] }
 assert provider.readRules(scope.copyWith(projectIds: (1L..101L).toList())).state == ReadState.INCOMPLETE
 assert projectReads == 100
+// An empty page is definitive only when the service also reports total zero.
+Instant started = Instant.now()
+auditService.getItems = { context, filter, offset, limit ->
+    assert context.is(tenant)
+    assert filter.ruleId == 9001L
+    assert offset == 0L && limit == 50L
+    [items: [], total: 0L]
+}
+auditService.getItem = { context, filter, id ->
+    assert false: 'An empty audit page must not request execution details'
+}
+def emptyAudit = new DcAutomationProvider(connection, filterFactory).readAudit(request)
+Instant finished = Instant.now()
+assert emptyAudit.complete() && emptyAudit.value.empty
+assert emptyAudit.coverage.actual == 30L
+Instant upperBound = (Instant) filters.last()[2]
+assert !upperBound.isBefore(started) && !upperBound.isAfter(finished)
+assert filters.last() == [9001L, upperBound.minusSeconds(30L * 86400L), upperBound]
 println 'PASS: live Automation contract assertions'

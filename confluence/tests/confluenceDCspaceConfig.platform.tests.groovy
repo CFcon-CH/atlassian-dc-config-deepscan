@@ -179,21 +179,28 @@ final class SpaceConfigPlatformSuite {
             .getDeclaredConstructor().newInstance())
         unavailableIsNotMissing(endpoint, fixture)
         readableCatalogDistinguishesMissingAndPresent(endpoint, fixture)
+        spaceIdentitySurvivesMissingReadExecutor(endpoint, fixture)
         estatePreservesReadableColumns(endpoint, fixture)
         estateKeepsStoredColumnsAndJournalDiagnostics(endpoint, fixture)
+        spaceHtmlDistinguishesJournalFromReportData(endpoint, fixture)
         estateOmitsCappedColumnsRatherThanShowingZero(endpoint, fixture)
         postInventoryDoesNotEnterWritePath(endpoint, fixture)
         postInventoryDistinguishesInfrastructureFailures(endpoint, fixture)
         minimalReportDistinguishesAbsentAndUnmeasured(endpoint, fixture)
+        minimalReportFormatsCarryTheSelectedSpace(endpoint, fixture)
         parentPickerUsesCurrentPages(endpoint, fixture)
+        parentPickerBoundsIndexReadsAndResults(endpoint, fixture)
+        pickerValidationDoesNotResolveWriteServices(endpoint, fixture)
         parentPickerDistinguishesExactLookupAndIndexFailures(endpoint, fixture)
         exportedLookupDoesNotTurnInvalidOverviewIntoEmptyResult(endpoint, fixture)
         propertyValuesRespectAttributionAndRedaction(endpoint, fixture)
+        propertyQueryFailureDoesNotEraseReadableStores(endpoint, fixture)
         cappedPropertyReadsKeepRealRows(endpoint, fixture)
         csvKeepsPartialReadsExplicit(endpoint, fixture)
         minimalExportDistinguishesUnreadCatalogueFromAbsentSelection(endpoint, fixture)
         minimalExportRejectsUnverifiedOverview(endpoint, fixture)
-        minimalExportSavesOnlyItsOverview(endpoint, fixture)
+        minimalExportSavesOnlyItsOverview(endpoint, fixture, false)
+        minimalExportSavesOnlyItsOverview(endpoint, fixture, true)
         minimalExportCreatesOrRejectsOverview(endpoint, fixture, true)
         minimalExportCreatesOrRejectsOverview(endpoint, fixture, false)
         for (FullExport result : FullExport.values()) fullExportRequiresReadbackAndCommit(endpoint, fixture, result)
@@ -241,6 +248,27 @@ final class SpaceConfigPlatformSuite {
         assert permissions.get('state') == 'unreadable'
         assert permissions.get('diagnostics').toString().contains('spacepermissions')
         assertFinished(present)
+    }
+
+    private static void spaceIdentitySurvivesMissingReadExecutor(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        Space available = new Space('DOC')
+        available.setId(17L)
+        available.setName('Directory name')
+        Components components = new Components()
+        components.values.put(SpaceService, { String key ->
+            assert key == 'DOC'
+            return { -> available } as SpaceLocator
+        } as SpaceService)
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json'], '', components), 200)
+        Map<?, ?> identity = (Map<?, ?>) report.get('space')
+        assert identity.get('key') == 'DOC' && identity.get('id') == '17' && identity.get('name') == 'Directory name'
+        List<Map<?, ?>> sections = (List<Map<?, ?>>) report.get('sections')
+        for (String kind : ['spaceDetails', 'spacePermissions', 'spaceProperties']) {
+            Map<?, ?> section = sections.find { Map<?, ?> item -> item.get('kind') == kind }
+            assert section.get('state') == 'unreadable'
+        }
+        Map<?, ?> properties = sections.find { Map<?, ?> item -> item.get('kind') == 'spaceProperties' }
+        assert properties.get('diagnostics').toString().contains('none of the three property tables')
     }
 
     private static Components services(ReadOnly executor) {
@@ -307,6 +335,36 @@ final class SpaceConfigPlatformSuite {
         assertFinished(executor)
     }
 
+    private static void spaceHtmlDistinguishesJournalFromReportData(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        for (String state : ['stored', 'invalid', 'unavailable']) {
+            ReadOnly executor = new ReadOnly(database(true))
+            Components components = services(executor)
+            List<String> reads = new ArrayList<String>()
+            if (state != 'unavailable') {
+                PluginSettings journal = [get: { String key ->
+                    reads.add(key)
+                    return state == 'invalid' ? 'unreadable stored text' :
+                        '{"product":"confluence","key":"DOC","exportedAt":"2026-12-20T00:00:00Z",' +
+                        '"spaceKey":"DOC","title":"Saved snapshot","parentTitle":"Reports & Notes"}'
+                }, put: { String key, Object value -> throw new AssertionError('Journal is read-only here') }] as PluginSettings
+                components.values.put(PluginSettingsFactory, [createGlobalSettings: { -> journal }] as PluginSettingsFactory)
+            }
+            RestFixture.Reply reply = sendRequest(endpoint, fixture, 'GET', [space: 'DOC'], '', components)
+            assert reply.status() == 200 && reply.type().startsWith('text/html')
+            String html = reply.entity().toString()
+            assert html.contains('Documentation &amp; Operations')
+            if (state == 'stored') {
+                assert html.contains('Last export:') && html.contains('Reports &amp; Notes')
+            } else {
+                assert html.contains('The export log could not be read, so an earlier export is not shown')
+                assert !html.contains('Reports &amp; Notes')
+                if (state == 'invalid') assert html.contains('the stored value is not valid JSON')
+            }
+            assert reads == (state == 'unavailable' ? [] : ['cfcon.cfgexport.confluence.DOC'])
+            assertFinished(executor)
+        }
+    }
+
     private static void estateOmitsCappedColumnsRatherThanShowingZero(CustomEndpointDelegate endpoint, RestFixture fixture) {
         ReadOnly executor = new ReadOnly(database(true, 'estate.sql', 'minimal.sql', 'properties.sql', 'estate-side-cap.sql'))
         RestFixture.Reply reply = sendRequest(endpoint, fixture, 'GET', [:], '', services(executor))
@@ -355,7 +413,8 @@ final class SpaceConfigPlatformSuite {
         Map<?, ?> result = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), 200)
         assert result.get('ok') == true
         assert result.get('action') == 'spaces'
-        assert result.get('spaces') == [[key: 'API', name: 'API Team'], [key: 'DOC', name: 'Documentation & Operations']]
+        assert result.get('spaces') == [[key: 'NO-NAME', name: 'NO-NAME'],
+            [key: 'API', name: 'API Team'], [key: 'DOC', name: 'Documentation & Operations']]
         assert result.get('truncated') == false
         assert result.get('order') == 'space name, then space key'
         assert components.requested == [TransactionalExecutorFactory]
@@ -376,6 +435,11 @@ final class SpaceConfigPlatformSuite {
         ReadOnly incompatible = new ReadOnly(DriverManager.getConnection('jdbc:h2:mem:picker-catalogue;DATABASE_TO_LOWER=TRUE'))
         assertPickerFailure(endpoint, fixture, request, services(incompatible), 'The table spaces does not carry the columns')
         assertFinished(incompatible)
+
+        ReadOnly failedQuery = new ReadOnly(DriverManager.getConnection('jdbc:h2:mem:picker-query;DATABASE_TO_LOWER=TRUE'))
+        loadFixture(failedQuery.connection, 'picker-query-failure.sql')
+        assertPickerFailure(endpoint, fixture, request, services(failedQuery), 'The statement failed:')
+        assertFinished(failedQuery)
     }
 
     private static void assertPickerFailure(CustomEndpointDelegate endpoint, RestFixture fixture, String request,
@@ -407,6 +471,63 @@ final class SpaceConfigPlatformSuite {
         assert ((Map<?, ?>) values.get('appMacros')).get('state') == 'notMeasured'
         assert ((Map<?, ?>) report.get('macroScan')).get('state') == 'failed'
         assertFinished(executor)
+    }
+
+    private static void minimalReportFormatsCarryTheSelectedSpace(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        Map<String, String> query = [space: 'DOC', report: 'minimal', format: 'csv']
+        ReadOnly csvDb = new ReadOnly(database(true, 'minimal.sql'))
+        RestFixture.Reply csv = sendRequest(endpoint, fixture, 'GET', query, '', services(csvDb))
+        assert csv.status() == 200 && csv.type().startsWith('text/csv')
+        List<String> lines = csv.entity().toString().readLines()
+        assert lines.size() == 2
+        assert lines[1].contains('Documentation & Operations') && lines[1].contains('Reference material')
+        assertFinished(csvDb)
+
+        query.put('format', 'html')
+        ReadOnly htmlDb = new ReadOnly(database(true, 'minimal.sql'))
+        RestFixture.Reply html = sendRequest(endpoint, fixture, 'GET', query, '', services(htmlDb))
+        assert html.status() == 200 && html.type().startsWith('text/html')
+        assert html.entity().toString().contains('<h1>Confluence spaces, minimal report</h1>')
+        assert html.entity().toString().contains('Documentation &amp; Operations')
+        assert html.entity().toString().contains('Reference material')
+        assertFinished(htmlDb)
+
+        Components missing = new Components()
+        Map<?, ?> failed = json(sendRequest(endpoint, fixture, 'GET', query, '', missing), 500)
+        assert failed.get('ok') == false && !failed.containsKey('spaces')
+        assert failed.get('error').toString().contains('failed read, not an instance without spaces')
+    }
+
+    private static void pickerValidationDoesNotResolveWriteServices(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        List<String> requests = [
+            '{"action":"pages","query":"Guide"}',
+            '{"action":"pages","spaceKey":"DOC","query":" x "}',
+            '{"action":"exported","parentPageId":"42"}',
+            '{"action":"exported","spaceKey":"DOC","parentPageId":"wrong"}',
+        ]
+        List<String> reasons = ['No space was selected', 'characters of the page title',
+                                'No space was selected', 'is not a page ID']
+        Components components = new Components()
+        for (int index = 0; index < requests.size(); index++) {
+            Map<?, ?> refusal = json(sendRequest(endpoint, fixture, 'POST', [:], requests[index], components), 400)
+            assert refusal.get('stage') == (index < 2 ? 'pages' : 'exported') && refusal.get('written') == false
+            assert refusal.get('error').toString().contains(reasons[index])
+            assert components.requested.isEmpty()
+        }
+
+        components.failures.put(PageService, new IllegalStateException('fixture page service unavailable'))
+        Map<?, ?> pages = json(sendRequest(endpoint, fixture, 'POST', [:],
+            '{"action":"pages","spaceKey":"DOC","query":"Guide"}', components), 500)
+        assert pages.get('stage') == 'pages' && pages.get('written') == false && !pages.containsKey('pages')
+        assert pages.get('error').toString().contains('fixture page service unavailable')
+        assert components.requested == [PageService]
+
+        components.requested.clear()
+        Map<?, ?> exported = json(sendRequest(endpoint, fixture, 'POST', [:],
+            '{"action":"exported","spaceKey":"DOC","parentPageId":"42"}', components), 500)
+        assert exported.get('stage') == 'exported' && exported.get('written') == false && !exported.containsKey('exports')
+        assert exported.get('error').toString().contains('fixture page service unavailable')
+        assert components.requested == [PageService]
     }
 
     private static Page page(long id, String key, String title) {
@@ -460,6 +581,39 @@ final class SpaceConfigPlatformSuite {
         assert result.get('truncated') == false
         assert exactTitles == ['Design Guide']
         assert readIds == [11L, 12L, 10L, 13L, 14L, 13L]
+        assert components.requested == [PageService, SearchManager]
+    }
+
+    private static void parentPickerBoundsIndexReadsAndResults(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        List<Long> readIds = new ArrayList<Long>()
+        PageService pages = [
+            getTitleAndSpaceKeyPageLocator: { String key, String title ->
+                assert key == 'DOC' && title == 'Guide'
+                return { -> null } as PageLocator
+            },
+            getIdPageLocator: { long id ->
+                readIds.add(id)
+                String title = String.format(Locale.ROOT, 'Guide %03d', id)
+                return { -> page(id, 'DOC', title) } as PageLocator
+            }] as PageService
+        String idField = SearchFieldMappings.CONTENT_ID.name
+        SearchManager search = [scan: { List<Index> indexes, SearchQuery query, Set<String> fields,
+                                        Consumer<Map<String, String[]>> hits ->
+            assert indexes == [Index.CONTENT] && fields == ([idField] as Set<String>)
+            for (int id = 102; id >= 1; id--) {
+                hits.accept([(idField): [Integer.toString(id)] as String[]])
+            }
+            return 102L
+        }] as SearchManager
+        Components components = new Components()
+        components.values.put(PageService, pages)
+        components.values.put(SearchManager, search)
+        Map<?, ?> result = json(sendRequest(endpoint, fixture, 'POST', [:],
+            '{"action":"pages","spaceKey":"DOC","query":"Guide"}', components), 200)
+        assert result.get('truncated') == true
+        assert readIds == (102..3).collect { int id -> Long.valueOf(id) }
+        List<Map<?, ?>> matches = (List<Map<?, ?>>) result.get('pages')
+        assert matches.collect { Map<?, ?> row -> row.get('id') } == (3..27).collect { int id -> Integer.toString(id) }
         assert components.requested == [PageService, SearchManager]
     }
 
@@ -579,6 +733,22 @@ final class SpaceConfigPlatformSuite {
             }
             assertFinished(executor)
         }
+    }
+
+    private static void propertyQueryFailureDoesNotEraseReadableStores(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        ReadOnly executor = new ReadOnly(database(true, 'property-query-failure.sql'))
+        Components components = services(executor)
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json'], '', components), 200)
+        List<Map<?, ?>> sections = (List<Map<?, ?>>) report.get('sections')
+        Map<?, ?> properties = sections.find { Map<?, ?> section -> section.get('kind') == 'spaceProperties' }
+        List<Map<?, ?>> entries = (List<Map<?, ?>>) properties.get('children')
+        assert entries.collect { Map<?, ?> item -> item.get('label') } == ['readable.key']
+        assert propertyField(entries, 'readable.key', 'Stored in').get('value') == 'Bandana'
+        assert propertyField(entries, 'readable.key', 'Value').get('state') == 'redacted'
+        List<?> diagnostics = (List<?>) properties.get('diagnostics')
+        assert diagnostics.any { Object diagnostic -> diagnostic.toString().startsWith('Plugin settings: The statement failed:') }
+        assert properties.get('notes').toString().contains('not everything this space carries')
+        assertFinished(executor)
     }
 
     private static void cappedPropertyReadsKeepRealRows(CustomEndpointDelegate endpoint, RestFixture fixture) {
@@ -704,7 +874,8 @@ final class SpaceConfigPlatformSuite {
         }
     }
 
-    private static void minimalExportSavesOnlyItsOverview(CustomEndpointDelegate endpoint, RestFixture fixture) {
+    private static void minimalExportSavesOnlyItsOverview(CustomEndpointDelegate endpoint, RestFixture fixture,
+                                                          boolean commitFails) {
         String initial = '<p>Keep this operator note.</p>'
         Page overview = page(42L, 'DOC', 'Overview')
         overview.setVersion(3)
@@ -720,6 +891,7 @@ final class SpaceConfigPlatformSuite {
         }] as SpaceService
         ReadOnly read = new ReadOnly(database(true, 'minimal.sql'))
         RecordingTransaction transaction = new RecordingTransaction(read)
+        transaction.failCommit = commitFails
         PageManager manager = [saveContentEntity: { ContentEntityObject updated, ContentEntityObject original, SaveContext context ->
             assert transaction.active
             assert updated.is(overview) && !original.is(overview)
@@ -734,7 +906,16 @@ final class SpaceConfigPlatformSuite {
         components.values.put(SpaceService, noSpaceCreation)
         components.values.put(TransactionTemplate, transaction)
         String request = '{"action":"minimal","spaceKey":"DOC","parentPageId":"42","keys":["DOC","GONE"]}'
-        Map<?, ?> answer = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), 200)
+        Map<?, ?> answer = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), commitFails ? 500 : 200)
+        if (commitFails) {
+            assert answer.get('stage') == 'transaction' && answer.get('written') == false
+            assert answer.get('error').toString().contains('fixture rejected commit after callback')
+            assert answer.get('error').toString().contains('Check the overview page before exporting again')
+            assert transaction.committed == 0 && transaction.rejected == 1 && savedStorage.size() == 1
+            assert readIds == [42L, 42L, 42L]
+            assertFinished(read)
+            return
+        }
         assert answer.get('written') == true && answer.get('action') == 'minimal'
         assert answer.get('parentPageId') == '42' && answer.get('parentAction') == 'found'
         assert answer.get('keys') == ['DOC'] && answer.get('missing') == ['GONE']
@@ -1134,6 +1315,13 @@ final class SpaceConfigPlatformSuite {
         assert ((Map<?, ?>) unchanged.get('overview')).get('state') == 'unchanged'
         assert unchanged.get('counts') == [added: 0, present: 1, skipped: 2, unread: 0, unconfirmed: 0]
         assert transaction.committed == 2 && transaction.rejected == 0 && writes.size() == 1
+
+        transaction.failCommit = true
+        Map<?, ?> unconfirmed = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), 500)
+        assert unconfirmed.get('stage') == 'transaction' && unconfirmed.get('written') == false
+        assert unconfirmed.get('error').toString().contains('fixture rejected commit after callback')
+        assert unconfirmed.get('error').toString().contains('Check the overview page before rebuilding again')
+        assert transaction.committed == 2 && transaction.rejected == 1 && writes.size() == 1
     }
 
     private static void rebuildRejectsWrongSpaceOrUnreadableChildren(CustomEndpointDelegate endpoint, RestFixture fixture) {

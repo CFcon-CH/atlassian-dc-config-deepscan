@@ -104,6 +104,11 @@ check('whole decimals become longs', CoreCanonical.normalize(new BigDecimal('3.0
 check('fractional decimals drop trailing zeros', CoreCanonical.normalize(new BigDecimal('2.50')),
     new BigDecimal('2.5'))
 check('finite doubles are decimals', CoreCanonical.normalize(0.25d), new BigDecimal('0.25'))
+check('primitive Jira metadata keeps byte and short numbers integral',
+    CoreCanonical.canonicalJson([priority: (byte) 2, rank: (short) 320]), '{"priority":2,"rank":320}')
+fails('negative integral overflow', IllegalArgumentException, 'integral value exceeds signed long range') {
+    CoreCanonical.normalize(new BigInteger('-9223372036854775809'))
+}
 fails('decimal overflow', IllegalArgumentException, 'integral value exceeds signed long range') {
     CoreCanonical.normalize(new BigDecimal('1E+30'))
 }
@@ -111,6 +116,27 @@ fails('decimal overflow', IllegalArgumentException, 'integral value exceeds sign
 // Read results and their coverage refuse impossible states.
 fails('negative coverage request', IllegalArgumentException, 'requested must not be negative') {
     Coverage.bounded(-1L, 0L, false, null, null)
+}
+[-1L, 3L].each { long actual ->
+    fails('impossible read count ' + actual, IllegalArgumentException, 'actual must be between zero and requested') {
+        Coverage.bounded(2L, actual, false, null, null)
+    }
+}
+ok('complete bounded count is sufficient evidence',
+    ReadResult.complete(['a'], Coverage.bounded(1L, 1L, false, null, null)).complete())
+ok('a short read is not complete even when the provider claims completion',
+    !ReadResult.complete(['a'], Coverage.bounded(2L, 1L, false, null, null)).complete())
+fails('missing evidence source', IllegalArgumentException, 'source is required') {
+    new EvidenceRequirement(null, 'h1', true)
+}
+fails('missing evidence fingerprint', IllegalArgumentException, 'fingerprint is required') {
+    new EvidenceRequirement('structure:9', null, true)
+}
+fails('missing failure reason', IllegalArgumentException, 'non-complete reads require a reason') {
+    ReadResult.failed(null)
+}
+fails('blank incomplete reason', IllegalArgumentException, 'non-complete reads require a reason') {
+    ReadResult.incomplete(['a'], ' ')
 }
 fails('blank evidence source', IllegalArgumentException, 'source is required') {
     new EvidenceRequirement(' ', 'h1', true)

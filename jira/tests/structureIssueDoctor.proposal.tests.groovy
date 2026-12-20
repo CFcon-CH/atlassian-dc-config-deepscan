@@ -378,6 +378,37 @@ void checkImpactBoundaries(CoreImpactSimulator simulator, SimulationRequest requ
 
 checkImpactBoundaries(simulator, safeRequest)
 
+// Removing the permanently stored row is safe only after a specific opt-in.
+SimulationRequest permanentRemoval = safeRequest.copyWith(
+    beforeSnapshot: beforeSnapshot.copyWith(occurrences: beforeSnapshot.occurrences + permanent),
+    repairPackage: permanentPackage, selectedPermanentRowIds: ['permanent-1'])
+ImpactResult authorizedRemoval = simulator.simulate(permanentRemoval)
+check('explicit approval clears the removal blocker', authorizedRemoval.blockers, [])
+check('the exact approved row is removed', authorizedRemoval.removed, ['remove-1', 'remove-2', 'permanent-1'])
+ImpactResult retainedPermanent = simulator.simulate(permanentRemoval.copyWith(
+    afterSnapshot: afterSnapshot.copyWith(occurrences: afterSnapshot.occurrences + permanent),
+    selectedPermanentRowIds: []))
+check('an unchanged permanent row does not require opt-in', retainedPermanent.blockers, [])
+check('the permanent row survives without opt-in', retainedPermanent.unchanged, ['keep-1', 'keep-2', 'permanent-1'])
+
+IssueRelationSnapshot revisedIssue = beforeSnapshot.relations.find { it.issueId == 1000L }
+StructureSnapshot unloadedHierarchy = beforeSnapshot.copyWith(hierarchy: null)
+check('unavailable hierarchy has no planning fingerprint', unloadedHierarchy.planningFingerprint(), null)
+ProposalPlan withoutHierarchy = planner.plan(unloadedHierarchy, duplicates, groupOneSelection,
+    { StructureSnapshot ignored -> throw new AssertionError('cannot read proposals without usable evidence') } as ProposalSource)
+check('unavailable hierarchy produces no packages', withoutHierarchy.packages, [])
+check('unavailable hierarchy cannot produce a complete plan', withoutHierarchy.complete, false)
+
+StructureSnapshot unversionedIssue = beforeSnapshot.copyWith(relations: beforeSnapshot.relations.collect {
+    it.issueId == revisedIssue.issueId ? it.copyWith(revisions: [links: 'links-r1']) : it
+})
+ProposalPlan fallbackRevision = planner.plan(unversionedIssue, duplicates, groupOneSelection,
+    new FakeProposalSource(result: ReadResult.complete([sharedGeneratorCandidate])))
+EvidenceRequirement jiraRevision = fallbackRevision.packages[0].requirements.find { it.source == 'jira-issue:1000' }
+check('link-only revision still becomes a required issue dependency', jiraRevision.required, true)
+check('dependency is tied to the available revisions', jiraRevision.fingerprint,
+    structuredoctor.CoreCanonical.sha256([links: 'links-r1']))
+
 File proposalFixture = new File(System.getProperty('repoRoot', '.'),
     'jira/tests/fixtures/structuredoctor/proposal-scenarios.json')
 ok('proposal scenarios fixture exists', proposalFixture.isFile())

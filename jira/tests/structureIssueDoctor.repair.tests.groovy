@@ -1,12 +1,14 @@
 import structuredoctor.Confirmation
 import structuredoctor.CoreRepairCoordinator
 import structuredoctor.DisabledRepairInfrastructure
+import structuredoctor.DoctorAnalysis
 import structuredoctor.DoctorRepairApplication
 import structuredoctor.EvidenceRequirement
 import structuredoctor.ImpactResult
 import structuredoctor.LiveRepairInfrastructure
 import structuredoctor.MutationDisposition
 import structuredoctor.OperationState
+import structuredoctor.ProposalPlan
 import structuredoctor.RepairApplyRequest
 import structuredoctor.RepairAvailability
 import structuredoctor.RepairCapability
@@ -412,6 +414,112 @@ Set<List<OperationState>> allowed = [
         ok('allowed transition ' + transition, allowed.contains(transition))
     }
 }
+
+// Refuse drift after obtaining the lock, without journaling or touching the plan.
+[
+    [refresh: [impact: null], blockers: ['repair-refresh']],
+    [repair: [id: 'replacement'], blockers: ['package-id']],
+    [repair: [affectedIssueIds: [1000L, 1001L]], blockers: ['affected-issues']],
+    [repair: [selectable: false], blockers: ['repair-package']],
+    [repair: [blockers: ['proposal-incomplete']], blockers: ['repair-package']],
+    [refresh: [impact: safeImpact.copyWith(complete: false, safeToApply: false)], blockers: ['impact']],
+    [refresh: [impact: safeImpact.copyWith(safeToApply: false)], blockers: ['impact']],
+    [refresh: [currentFingerprints: [:]], blockers: fingerprints.keySet().sort().collect { 'stale:' + it }]
+].each { scenario ->
+    FakeRepairInfrastructure infra = infrastructureFor()
+    if (scenario.repair) {
+        infra.refreshed = infra.refreshed.copyWith(repairPackage: structurePackage.copyWith(scenario.repair))
+    } else {
+        infra.refreshed = infra.refreshed.copyWith(scenario.refresh)
+    }
+    RepairCoordinatorResult result = new CoreRepairCoordinator(infra).apply(requestFor())
+    check('refresh refuses drift ' + scenario.blockers, [result.status, result.code, result.blockers],
+        [409, 'STALE_PLAN', scenario.blockers])
+    check('fresh read is isolated from writing', [infra.refreshCalls, infra.lockedIssueIds, infra.order],
+        [1, [1000L], []])
+}
+
+[null, requestFor().copyWith(operationId: null), requestFor('not-a-uuid'),
+    requestFor().copyWith(structureId: 0L), requestFor().copyWith(repairPackageId: ''),
+    requestFor().copyWith(actorKey: ''), requestFor().copyWith(expectedFingerprints: null),
+    requestFor().copyWith(affectedIssueIds: null)].eachWithIndex { request, int index ->
+    FakeRepairInfrastructure infra = infrastructureFor()
+    try {
+        new CoreRepairCoordinator(infra).apply(request)
+        assert false: 'invalid request reached the journal boundary'
+    } catch (IllegalArgumentException rejected) {
+        check('invalid repair request ' + index, rejected.message,
+            index < 3 ? 'valid operationId is required' : 'repair request is incomplete')
+    }
+    check('invalid input does not read or write', [infra.findCalls, infra.refreshCalls, infra.order], [0, 0, []])
+}
+
+FakeRepairInfrastructure recovery = infrastructureFor()
+CoreRepairCoordinator recoveryCoordinator = new CoreRepairCoordinator(recovery)
+String pendingId = pending.operation.operationId
+check('missing journal entry is not found by status', recoveryCoordinator.status(pendingId, 'synthetic-admin').code,
+    'OPERATION_NOT_FOUND')
+check('missing journal entry cannot be resumed', recoveryCoordinator.resume(pendingId, 'synthetic-admin').code,
+    'OPERATION_NOT_FOUND')
+recovery.journal[pendingId] = pending.operation
+RepairCoordinatorResult wrongActor = recoveryCoordinator.resume(pendingId, 'another-admin')
+check('wrong actor cannot resume or see the journal entry', [wrongActor.status, wrongActor.code, wrongActor.operation],
+    [403, 'OPERATION_ACTOR_MISMATCH', null])
+RepairApplyRequest changedRequest = requestFor(pendingId, structurePackage, fingerprints + ['structure:9': 'new'])
+check('pending operation rejects changed request before lock', recoveryCoordinator.apply(changedRequest).code,
+    'OPERATION_ID_CONFLICT')
+FakeRepairInfrastructure lockRace = infrastructureFor()
+lockRace.racedOperation = pending.operation
+check('pending operation rejects changed request discovered inside lock',
+    new CoreRepairCoordinator(lockRace).apply(changedRequest).code, 'OPERATION_ID_CONFLICT')
+check('neither conflict runs recovery', [recovery.verifyCalls, lockRace.verifyCalls, recovery.order, lockRace.order],
+    [0, 0, [], []])
+
+FakeRepairInfrastructure unknownLock = infrastructureFor()
+unknownLock.lockFailure = 'coordination service unavailable'
+RepairCoordinatorResult lockResult = new CoreRepairCoordinator(unknownLock).apply(requestFor())
+check('uncategorized lock failure returns bounded diagnostic', [lockResult.code, lockResult.blockers, unknownLock.order],
+    ['LOCK_UNAVAILABLE', ['LOCK_UNAVAILABLE'], []])
+
+FakeRepairInfrastructure failedRestore = infrastructureFor()
+failedRestore.verification = [VerificationDisposition.MISMATCH, VerificationDisposition.MISMATCH]
+RepairCoordinatorResult restoreResult = new CoreRepairCoordinator(failedRestore).apply(requestFor())
+check('restore receipt without matching read-back is not rollback success',
+    [restoreResult.status, restoreResult.operation.state, failedRestore.restoreCalls, failedRestore.verifyCalls],
+    [500, OperationState.MANUAL_RECOVERY_REQUIRED, 1, 2])
+check('failed rollback verification is journaled', failedRestore.journal[restoreResult.operation.operationId].state,
+    OperationState.MANUAL_RECOVERY_REQUIRED)
+
+FakeRepairInfrastructure payloadInfra = infrastructureFor()
+DoctorRepairApplication payloadApplication = new DoctorRepairApplication(payloadInfra)
+[null, disabledPayload + [confirmStructureChange: 'true'], disabledPayload + [confirmJiraDataChange: 1]].eachWithIndex {
+    payload, int index ->
+    try {
+        payloadApplication.apply(payload, 'synthetic-admin')
+        assert false: 'payload should have been rejected'
+    } catch (IllegalArgumentException rejected) {
+        check('invalid confirmation payload ' + index, rejected.message, index == 0 ?
+            'Apply request contains missing or unsupported keys' : 'Apply confirmations must be boolean')
+    }
+}
+def registerPackage = { RepairPackage pkg ->
+    payloadApplication.registerPlan(new DoctorAnalysis(snapshotId: 'analysis-1', structureId: 9L),
+        new ProposalPlan(packages: [pkg]))
+}
+Map<String, Object> payload = disabledPayload + [repairPackageId: structurePackage.id]
+registerPackage(structurePackage.copyWith(requirements: structurePackage.requirements +
+    new EvidenceRequirement('structure:9', 'conflicting', true)))
+RepairCoordinatorResult conflict = payloadApplication.apply(payload, 'synthetic-admin')
+check('contradictory server evidence is refused before refresh', [conflict.status, conflict.code, conflict.blockers],
+    [409, 'CONFLICTING_REQUIREMENTS', ['structure:9']])
+check('bad payload and conflicting plan do not enter coordinator', [payloadInfra.findCalls, payloadInfra.order], [0, []])
+registerPackage(structurePackage)
+RepairCoordinatorResult unconfirmed = payloadApplication.apply(payload + [confirmStructureChange: false], 'synthetic-admin')
+check('opt-in is required at Apply', [unconfirmed.code, unconfirmed.blockers, payloadInfra.order],
+    ['CONFIRMATION_REQUIRED', ['STRUCTURE_CHANGE'], []])
+RepairCoordinatorResult confirmed = payloadApplication.apply(payload + [confirmJiraDataChange: true], 'synthetic-admin')
+check('valid registered package completes through the application', [confirmed.status, confirmed.operation.state],
+    [200, OperationState.VERIFIED])
 
 File repository = new File(System.getProperty('repoRoot', '.')).canonicalFile
 ['CoreRepairCoordinator.groovy', 'LiveRepairInfrastructure.groovy',

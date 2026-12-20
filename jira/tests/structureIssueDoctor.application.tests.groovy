@@ -228,6 +228,79 @@ check('failed source preserved',
     incomplete.coverage.find { it.source == 'jira-data' }.state, ReadState.FAILED)
 ok('failed source blocks complete analysis', !incomplete.complete)
 
+List<String> validationMessages = [
+    'A positive Structure ID is required', 'A positive Structure ID is required',
+    'Audit days must be 1 to 365', 'Audit days must be 1 to 365'
+]
+int beforeValidation = forestReads
+[null, new AnalyzeRequest(structureId: -1L),
+    new AnalyzeRequest(structureId: 9L, requestedAuditDays: -1),
+    new AnalyzeRequest(structureId: 9L, requestedAuditDays: 366)].eachWithIndex { request, int index ->
+    try {
+        application.analyze(request)
+        assert false: 'invalid analysis request accepted'
+    } catch (IllegalArgumentException rejected) {
+        check('analysis rejects invalid request ' + index, rejected.message, validationMessages[index])
+    }
+}
+check('invalid analysis does not scan the forest', forestReads, beforeValidation)
+
+DoctorApplication withoutCatalog = new DoctorApplication(null, configuration, structures, jira,
+    liveAutomation, fallback, proposals)
+check('missing catalog is unavailable, not empty', withoutCatalog.listStructures().state, ReadState.UNAVAILABLE)
+try {
+    withoutCatalog.analyze(new AnalyzeRequest(structureId: 9L))
+    assert false: 'analysis should require a readable catalog'
+} catch (DoctorBoundaryException rejected) {
+    check('missing catalog prevents analysis', [rejected.status, rejected.message],
+        [503, 'STRUCTURE_CATALOG_UNAVAILABLE'])
+}
+check('missing catalog does not scan the forest', forestReads, beforeValidation)
+
+DoctorApplication withoutHierarchy = new DoctorApplication(structures,
+    new LiveConfigurationDiscovery({ ReadResult.failed('hierarchy refresh failed') }), structures, jira,
+    liveAutomation, fallback, proposals)
+DoctorAnalysis partialHierarchy = withoutHierarchy.analyze(new AnalyzeRequest(structureId: 9L))
+check('hierarchy failure is retained in evidence',
+    partialHierarchy.coverage.find { it.source == 'jira-hierarchy' }.reason, 'hierarchy refresh failed')
+ok('known forest without a readable hierarchy is not safe to plan',
+    !partialHierarchy.snapshot.complete && !partialHierarchy.complete && partialHierarchy.dependencyFingerprint == null)
+
+DoctorApplication cappedForest = new DoctorApplication(structures, configuration,
+    new LiveStructureGateway({ ReadResult.complete([]) }, { long ignored ->
+        ReadResult.incomplete(currentSnapshot, 'forest page boundary reached')
+    }), jira, liveAutomation, fallback, proposals)
+DoctorAnalysis partialForest = cappedForest.analyze(new AnalyzeRequest(structureId: 9L))
+check('partial forest preserves the observed population', partialForest.snapshot.occurrences*.occurrenceId,
+    currentSnapshot.occurrences*.occurrenceId)
+ok('incomplete forest cannot produce complete analysis evidence',
+    !partialForest.snapshot.complete && partialForest.blockers.contains('structure-snapshot'))
+
+Map<String, Object> validPlanBody = [snapshotId: analysis.snapshotId, findingGroupIds: [group.id],
+    retainOccurrenceByGroup: [(group.id): group.occurrences[0].occurrenceId], selectedPermanentRowIds: []]
+[null, validPlanBody + [retainOccurrenceByGroup: []], validPlanBody + [selectedPermanentRowIds: 'row-remove']]
+    .eachWithIndex { payload, int index ->
+        try {
+            DoctorApplication.parsePlanRequest(payload)
+            assert false: 'nonconforming plan accepted'
+        } catch (IllegalArgumentException rejected) {
+            check('bad plan shape ' + index + ' is rejected at the parser', rejected.message, index == 0 ?
+                'Plan request contains missing or unsupported keys' : 'Plan request has invalid value types')
+        }
+    }
+Map<String, Object> optionalInputs = [structureId: '9', issueKeyFilter: '  DEMO-1  ', requestedAuditDays: null,
+    ruleExportRef: ' rules-upload-1 ', auditExportRef: '  ', ruleExportJson: null, auditExportJson: null]
+AnalyzeRequest parsedOptional = DoctorApplication.parseAnalyzeRequest(optionalInputs)
+check('the analysis parser trims references without inventing an audit upload',
+    [parsedOptional.issueKeyFilter, parsedOptional.ruleExportRef, parsedOptional.auditExportRef, parsedOptional.requestedAuditDays],
+    ['DEMO-1', 'rules-upload-1', null, 30])
+try {
+    DoctorApplication.parseAnalyzeRequest(null)
+    assert false: 'missing analysis payload accepted'
+} catch (IllegalArgumentException rejected) {
+    check('missing analysis payload rejected', rejected.message, 'Analyze request contains missing or unsupported keys')
+}
+
 DoctorRenderer renderer = new DoctorRenderer()
 String page = renderer.render(application.listStructures(), analysis, null)
 ok('customer structure name escaped', page.contains('&lt;Portfolio&gt;'))

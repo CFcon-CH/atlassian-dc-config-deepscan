@@ -379,7 +379,7 @@ test('report validates the complete inventory and preserves the last successful 
   const args = ['report', out, whole.at(-1).replace('branch:whole:', 'whole:'), join(dir, 'modules.xml'), ...whole,
     `branch:whole:${macro}=${macroReport}`, `inventory=${inventory}`]
   const report = (paths, ...inputs) => {
-    writeFileSync(inventory, `${paths.join('\n')}\n`)
+    writeFileSync(inventory, paths.length ? `${paths.join('\n')}\n` : '')
     run([...args, ...inputs], repoRoot, () => {})
   }
   report(sources, modules, ...cutInputs)

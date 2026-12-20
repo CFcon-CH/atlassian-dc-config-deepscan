@@ -371,7 +371,7 @@ function branchInputs(root, built, inputs, inventory) {
       if (compiled !== recorded) fail(`${target.output}: compiled cut source differs`)
     }
   }
-  if (inventory) {
+  if (inventory !== undefined) {
     const measured = new Set(measurements.filter(ref => ref.mode === 'whole').map(ref => ref.output))
     for (const { output } of [...buildAll(root), { output: STRUCTURE_DOCTOR_OUTPUT }]) {
       if (!measured.has(output)) fail(`missing whole Groovy reference: ${output}`)

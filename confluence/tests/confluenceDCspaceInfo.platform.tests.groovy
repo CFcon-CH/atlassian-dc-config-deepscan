@@ -109,10 +109,20 @@ final class ScriptedJdbc implements InvocationHandler {
         return handle(Connection)
     }
 
-    Connection incompatibleSchema() {
+    Connection pickerWithoutUsableStatement() {
+        readCatalog()
+        expect('Connection.prepareStatement', ['SELECT COUNT(*) AS spaces FROM spaces s'],
+            new SQLException('connection lost before preparing the count'))
+        expect('Connection.close')
+        return handle(Connection)
+    }
+
+    Connection incompatibleSchema(boolean missingTitle = false) {
         expect('Connection.getMetaData', [], handle(DatabaseMetaData))
-        catalog('content', ['contentid', 'contenttype', 'title', 'creator', 'creationdate', 'lastmodifier',
-            'lastmoddate', 'content_status', 'spaceid', 'version'])
+        List<String> columns = ['contentid', 'contenttype', 'title', 'creator', 'creationdate', 'lastmodifier',
+            'lastmoddate', 'content_status', 'spaceid', 'version']
+        if (missingTitle) columns.remove('title')
+        catalog('content', columns)
         expect('Connection.close')
         return handle(Connection)
     }
@@ -123,7 +133,7 @@ final class ScriptedJdbc implements InvocationHandler {
         return handle(Connection)
     }
 
-    enum SpaceResult { MISSING, ONE_PAGE, MORE_PAGES, MAXIMUM_CAP, EMPTY, PAGE_READ_FAILED, HEADER_FAILED, COUNT_FAILED }
+    enum SpaceResult { MISSING, ONE_PAGE, MORE_PAGES, HALF_CAP, MAXIMUM_CAP, EMPTY, PAGE_READ_FAILED, HEADER_FAILED, COUNT_FAILED }
 
     Connection space(SpaceResult result) {
         readCatalog()
@@ -143,7 +153,7 @@ final class ScriptedJdbc implements InvocationHandler {
                 'JOIN spaces s ON s.spaceid = c.spaceid WHERE s.spacekey = ? AND c.contenttype = ? ' +
                 'AND c.prevver IS NULL AND (c.content_status = ? OR c.content_status = ?)'
             String livePages = result == SpaceResult.EMPTY ? '0' : result == SpaceResult.MORE_PAGES ? '2' :
-                result == SpaceResult.MAXIMUM_CAP ? '20001' : '1'
+                result == SpaceResult.MAXIMUM_CAP ? '20001' : result == SpaceResult.HALF_CAP ? '10001' : '1'
             readQuery(counts, ['current', 'deleted', 'DOC', 'PAGE', 'current', 'deleted'], [[livepages: livePages, trashpages: '2']],
                 result == SpaceResult.COUNT_FAILED ? 'aggregate unavailable' : null)
             String pages = 'SELECT c.contentid, c.title, c.creator, c.creationdate, c.lastmodifier, c.lastmoddate, ' +
@@ -156,8 +166,9 @@ final class ScriptedJdbc implements InvocationHandler {
                 lastmodifier: (String) null, lastmoddate: '2026-01-03', creatorname: 'editor', modifiername: (String) null,
                 creatordisplay: 'Editor', modifierdisplay: (String) null]
             List<Map<String, String>> listed = new ArrayList<Map<String, String>>()
-            if (result == SpaceResult.MAXIMUM_CAP) {
-                for (int position = 1; position <= 20000; position++) {
+            if (result == SpaceResult.MAXIMUM_CAP || result == SpaceResult.HALF_CAP) {
+                int returned = result == SpaceResult.MAXIMUM_CAP ? 20000 : 10000
+                for (int position = 1; position <= returned; position++) {
                     Map<String, String> row = new LinkedHashMap<String, String>(pageRow)
                     row.put('contentid', Integer.toString(20002 - position))
                     row.put('title', 'Fixture page ' + Integer.toString(position) + ' / end')
@@ -168,7 +179,7 @@ final class ScriptedJdbc implements InvocationHandler {
             }
             readQuery(pages, ['DOC', 'PAGE', 'current'], listed,
                 result == SpaceResult.PAGE_READ_FAILED ? 'pages unavailable' : null,
-                result == SpaceResult.MORE_PAGES || result == SpaceResult.MAXIMUM_CAP)
+                result in [SpaceResult.MORE_PAGES, SpaceResult.MAXIMUM_CAP, SpaceResult.HALF_CAP])
         }
         expect('Connection.close')
         return handle(Connection)
@@ -336,6 +347,14 @@ static void pickerReadsOnlyTheCount(CustomEndpointDelegate endpoint, RestFixture
     assert page.contains('id="q"')
     assert !page.contains('0 spaces on this instance')
 
+    ScriptedJdbc disconnected = new ScriptedJdbc()
+    RestFixture.Reply noCount = readReport(endpoint, fixture, [format: '   '], disconnected,
+        disconnected.pickerWithoutUsableStatement())
+    assert noCount.status() == 200 && noCount.type() == 'text/html; charset=UTF-8'
+    assert noCount.entity().toString().contains('The number of spaces could not be read')
+    assert noCount.entity().toString().contains('id="q"')
+    assert !noCount.entity().toString().contains('0 spaces on this instance')
+
     ScriptedJdbc noExport = new ScriptedJdbc()
     Map<?, ?> refusal = json(readReport(endpoint, fixture, [format: 'csv'], noExport, noExport.picker(false)), 400)
     assert refusal.get('stage') == 'request'
@@ -442,6 +461,14 @@ static void oversizedLimitStopsAtTheDocumentedMaximum(CustomEndpointDelegate end
     assert entity.contains('This is already the highest limit this endpoint accepts (20000).')
     assert entity.contains('Fixture page 1 / end') && entity.contains('Fixture page 20000 / end')
     assert !entity.contains('Fixture page 20001 / end')
+
+    ScriptedJdbc half = new ScriptedJdbc()
+    RestFixture.Reply expanded = readReport(endpoint, fixture, [space: 'DOC', limit: '10000'], half,
+        half.space(ScriptedJdbc.SpaceResult.HALF_CAP))
+    assert expanded.status() == 200 && expanded.type() == 'text/html; charset=UTF-8'
+    assert expanded.entity().toString().count('href="?space=DOC&amp;limit=20000"') == 1
+    assert expanded.entity().toString().contains('Fixture page 10000 / end')
+    assert !expanded.entity().toString().contains('Fixture page 10001 / end')
 }
 
 @TypeChecked
@@ -451,6 +478,11 @@ static void schemaHeaderAndAggregateFailuresStayDistinct(CustomEndpointDelegate 
     Map<?, ?> incompatible = json(readReport(endpoint, fixture, query, schema, schema.incompatibleSchema()), 500)
     assert incompatible.get('stage') == 'The database schema'
     assert incompatible.get('error').toString().contains('does not carry the column prevver')
+
+    ScriptedJdbc multiple = new ScriptedJdbc()
+    Map<?, ?> missingColumns = json(readReport(endpoint, fixture, query, multiple, multiple.incompatibleSchema(true)), 500)
+    assert missingColumns.get('stage') == 'The database schema'
+    assert missingColumns.get('error').toString().contains('does not carry the columns title, prevver')
 
     ScriptedJdbc header = new ScriptedJdbc()
     Map<?, ?> unknown = json(readReport(endpoint, fixture, query, header, header.space(ScriptedJdbc.SpaceResult.HEADER_FAILED)), 500)

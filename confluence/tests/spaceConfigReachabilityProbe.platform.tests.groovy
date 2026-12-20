@@ -82,6 +82,10 @@ final class SpaceConfigReachabilityPlatformSuite {
         failedBandanaControlDoesNotHideIndependentEvidence(route, fixture)
         failedFirstBandanaLookupReturnsDiagnosticJson(route, fixture)
         unreadableQueryUsesDocumentedDefaultSpaces(route, fixture)
+        commaOnlySelectionDoesNotProbeDefaultSpaces(route, fixture)
+        spaceSelectionKeepsTheFirstTenNonblankKeys(route, fixture)
+        sqlRowCapKeepsOrderedResultsAndIndependentReads(route, fixture)
+        bandanaFailureWithoutMessageKeepsIndependentSettings(route, fixture)
         println "SpaceConfig reachability behavior passed (${namespace})"
     }
 
@@ -237,6 +241,74 @@ final class SpaceConfigReachabilityPlatformSuite {
         assert report.get('spacesProbed') == ['DEV', 'ENG', 'HR']
         assert observed == ['DEV', 'ENG', 'HR']
         assert report.get('controlBandanaAcquired') == true && report.get('viaSql') == null
+    }
+
+    private static void commaOnlySelectionDoesNotProbeDefaultSpaces(CustomEndpointDelegate.Endpoint route, RestFixture fixture) {
+        Components components = new Components()
+        components.values.put(BandanaManager, [getKeys: { BandanaContext context ->
+            throw new AssertionError('A comma-only selection must not read Bandana')
+        }] as BandanaManager)
+        Connection connection = DriverManager.getConnection('jdbc:h2:mem:reachability-no-spaces;DATABASE_TO_LOWER=TRUE')
+        try {
+            ReaderFactory sql = new ReaderFactory(connection)
+            components.values.put(TransactionalExecutorFactory, sql)
+            Map<?, ?> report = request(route, fixture, [spaces: ', , ,'], components)
+            assert report.get('spacesProbed') == []
+            assert report.get('viaApi') == []
+            assert ((Map<?, ?>) report.get('viaSql')).get('perSpace') == []
+            assert sql.readOnlyCount == 1 && sql.callbackCount == 1 && connection.closed
+        } finally {
+            connection.close()
+        }
+    }
+
+    private static void spaceSelectionKeepsTheFirstTenNonblankKeys(CustomEndpointDelegate.Endpoint route, RestFixture fixture) {
+        Components components = new Components()
+        List<String> observed = new ArrayList<String>()
+        components.values.put(BandanaManager, [getKeys: { BandanaContext context ->
+            observed.add(((ConfluenceBandanaContext) context).contextKey)
+            return Collections.emptyList()
+        }] as BandanaManager)
+        List<String> expected = ['DOC', 'DEV', 'ENG', 'HR', 'OPS', 'SUPPORT', 'HELP', 'QA', 'PM', 'SALES']
+        Map<?, ?> report = request(route, fixture, [spaces: ' DOC,DEV, ,ENG,HR,OPS,SUPPORT,HELP,QA,PM,SALES,FINANCE '], components)
+        assert report.get('spacesProbed') == expected
+        assert observed == expected
+    }
+
+    private static void sqlRowCapKeepsOrderedResultsAndIndependentReads(CustomEndpointDelegate.Endpoint route, RestFixture fixture) {
+        Components components = new Components()
+        Connection connection = DriverManager.getConnection('jdbc:h2:mem:reachability-row-cap;DATABASE_TO_LOWER=TRUE')
+        try {
+            for (String name : ['schema.sql', 'space.sql', 'probe.sql', 'probe-row-cap.sql']) {
+                try (Reader script = Files.newBufferedReader(Path.of('confluence', 'tests', 'fixtures', 'spaceconfig', name))) {
+                    RunScript.execute(connection, script)
+                }
+            }
+            ReaderFactory sql = new ReaderFactory(connection)
+            components.values.put(TransactionalExecutorFactory, sql)
+            Map<?, ?> report = request(route, fixture, [spaces: 'DOC'], components)
+            Map<?, ?> result = (Map<?, ?>) ((List<?>) ((Map<?, ?>) report.get('viaSql')).get('perSpace')).first()
+            List<?> expected = (0..<25).collect { int index ->
+                [namespace: 'DOC', setting_key: 'key-' + Integer.toString(index).padLeft(2, '0')]
+            }
+            assert result.get('pluginSettingNamespaces') == expected
+            assert ((Map<?, ?>) ((List<?>) result.get('permissionGrants')).first()).get('permgroupname') == 'readers'
+            assert sql.readOnlyCount == 1 && sql.callbackCount == 1 && connection.closed
+        } finally {
+            connection.close()
+        }
+    }
+
+    private static void bandanaFailureWithoutMessageKeepsIndependentSettings(CustomEndpointDelegate.Endpoint route, RestFixture fixture) {
+        Components components = new Components()
+        components.values.put(BandanaManager, [getKeys: { BandanaContext context ->
+            throw new IllegalStateException()
+        }] as BandanaManager)
+        ExtendedPluginSettings settings = [getKeys: { -> ['layout'] as Set<String> }] as ExtendedPluginSettings
+        components.values.put(ExtendedPluginSettingsFactory, [createSettingsForKey: { String key -> settings }] as ExtendedPluginSettingsFactory)
+        Map<?, ?> report = request(route, fixture, [spaces: 'DOC'], components)
+        assert report.get('controlBandanaAcquired') == true
+        assert report.get('viaApi') == [[space: 'DOC', pluginSettingsKeys: ['layout'], bandanaWhy: 'IllegalStateException']]
     }
 
     private static Map<?, ?> request(CustomEndpointDelegate.Endpoint route, RestFixture fixture,

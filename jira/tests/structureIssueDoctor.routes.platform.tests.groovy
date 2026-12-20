@@ -6,6 +6,9 @@ import com.almworks.jira.structure.api.forest.ForestSource
 import com.almworks.jira.structure.api.forest.ForestSpec
 import com.almworks.jira.structure.api.forest.VersionedForest
 import com.almworks.jira.structure.api.forest.raw.ArrayForest
+import com.almworks.jira.structure.api.generator.CoreStructureGenerators
+import com.almworks.jira.structure.api.generator.GeneratorManager
+import com.almworks.jira.structure.api.generator.GeneratorSpec
 import com.almworks.jira.structure.api.item.CoreIdentities
 import com.almworks.jira.structure.api.permissions.PermissionLevel
 import com.almworks.jira.structure.api.row.RowManager
@@ -15,8 +18,12 @@ import com.almworks.jira.structure.api.structure.StructureManager
 import com.atlassian.jira.bc.issue.IssueService
 import com.atlassian.jira.component.ComponentAccessor
 import com.atlassian.jira.issue.CustomFieldManager
+import com.atlassian.jira.issue.Issue
 import com.atlassian.jira.issue.IssueManager
 import com.atlassian.jira.issue.MutableIssue
+import com.atlassian.jira.issue.customfields.CustomFieldType
+import com.atlassian.jira.issue.fields.CustomField
+import com.atlassian.jira.issue.fields.config.FieldConfigImpl
 import com.atlassian.jira.issue.issuetype.IssueType
 import com.atlassian.jira.issue.status.Status
 import com.atlassian.jira.permission.ProjectPermissions
@@ -86,6 +93,18 @@ final class DoctorRouteSuite {
     private boolean duplicateForest
     private boolean forestUnavailable
     private boolean structureUnavailable
+    private CustomField sourceField
+    private CustomField parentLink
+    private List<Issue> strategicGoals = []
+    private Issue configuredParent
+    private boolean fieldsConfigured
+    private boolean sourceInContext
+    private boolean parentLinkInContext
+    private boolean roadmapsExtender
+    private boolean includeIssue
+    private boolean includeGoal
+    private boolean goalVisible = true
+    private boolean editable = true
 
     DoctorRouteSuite(RestFixture rest) { this.rest = rest }
 
@@ -124,6 +143,10 @@ final class DoctorRouteSuite {
         }
         MutableIssue issue = exampleIssue(17L, 'ABC-17')
         MutableIssue parent = exampleIssue(18L, 'ABC-18')
+        sourceField = customField(issue, 'customfield_10201', 'Strategische Ziele KPI', 'com.example:issue-picker',
+            { -> sourceInContext })
+        parentLink = customField(issue, 'customfield_10202', 'Parent Link', 'com.atlassian.jpo:jpo-custom-field-parent',
+            { -> parentLinkInContext })
         Map<Class<?>, Object> jira = [:]
         jira.put(JiraAuthenticationContext, api(JiraAuthenticationContext) { Method method, Object[] args ->
             assert method.name == 'getLoggedInUser' && args.length == 0
@@ -133,7 +156,7 @@ final class DoctorRouteSuite {
             if (method.name == 'isEditable') {
                 assert args.length == 2 && args[0].is(issue) && args[1].is(actor)
                 effects.add('editable')
-                return true
+                return editable
             }
             assert method.name == 'getIssue' && args.length == 2 && args[0].is(actor)
             assert args[1] in ['ABC-404', 'ABC-17']
@@ -148,17 +171,23 @@ final class DoctorRouteSuite {
         })
         jira.put(PermissionManager, api(PermissionManager) { Method method, Object[] args ->
             assert method.name == 'hasPermission' && args.length == 3
-            assert args[0] == ProjectPermissions.EDIT_ISSUES && args[1].is(issue) && args[2].is(actor)
+            assert args[2].is(actor)
+            if (args[0] == ProjectPermissions.BROWSE_PROJECTS) {
+                assert args[1].is(parent)
+                effects.add('permission:BROWSE_PROJECTS:18')
+                return goalVisible
+            }
+            assert args[0] == ProjectPermissions.EDIT_ISSUES && args[1].is(issue)
             effects.add('permission:EDIT_ISSUES')
             return true
         })
         jira.put(CustomFieldManager, api(CustomFieldManager) { Method method, Object[] args ->
             if (method.name == 'getCustomFieldObjectsByName') {
                 assert args.toList() == ['Strategische Ziele KPI']
-                return Collections.emptyList()
+                return fieldsConfigured ? [sourceField] : Collections.emptyList()
             }
             assert method.name == 'getCustomFieldObjects' && args.length == 0
-            return Collections.emptyList()
+            return fieldsConfigured ? [sourceField, parentLink] : Collections.emptyList()
         })
         jira.put(GroupManager, api(GroupManager) { Method method, Object[] args ->
             assert method.name == 'isUserInGroup' && args.length == 2 && args[0].is(actor)
@@ -182,6 +211,7 @@ final class DoctorRouteSuite {
             verifyCatalogAndReports()
             verifyRepairRoutes()
             verifyLegacyInspectionRefusesWrites()
+            verifyLegacyParentDiagnosis(parent)
         } finally {
             ComponentAccessor.initialiseWorker(previous)
             assert unexpected.isEmpty(): unexpected
@@ -200,8 +230,34 @@ final class DoctorRouteSuite {
         Map<String, Object> values = [getId: id, getKey: key, getSummary: 'Task ' + key,
                                       getIssueType: type, getStatus: status]
         api(MutableIssue) { Method method, Object[] args ->
+            if (method.name == 'getCustomFieldValue') {
+                assert id == 17L && args.length == 1
+                if (args[0].is(sourceField)) return strategicGoals
+                assert args[0].is(parentLink)
+                return configuredParent
+            }
             assert args.length == 0 && values.containsKey(method.name)
             return values.get(method.name)
+        }
+    }
+
+    private CustomField customField(Issue issue, String id, String name, String typeKey, Closure<Boolean> inContext) {
+        CustomFieldType type = api(CustomFieldType) { Method method, Object[] args ->
+            assert method.name == 'getKey' && args.length == 0
+            return typeKey
+        }
+        long configId = (id - 'customfield_').toLong()
+        FieldConfigImpl config = new FieldConfigImpl(configId, name, '', Collections.emptyList(), id)
+        api(CustomField) { Method method, Object[] args ->
+            if (method.name == 'getRelevantConfig') {
+                assert args.length == 1 && args[0].is(issue)
+                return inContext.call() ? config : null
+            }
+            assert args.length == 0
+            if (method.name == 'getCustomFieldType') return type
+            if (method.name == 'getId') return id
+            assert method.name == 'getName'
+            return name
         }
     }
 
@@ -268,7 +324,16 @@ final class DoctorRouteSuite {
         ForestSource source = api(ForestSource) { Method method, Object[] args ->
             assert method.name == 'getLatest' && args.length == 0
             if (forestUnavailable) throw new IllegalStateException('Forest unavailable')
-            return new VersionedForest(duplicateForest ? duplicate : empty, VersionedForest.EMPTY.getVersion())
+            ArrayForest forest = duplicateForest ? duplicate : empty
+            if (roadmapsExtender || includeGoal || includeIssue) {
+                LongArray ids = new LongArray()
+                IntArray depths = new IntArray()
+                if (roadmapsExtender) { ids.add(24L); depths.add(0) }
+                if (includeGoal) { ids.add(22L); depths.add(0) }
+                if (includeIssue) { ids.add(21L); depths.add(0) }
+                forest = new ArrayForest(ids, depths).makeImmutable()
+            }
+            return new VersionedForest(forest, VersionedForest.EMPTY.getVersion())
         }
         ForestService forests = api(ForestService) { Method method, Object[] args ->
             assert method.name == 'getForestSource' && args.toList() == [ForestSpec.structure(7L)]
@@ -276,18 +341,25 @@ final class DoctorRouteSuite {
             return source
         }
         RowManager rows = api(RowManager) { Method method, Object[] args ->
-            assert method.name == 'getRow' && args.length == 1 && args[0] in [21L, 22L, 23L]
+            assert method.name == 'getRow' && args.length == 1 && args[0] in [21L, 22L, 23L, 24L]
             long issueId = args[0] == 22L ? 18L : 17L
+            boolean generator = args[0] == 24L
             effects.add('row:' + args[0])
             return api(StructureRow) { Method member, Object[] rowArgs ->
                 assert member.name == 'getItemId' && rowArgs.length == 0
-                return CoreIdentities.issue(issueId)
+                return generator ? CoreIdentities.generator(31L) : CoreIdentities.issue(issueId)
             }
+        }
+        GeneratorManager generators = api(GeneratorManager) { Method method, Object[] args ->
+            assert method.name == 'getGenerator' && args.toList() == [31L]
+            effects.add('generator:31')
+            return new GeneratorSpec(CoreStructureGenerators.EXTENDER_PORTFOLIO_CHILDREN, [:], 7L)
         }
         StructureComponents components = api(StructureComponents) { Method method, Object[] args ->
             assert args.length == 0
             if (method.name == 'getStructureManager') return manager
             if (method.name == 'getRowManager') return rows
+            if (method.name == 'getGeneratorManager') return generators
             assert method.name == 'getForestService'
             return forests
         }
@@ -406,6 +478,81 @@ final class DoctorRouteSuite {
         assert effects == ['issue:ABC-17', 'structure:7:VIEW', 'forest:7', 'row:21', 'row:22', 'row:23',
                            'row:22', 'parent:18',
                            'editable', 'permission:EDIT_ISSUES']
+        duplicateForest = false
+        effects.clear()
+    }
+
+    private void verifyLegacyParentDiagnosis(Issue goal) {
+        fieldsConfigured = true
+        parentLinkInContext = true
+        List<String> noGoal = ['No Advanced Roadmaps children extender was detected.',
+            'Strategische Ziele KPI does not provide an unambiguous parent.',
+            'The target parent is not visible to the current user.']
+        Map outsideSourceContext = legacyDiagnosis('SOURCE_FIELD_NOT_UNIQUE_OR_NOT_IN_CONTEXT', noGoal)
+        Map source = (Map) ((Map) outsideSourceContext.get('fields')).get('source')
+        assert source.get('id') == null
+        assert source.get('lookup') == [namedCount: 1, relevantCount: 0, candidates: []]
+
+        sourceInContext = true
+        Map empty = legacyDiagnosis('SOURCE_FIELD_EMPTY', noGoal)
+        assert ((Map) ((Map) empty.get('fields')).get('source')).get('value') == []
+
+        Issue secondGoal = exampleIssue(19L, 'ABC-19')
+        strategicGoals = [goal, secondGoal]
+        Map ambiguous = legacyDiagnosis('SOURCE_FIELD_AMBIGUOUS', noGoal)
+        assert ((Map) ((Map) ambiguous.get('fields')).get('source')).get('value') == ['ABC-18', 'ABC-19']
+
+        strategicGoals = [goal]
+        includeGoal = true
+        Map noExtender = legacyDiagnosis('NO_ADVANCED_ROADMAPS_EXTENDER', ['No Advanced Roadmaps children extender was detected.'])
+        assert ((Map) noExtender.get('structureEvidence')).get('strategicParentInStructure') == true
+        assert noExtender.get('generators') == []
+
+        roadmapsExtender = true
+        includeGoal = false
+        Map absentGoal = legacyDiagnosis('STRATEGIC_PARENT_NOT_IN_STRUCTURE', ['The strategic parent is not present in the structure.'])
+        assert ((Map) absentGoal.get('structureEvidence')).get('strategicParentInStructure') == false
+        assert ((List<Map>) absentGoal.get('generators'))*.get('kind') == ['advanced-roadmaps-children']
+
+        includeGoal = true
+        parentLinkInContext = false
+        Map outsideContext = legacyDiagnosis('PARENT_LINK_FIELD_NOT_UNIQUE_OR_NOT_IN_CONTEXT',
+            ['The Parent Link field is ambiguous or outside the field context.'])
+        assert ((Map) ((Map) outsideContext.get('fields')).get('parentLink')).get('id') == null
+
+        parentLinkInContext = true
+        goalVisible = false
+        Map absent = legacyDiagnosis('PARENT_LINK_MISMATCH', ['The target parent is not visible to the current user.'])
+        assert ((Map) absent.get('issue')).get('present') == false
+        assert ((List<Map>) absent.get('diagnosis'))*.get('message').first().toString().contains('ABC-17 is missing because Parent Link is empty')
+
+        goalVisible = true
+        includeIssue = true
+        editable = false
+        configuredParent = secondGoal
+        Map present = legacyDiagnosis('PARENT_LINK_MISMATCH', ['The issue is not editable by the current user.'])
+        assert ((Map) present.get('issue')).get('present') == true
+        assert ((Map) present.get('fix')).get('from') == 'ABC-19'
+        assert !effects.contains('permission:EDIT_ISSUES')
+
+        editable = true
+        configuredParent = goal
+        assert ((Map) legacyDiagnosis('ISSUE_PRESENT', ['Parent Link is already correct.']).get('issue')).get('occurrences') == 1
+        includeIssue = false
+        assert ((Map) legacyDiagnosis('RELATION_CORRECT_BUT_ISSUE_ABSENT', ['Parent Link is already correct.'])
+            .get('issue')).get('occurrences') == 0
+    }
+
+    private Map legacyDiagnosis(String code, List<String> blockers) {
+        effects.clear()
+        String body = JsonOutput.toJson([structureId: 7, issueKey: 'ABC-17', confirm: 'SET_PARENT_LINK'])
+        Map diagnosis = (Map) error('structureIssueDoctorFix', 'POST', 409, 'FIX_NOT_AVAILABLE', [:], body).get('diagnosis')
+        assert diagnosis.get('primaryDiagnosis') == code
+        assert ((List<Map>) diagnosis.get('diagnosis'))*.get('code') == [code]
+        Map fix = (Map) diagnosis.get('fix')
+        assert fix.get('available') == false && fix.get('blockers') == blockers
+        assert effects.count('issue:ABC-17') == 1
+        return diagnosis
     }
 
     private RestFixture.Reply send(String name, String verb, Map<String, String> query = [:],

@@ -21,6 +21,7 @@ final class UserMacroPlatformSuite {
         final List<String> individualReads = new ArrayList<String>()
         boolean failFirstRead
         boolean failAllReads
+        String removedAfterNameSnapshot
         int bulkReads
         @Override UserMacroConfig get(String name) {
             individualReads.add(name)
@@ -31,7 +32,9 @@ final class UserMacroPlatformSuite {
             bulkReads++
             if (bulkReads == 1 && failFirstRead) throw new IllegalStateException('Synthetic bulk read failed')
             if (failAllReads) throw new IllegalStateException('Fixture macro catalogue unavailable')
-            return new LinkedHashMap<String, UserMacroConfig>(configs)
+            Map<String, UserMacroConfig> snapshot = new LinkedHashMap<String, UserMacroConfig>(configs)
+            if (bulkReads == 2 && removedAfterNameSnapshot != null) configs.remove(removedAfterNameSnapshot)
+            return snapshot
         }
         @Override Set<String> getNames() { throw new AssertionError('Unexpected storage name enumeration') }
         @Override void put(String name, UserMacroConfig value) { throw new AssertionError('Report attempted to write a macro') }
@@ -115,6 +118,7 @@ final class UserMacroPlatformSuite {
         Map<?, ?> emptyReport = json(request(get, fixture, [format: 'json'], '', components), 200)
         assert emptyReport.get('readComplete') == true && emptyReport.get('count') == 0
         assert emptyReport.get('diagnostics') == [] && empty.individualReads == []
+        macroRemovedBetweenEnumerationAndLookupDoesNotHideOtherDefinitions(get, fixture)
         unreadableCatalogueIsNotAnEmptySuccessfulRead(get, fixture)
         exportsKeepPostedMarksAndFormat(get, post, fixture, components)
         shadowComparesTheWholeLibrary(get, fixture, components)
@@ -124,6 +128,24 @@ final class UserMacroPlatformSuite {
         htmlExplainsTemplateSignalsWithoutLoadingResources(get, fixture)
         exportsDistinguishUnassessedMacrosFromIncompleteReads(get, post, fixture)
         println "User macro HTTP behavior passed (${args[0]})"
+    }
+
+    private static void macroRemovedBetweenEnumerationAndLookupDoesNotHideOtherDefinitions(
+        CustomEndpointDelegate.Endpoint get, RestFixture fixture) {
+        // A library refresh can remove a definition after the names were read.
+        Store store = new Store(failFirstRead: true, removedAfterNameSnapshot: 'archived')
+        store.configs.put('archived', config('archived', 'Retired documentation', '<p>Archived</p>'))
+        store.configs.put('current', config('current', 'Current documentation', '<p>Current</p>'))
+        UserMacroLibrary library = new UserMacroLibrary(store, null, null)
+        Map<?, ?> report = json(request(get, fixture, [format: 'json'], '', new Components(library: library)), 200)
+        assert report.get('readComplete') == false && report.get('count') == 1
+        assert store.bulkReads == 2 && store.individualReads == ['archived', 'current']
+        List<?> diagnostics = (List<?>) report.get('diagnostics')
+        assert diagnostics.contains('getMacros() failed: IllegalStateException: Synthetic bulk read failed')
+        assert diagnostics.contains('Fell back to getMacroNames().')
+        Map<?, ?> row = (Map<?, ?>) ((List<?>) report.get('macros')).first()
+        assert row.get('macroKey') == 'current' && row.get('name') == 'current'
+        assert row.get('title') == 'Current documentation'
     }
 
     private static void unreadableCatalogueIsNotAnEmptySuccessfulRead(CustomEndpointDelegate.Endpoint get, RestFixture fixture) {

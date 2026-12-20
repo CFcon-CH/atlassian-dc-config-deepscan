@@ -598,6 +598,21 @@ final class SpaceConfigPlatformSuite {
         assert exported.get('stage') == 'exported' && exported.get('written') == false && !exported.containsKey('exports')
         assert exported.get('error').toString().contains('fixture page service unavailable')
         assert components.requested == [PageService]
+
+        String validSearch = '{"action":"pages","spaceKey":"DOC","query":"Guide"}'
+        Components noPageLookup = new Components()
+        noPageLookup.values.put(SearchManager, [scan: { -> throw new AssertionError('No page lookup available') }] as SearchManager)
+        Components noSearch = new Components()
+        noSearch.values.put(PageService, [getTitleAndSpaceKeyPageLocator: { String space, String title ->
+            throw new AssertionError('No index search available')
+        }] as PageService)
+        for (Map.Entry<String, Components> entry : ['PageService': noPageLookup, 'SearchManager': noSearch].entrySet()) {
+            Map<?, ?> failure = json(sendRequest(endpoint, fixture, 'POST', [:], validSearch, entry.value), 500)
+            assert failure.get('stage') == 'pages' && failure.get('written') == false
+            assert failure.get('error').toString().contains('could not be resolved (' + entry.key + ')')
+            assert !failure.containsKey('pages')
+            assert entry.value.requested == [PageService, SearchManager]
+        }
     }
 
     private static Page page(long id, String key, String title) {
@@ -638,10 +653,12 @@ final class SpaceConfigPlatformSuite {
                 new ContentTypeQuery(ContentTypeEnum.PAGE), new InSpaceQuery('DOC'),
                 new TextFieldQuery(titleField, 'Design', BooleanOperator.AND),
                 new WildcardTextFieldQuery(titleField, 'Guide*', BooleanOperator.AND)] as Set<SearchQuery>)
+            // An index document without a stored content id cannot become a destination.
+            hits.accept(Collections.<String, String[]>emptyMap())
             for (String id : indexedIds) {
                 hits.accept([(idField): [id] as String[]])
             }
-            return (long) indexedIds.size()
+            return (long) indexedIds.size() + 1L
         }] as SearchManager
         components.values.put(PageService, pages)
         components.values.put(SearchManager, search)
@@ -1751,7 +1768,7 @@ final class SpaceConfigPlatformSuite {
     }
 
     private static void macroCatalogueGapsPreserveOtherOwners(CustomEndpointDelegate endpoint, RestFixture fixture) {
-        for (String sample : ['no-list', 'catalogue-error', 'skipped-entry']) {
+        for (String sample : ['no-list', 'catalogue-error', 'skipped-entry', 'missing-catalogue']) {
             ReadOnly read = new ReadOnly(database(true, 'minimal.sql'))
             Components components = services(read)
             Plugin descriptorOwner = [getKey: { -> 'fixture.descriptor' }, getName: { -> 'Descriptor App' },
@@ -1764,10 +1781,12 @@ final class SpaceConfigPlatformSuite {
                 @Override String getMacroName() { throw new IllegalStateException('stale macro metadata') }
             })
             entries.add(MacroMetadata.builder().setMacroName('catalogue-name').setPluginKey('fixture.catalog').build())
-            components.values.put(MacroMetadataManager, [getAllMacroMetadata: { ->
-                if (sample == 'catalogue-error') throw new IllegalStateException('catalogue service unavailable')
-                return sample == 'no-list' ? null : entries
-            }] as MacroMetadataManager)
+            if (sample != 'missing-catalogue') {
+                components.values.put(MacroMetadataManager, [getAllMacroMetadata: { ->
+                    if (sample == 'catalogue-error') throw new IllegalStateException('catalogue service unavailable')
+                    return sample == 'no-list' ? null : entries
+                }] as MacroMetadataManager)
+            }
             // Optional classification failing must not discard either contribution.
             if (sample == 'skipped-entry') {
                 components.values.put(PluginMetadataManager, [isSystemProvided: { Plugin plugin ->
@@ -1805,7 +1824,7 @@ final class SpaceConfigPlatformSuite {
                 assert app.get('state') == 'partial' && app.get('value') == ['Descriptor App']
                 assert appCount.get('state') == 'partial' && appCount.get('value') == '1'
                 String note = scan.get('note').toString()
-                if (sample == 'no-list') {
+                if (sample == 'no-list' || sample == 'missing-catalogue') {
                     assert names == ['descriptor-name', 'stored-user-name']
                     assert userCount.get('state') == 'partial' && userCount.get('value') == '1'
                     assert note == 'the macro catalogue gave no list'
@@ -2217,6 +2236,8 @@ final class SpaceConfigPlatformSuite {
         storeEstateNamespaceCapsOmitOnlyAppConfig(endpoint, fixture)
         storeEstateQueryGapsOmitOnlyFailedColumns(endpoint, fixture)
         storeEstateCoreGapsAreNotEmptyEstates(endpoint, fixture)
+        emptyEstateIsNotAFailedRead(endpoint, fixture)
+        minimalReportKeepsIndependentDescriptionAndPageEvidence(endpoint, fixture)
         storeSpaceShapeGapDoesNotMeanMissing(endpoint, fixture)
         storeMinimalGrantsUseBestAvailableNames(endpoint, fixture)
         storeMinimalSideCapKeepsOtherFacts(endpoint, fixture)
@@ -2402,6 +2423,48 @@ final class SpaceConfigPlatformSuite {
             assert !html.contains('id="estateTable"') && !html.contains('data-key="DOC"')
             assertFinished(read)
         }
+    }
+
+    private static void emptyEstateIsNotAFailedRead(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        ReadOnly empty = new ReadOnly(database(false, 'estate.sql', 'empty-estate.sql'))
+        RestFixture.Reply reply = sendRequest(endpoint, fixture, 'GET', [:], '', services(empty))
+        assert reply.status() == 200
+        String page = reply.entity().toString()
+        assert page.contains('id="estateTable"')
+        assert !page.contains('The estate could not be read.') && !page.contains('id="bulkRun"')
+        assertFinished(empty)
+
+        InventoryExecutor lost = new InventoryExecutor(InventoryFault.NO_RESULT)
+        Components components = new Components()
+        components.values.put(TransactionalExecutorFactory, lost)
+        RestFixture.Reply missing = sendRequest(endpoint, fixture, 'GET', [:], '', components)
+        assert missing.status() == 200
+        String unavailable = missing.entity().toString()
+        assert unavailable.contains('The read-only executor returned no result at all')
+        assert !unavailable.contains('id="estateTable"') && !unavailable.contains('id="bulkRun"')
+        assert lost.acquisitions == 1 && lost.executions == 1
+    }
+
+    private static void minimalReportKeepsIndependentDescriptionAndPageEvidence(CustomEndpointDelegate endpoint,
+                                                                                RestFixture fixture) {
+        Map<String, String> query = [space: 'DOC', report: 'minimal', format: 'json']
+        ReadOnly source = new ReadOnly(database(true, 'minimal.sql', 'minimal-independent-fields.sql'))
+        Map<?, ?> observed = (Map<?, ?>) json(sendRequest(endpoint, fixture, 'GET', query, '', services(source)), 200).get('minimal')
+        assert observed.get('category') == [value: ['docs', 'ops']]
+        assert observed.get('pages') == [value: '0']
+        String description = ((Map<?, ?>) observed.get('description')).get('value').toString()
+        assert description == ('A' * 1000) + ' [...]'
+        assertFinished(source)
+
+        ReadOnly unavailable = new ReadOnly(database(true))
+        Map<?, ?> limited = (Map<?, ?>) json(sendRequest(endpoint, fixture, 'GET', query, '', services(unavailable)), 200).get('minimal')
+        for (String field : ['description', 'pages']) {
+            Map<?, ?> cell = (Map<?, ?>) limited.get(field)
+            assert cell.get('state') == 'failed'
+            assert !cell.containsKey('value')
+        }
+        assert limited.get('key') == [value: 'DOC']
+        assertFinished(unavailable)
     }
 
     private static void storeSpaceShapeGapDoesNotMeanMissing(CustomEndpointDelegate endpoint, RestFixture fixture) {

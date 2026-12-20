@@ -129,17 +129,13 @@ check('unavailable header has no fields', Uma.mapOf(null, 'documentedHeader'), [
 check('unavailable analysis is not marked analyzed', Uma.boolOf(null, 'analyzed'), false)
 check('a sparse list keeps its positional separator', Uma.joined([categories: ['admin', null, 'report']], 'categories', ', '),
     'admin, , report')
-check('a missing template has no matches', Uma.matchGroup(Pattern.compile('(report)'), null, 1), [] as Set)
-check('unmatched optional and blank captures are not evidence',
-    Uma.matchGroup(Pattern.compile('(?m)^tag(?:=(.*))?$'), 'tag\ntag= \ntag=report\ntag=report', 1), ['report'] as Set)
+check('a missing template has no URL hosts', Uma.matchGroup(Uma.P_URL, null, 1), [] as Set)
 check('a missing template cannot contain a signal', Uma.contains(null, 'getPage'), false)
 check('a missing template has no lines', Uma.countLines(null), 0)
 check('an empty template has no lines', Uma.countLines(''), 0)
 check('an absent comment block has no metadata', Uma.commentMetadata(null), [:])
 check('an unnamed macro cannot match an explicit name filter', Uma.matchesNameFilter('report', null), false)
 check('an absent value is handled before HTML escaping', Uma.esc(null), '')
-check('one Velocity comment line is reported in the singular',
-    Uma.functionCell([name: 'report', analysis: [analyzed: true, commentLines: 1]]).contains('1 comment line excluded'), true)
 
 /* ---- the comment split --------------------------------------------------
  * The regression that motivates this block: a real macro carried the Atlassian

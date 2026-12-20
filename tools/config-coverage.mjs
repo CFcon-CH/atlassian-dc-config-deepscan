@@ -93,6 +93,8 @@ export const SCRIPT_PATHS = {
   'executable-lines.groovy': 'tools/executable-lines.groovy',
   'parsecheck.groovy': 'tools/parsecheck.groovy',
   'scopecheck.groovy': 'tools/scopecheck.groovy',
+  'structure-doctor-capability-probe.groovy': 'tools/structure-doctor-capability-probe.groovy',
+  'structure-doctor-mutation-probe.groovy': 'tools/structure-doctor-mutation-probe.groovy',
   'userMacroDeepScan.groovy': 'confluence/userMacroDeepScan.groovy',
 }
 

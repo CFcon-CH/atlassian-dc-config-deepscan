@@ -12,6 +12,7 @@ f506a8e18f2e8a1b9d2c208b58d541568224ec552745d367e56d3de02b60fcbb https://maven.a
 36d05a95c91dfefae9de92a5165072bbdf57d82f968f271ac1f6da3f6919f85a https://maven.artifacts.atlassian.com/com/atlassian/ofbiz/entityengine/4.0.3/entityengine-4.0.3.jar
 f8968cdd26b2341cb1d3ab74f6e2b58c2ef85dce85b5913af9b11d972030d588 https://maven.artifacts.atlassian.com/com/atlassian/ofbiz/entityengine-share/4.0.3/entityengine-share-4.0.3.jar
 8540b0f0d5d6300dba865321fc069238a37f8f36ccb6515906c31c0e088e3c75 https://maven.artifacts.atlassian.com/io/atlassian/fugue/fugue/6.1.2/fugue-6.1.2.jar
+6294ad1c82ed8559aed0bf649ca509aabb410ab38ebf11b7856d95a25af7a933 https://maven.artifacts.atlassian.com/io/atlassian/util/concurrent/atlassian-util-concurrent/4.1.0/atlassian-util-concurrent-4.1.0.jar
 452b2d9787b7d366fa8cf5ed9a1c40404542d05effa7a598da03bbbbb76d9f31 https://repo.maven.apache.org/maven2/com/google/guava/guava/33.2.1-jre/guava-33.2.1-jre.jar
 5f65fdaf424eee2b55e1d882ba9bb376be93fb09b37b808be6e22e8851c909fe https://repo.maven.apache.org/maven2/jakarta/annotation/jakarta.annotation-api/2.1.1/jakarta.annotation-api-2.1.1.jar
 3a2beef72c1bb6ebd30e76fb2975768b07c95ed69392594403033e6dc23d8dde https://maven.artifacts.atlassian.com/com/atlassian/jira/jira-api/11.3.1/jira-api-11.3.1.jar

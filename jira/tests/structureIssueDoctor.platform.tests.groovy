@@ -20,10 +20,14 @@ import com.atlassian.jira.bc.issue.IssueService
 import com.atlassian.jira.component.ComponentAccessor
 import com.atlassian.jira.issue.CustomFieldManager
 import com.atlassian.jira.issue.MutableIssue
+import com.atlassian.jira.issue.customfields.CustomFieldType
+import com.atlassian.jira.issue.fields.CustomField
 import com.atlassian.jira.issue.issuetype.IssueType
 import com.atlassian.jira.security.JiraAuthenticationContext
 import com.atlassian.jira.user.ApplicationUser
 import com.atlassian.jira.util.SimpleErrorCollection
+import com.atlassian.plugin.Plugin
+import com.atlassian.plugin.PluginAccessor
 import groovy.transform.TypeChecked
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
@@ -75,7 +79,84 @@ void verifyRead() {
 }
 
 @TypeChecked
-MutableIssue issue(long id, String key, MutableIssue parent) {
+void verifyCustomParents() {
+    ApplicationUser actor = proxy(ApplicationUser) { Method m, Object[] args ->
+        throw new AssertionError((Object) m.getName())
+    }
+    CustomField parentLink = customField('com.atlassian.jpo:jpo-custom-field-parent')
+    CustomField epicLink = customField('com.pyxis.greenhopper.jira:gh-epic-link')
+    CustomField unrelated = customField('com.atlassian.jira.plugin.system.customfieldtypes:textfield')
+    CustomFieldManager fields = proxy(CustomFieldManager) { Method m, Object[] args ->
+        assert m.getName() == 'getCustomFieldObjects' && args.length == 0
+        return [epicLink, unrelated, parentLink]
+    }
+    MutableIssue epic = issue(42L, 'ABC-42', null)
+    MutableIssue initiative = issue(43L, 'ABC-43', null)
+    MutableIssue nativeParent = issue(41L, 'ABC-41', null, { CustomField field ->
+        assert field.is(parentLink) || field.is(epicLink)
+        return field.is(parentLink) ? 43L : epic
+    })
+    MutableIssue child = issue(40L, 'ABC-40', nativeParent, { CustomField field ->
+        assert field.is(parentLink) || field.is(epicLink)
+        return field.is(parentLink) ? ['ABC-43', nativeParent] : epic
+    })
+    MutableIssue noNativeParent = issue(44L, 'ABC-44', null, { CustomField field ->
+        assert field.is(parentLink) || field.is(epicLink)
+        return field.is(parentLink) ? 'ABC-99' : epic
+    })
+    List<Object> reads = new ArrayList<Object>()
+    Map<Long, MutableIssue> byId = [40L: child, 41L: nativeParent, 42L: epic,
+        43L: initiative, 44L: noNativeParent]
+    IssueService service = proxy(IssueService) { Method m, Object[] args ->
+        assert m.getName() == 'getIssue' && args.length == 2 && args[0].is(actor)
+        Object lookup = args[1]
+        reads.add(lookup)
+        if (m.getParameterTypes()[1] == String) {
+            if (lookup == 'ABC-43') return new IssueService.IssueResult(initiative)
+            assert lookup == 'ABC-99'
+            return new IssueService.IssueResult(null, new SimpleErrorCollection('Issue is not visible'))
+        }
+        assert m.getParameterTypes()[1] == Long && lookup instanceof Long
+        assert byId.containsKey((Long) lookup)
+        return new IssueService.IssueResult(byId.get((Long) lookup))
+    }
+
+    ReadResult<List<IssueRelationSnapshot>> complete = DoctorLiveAccess.readIssues(
+        service, fields, actor, [null, 0L, -1L, 40L, 40L])
+    assert complete.complete(): "${complete.getReason()}; lookups: ${reads}"
+    assert reads == [40L, 'ABC-43', 41L, 43L, 43L, 42L]
+    Map<Long, IssueRelationSnapshot> relations = new LinkedHashMap<Long, IssueRelationSnapshot>()
+    for (IssueRelationSnapshot relation : complete.getValue()) relations.put(relation.issueId, relation)
+    assert relations.keySet() == ([40L, 41L, 42L, 43L] as Set<Long>)
+    assert relations.get(40L).nativeParentId == 41L
+    assert relations.get(40L).leadingParentIds == [41L, 42L, 43L]
+    assert relations.get(41L).nativeParentId == 43L
+    assert relations.get(41L).leadingParentIds == [42L, 43L]
+
+    reads.clear()
+    ReadResult<List<IssueRelationSnapshot>> restricted = DoctorLiveAccess.readIssues(service, fields, actor, [44L])
+    assert restricted.getState() == ReadState.INCOMPLETE: restricted.getReason()
+    assert reads == [44L, 'ABC-99', 42L]
+    assert restricted.getValue()*.issueId == [44L, 42L]
+    IssueRelationSnapshot retained = restricted.getValue().first()
+    assert retained.nativeParentId == 42L && retained.leadingParentIds == [42L]
+    println 'Doctor custom parents: native/Parent Link/Epic Link precedence, visibility, and ancestor deduplication checked'
+}
+
+@TypeChecked
+CustomField customField(String key) {
+    CustomFieldType type = proxy(CustomFieldType) { Method m, Object[] args ->
+        assert m.getName() == 'getKey' && args.length == 0
+        return key
+    }
+    return proxy(CustomField) { Method m, Object[] args ->
+        assert m.getName() == 'getCustomFieldType' && args.length == 0
+        return type
+    }
+}
+
+@TypeChecked
+MutableIssue issue(long id, String key, MutableIssue parent, Closure<?> fieldValue = null) {
     IssueType type = proxy(IssueType) { Method m, Object[] args ->
         assert args.length == 0
         if (m.getName() == 'getId') return '10001'
@@ -83,8 +164,12 @@ MutableIssue issue(long id, String key, MutableIssue parent) {
         return 'Task'
     }
     Map<String, Object> attributes = [getId: id, getKey: key, getSummary: key, getIssueType: type,
-        getProjectId: 10000L, getParentObject: parent, getUpdated: new java.sql.Timestamp(42L)]
+        getProjectId: 10000L, getParentObject: parent, getUpdated: new java.sql.Timestamp(42L), toString: key]
     return proxy(MutableIssue) { Method m, Object[] args ->
+        if (m.getName() == 'getCustomFieldValue') {
+            assert args.length == 1 && args[0] instanceof CustomField
+            return fieldValue?.call((CustomField) args[0])
+        }
         assert args.length == 0 && attributes.containsKey(m.getName())
         return attributes.get(m.getName())
     }
@@ -185,7 +270,9 @@ void verifyForest() {
 
 @TypeChecked
 void verifyGeneratorRead(boolean readable) {
-    ArrayForest data = new ArrayForest(new LongArray([31L, 32L] as long[]), new IntArray([0, 1] as int[])).makeImmutable()
+    ArrayForest data = new ArrayForest(
+        new LongArray([30L, 31L, 32L, 33L, 34L] as long[]),
+        new IntArray([0, 1, 2, 1, 2] as int[])).makeImmutable()
     ForestSource source = proxy(ForestSource) { Method method, Object[] args ->
         assert method.getName() == 'getLatest' && args.length == 0
         return new VersionedForest(data, VersionedForest.EMPTY.getVersion())
@@ -196,13 +283,16 @@ void verifyGeneratorRead(boolean readable) {
     }
     RowManager rows = proxy(RowManager) { Method method, Object[] args ->
         assert method.getName() == 'getRow' && args.length == 1
-        assert args[0] == 31L || args[0] == 32L
-        boolean creator = args[0] == 31L
+        long rowId = (Long) args[0]
+        assert rowId >= 30L && rowId <= 34L
+        boolean creator = rowId == 31L || rowId == 33L
         StructureRow row = proxy(StructureRow) { Method member, Object[] rowArgs ->
             assert member.getName() == 'getItemId' && rowArgs.length == 0
-            return creator ? CoreIdentities.generator(71L) : CoreIdentities.issue(132L)
+            return creator ? CoreIdentities.generator(71L) : CoreIdentities.issue(rowId == 30L ? 130L : 132L)
         }
-        return creator ? row : new TransientRow(row, 31L, 320L)
+        if (rowId == 32L) return new TransientRow(row, 31L, 320L)
+        if (rowId == 34L) return new TransientRow(row, 71L, 340L)
+        return row
     }
     List<Long> reads = new ArrayList<Long>()
     String moduleKey = CoreStructureGenerators.EXTENDER_LINKS
@@ -245,25 +335,84 @@ void verifyGeneratorRead(boolean readable) {
         ComponentAccessor.initialiseWorker(previous)
     }
     assert reads == [71L]: result.getReason()
-    assert result.complete() == readable: result.getReason()
+    assert result.getState() == (readable ? ReadState.COMPLETE : ReadState.INCOMPLETE): result.getReason()
     StructureSnapshot snapshot = result.getValue()
-    assert snapshot.getOccurrences()*.issueId == [132L]
-    OccurrenceSnapshot occurrence = snapshot.getOccurrences().first()
-    assert occurrence.creatorId == '71' && occurrence.provenanceComplete == readable
+    List<OccurrenceSnapshot> occurrences = snapshot.getOccurrences()
+    assert occurrences*.issueId == [130L, 132L, 132L]
+    assert occurrences*.rowId == ['30', '32', '34']
+    assert occurrences*.parentPath == [[], [130L], [130L]]
+    assert occurrences*.parentIssueId == [null, 130L, 130L]
+    assert occurrences*.position == [0, 2, 4]
+    assert occurrences*.depth == [0, 2, 2]
+    assert occurrences.get(1).occurrenceId != occurrences.get(2).occurrenceId
+    assert occurrences*.creatorId == [null, '71', '71']
+    assert occurrences*.provenanceComplete == [true, readable, readable]
+    String expected = readable ? 'JIRA_LINK' : 'UNKNOWN'
+    assert occurrences*.provenance == ['PERMANENT', expected, expected]
     if (readable) {
-        assert occurrence.provenance == 'JIRA_LINK'
         assert snapshot.generators*.generatorId == [71L]
         GeneratorSnapshot definition = snapshot.generators.first()
         assert definition.moduleKey == moduleKey && definition.type == 'EXTENDER'
+        assert definition.order == 1 && definition.enabled
         assert definition.parameters == parameters && definition.complete
     } else {
         assert result.getReason() == 'Structure snapshot is incomplete: 1 generator definition(s) could not be read'
-        assert occurrence.provenance == 'UNKNOWN' && snapshot.generators.isEmpty()
+        assert snapshot.generators.isEmpty()
     }
     println "Doctor generator read: ${readable ? 'visible definition retains provenance' : 'unreadable definition retains the row without claiming provenance'}"
 }
 
+@TypeChecked
+void verifyHierarchyDiscovery() {
+    String hierarchyApi = 'com.atlassian.rm.portfolio.publicapi.hierarchy.ExportedHierarchyLevelApi'
+    List<String> calls = new ArrayList<String>()
+    // The offline runner does not ship the Roadmaps API. Exercise the real
+    // plugin discovery boundary without substituting a look-alike service.
+    ClassLoader loader = new ClassLoader(null) {
+        @Override
+        Class<?> loadClass(String name) throws ClassNotFoundException {
+            assert name == hierarchyApi
+            calls.add(name)
+            throw new ClassNotFoundException(name)
+        }
+    }
+    Plugin roadmaps = proxy(Plugin) { Method m, Object[] args ->
+        assert m.getName() == 'getClassLoader' && args.length == 0
+        calls.add(m.getName())
+        return loader
+    }
+    boolean installed = false
+    PluginAccessor plugins = proxy(PluginAccessor) { Method m, Object[] args ->
+        assert m.getName() == 'getPlugin' && args.toList() == ['com.atlassian.jpo']
+        calls.add((String) args[0])
+        return installed ? roadmaps : null
+    }
+    ComponentAccessor.Worker worker = proxy(ComponentAccessor.Worker) { Method m, Object[] args ->
+        assert m.getName() == 'getComponent' && args.toList() == [PluginAccessor]
+        return plugins
+    }
+    ComponentAccessor.Worker previous = ComponentAccessor.initialiseWorker(worker)
+    try {
+        ReadResult<HierarchySnapshot> missing = DoctorLiveAccess.readHierarchy()
+        assert calls == ['com.atlassian.jpo']
+        assert missing.getState() == ReadState.UNAVAILABLE && missing.getValue() == null
+        assert missing.getReason() == 'Advanced Roadmaps hierarchy API is unavailable'
+
+        installed = true
+        calls.clear()
+        ReadResult<HierarchySnapshot> failed = DoctorLiveAccess.readHierarchy()
+        assert calls == ['com.atlassian.jpo', 'getClassLoader', hierarchyApi]
+        assert failed.getState() == ReadState.FAILED && failed.getValue() == null
+        assert failed.getReason() == 'Jira hierarchy read failed: ClassNotFoundException'
+    } finally {
+        ComponentAccessor.initialiseWorker(previous)
+    }
+    println 'Doctor hierarchy discovery: absent plugin and unloadable API produce distinct read states'
+}
+
 verifyRead()
+verifyCustomParents()
+verifyHierarchyDiscovery()
 verifyForest()
 verifyGeneratorRead(true)
 verifyGeneratorRead(false)

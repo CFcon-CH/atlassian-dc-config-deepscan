@@ -1,3 +1,4 @@
+import groovy.transform.TypeChecked
 import structuredoctor.Confirmation
 import structuredoctor.CoreImpactSimulator
 import structuredoctor.CoreProposalPlanner
@@ -330,6 +331,52 @@ check('unknown preview population blocks apply',
     unknownPopulationImpact.safeToApply, false)
 check('unknown population blocker is explicit',
     unknownPopulationImpact.blockers.contains('unknown-after-population'), true)
+
+@TypeChecked
+void checkImpactBoundaries(CoreImpactSimulator simulator, SimulationRequest request) {
+    for (SimulationRequest missing : [request.copyWith(beforeSnapshot: null),
+            request.copyWith(afterSnapshot: null), request.copyWith(repairPackage: null)]) {
+        ImpactResult rejected = simulator.simulate(missing)
+        assert rejected.blockers == ['simulation-input']
+        assert !rejected.complete && !rejected.safeToApply
+        assert rejected.added.isEmpty() && rejected.removed.isEmpty()
+        assert rejected.moved.isEmpty() && rejected.unchanged.isEmpty()
+    }
+
+    ImpactResult unknownBefore = simulator.simulate(request.copyWith(
+        beforeSnapshot: request.beforeSnapshot.copyWith(occurrences: null)))
+    assert unknownBefore.blockers == ['unknown-before-population']
+    assert !unknownBefore.safeToApply
+
+    OccurrenceSnapshot kept = request.afterSnapshot.occurrences[0]
+    OccurrenceSnapshot added = kept.copyWith(occurrenceId: 'added', rowId: 'row-added')
+    Finding approved = request.beforeFindings[0].copyWith(id: 'approved-new')
+    RepairPackage optionalDependency = request.repairPackage.copyWith(
+        requirements: [new EvidenceRequirement('optional-source', 'old', false)])
+    ImpactResult approvedChange = simulator.simulate(request.copyWith(
+        afterSnapshot: request.afterSnapshot.copyWith(occurrences: request.afterSnapshot.occurrences + added),
+        afterFindings: [approved], approvedNewFindingIds: ['approved-new'],
+        repairPackage: optionalDependency, currentFingerprints: ['optional-source': 'changed']))
+    assert approvedChange.complete && approvedChange.safeToApply && approvedChange.blockers.isEmpty()
+    assert approvedChange.added == ['added']
+    assert approvedChange.removed == ['remove-1', 'remove-2']
+    assert approvedChange.moved.isEmpty()
+    assert approvedChange.unchanged == ['keep-1', 'keep-2']
+
+    StructureSnapshot empty = request.beforeSnapshot.copyWith(occurrences: [])
+    ImpactResult knownEmpty = simulator.simulate(new SimulationRequest(
+        beforeSnapshot: empty, afterSnapshot: empty, repairPackage: new RepairPackage(selectable: true),
+        capabilityAvailable: true))
+    assert knownEmpty.complete && knownEmpty.safeToApply && knownEmpty.blockers.isEmpty()
+    assert knownEmpty.added.isEmpty() && knownEmpty.removed.isEmpty()
+    assert knownEmpty.moved.isEmpty() && knownEmpty.unchanged.isEmpty()
+
+    ImpactResult missingRetainSelection = simulator.simulate(request.copyWith(retainOccurrenceByGroup: null))
+    assert !missingRetainSelection.safeToApply
+    assert missingRetainSelection.blockers == ['retain-occurrence-required:g1', 'retain-occurrence-required:g2']
+}
+
+checkImpactBoundaries(simulator, safeRequest)
 
 File proposalFixture = new File(System.getProperty('repoRoot', '.'),
     'jira/tests/fixtures/structuredoctor/proposal-scenarios.json')

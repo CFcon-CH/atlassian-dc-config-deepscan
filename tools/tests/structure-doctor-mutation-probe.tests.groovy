@@ -108,6 +108,78 @@ check('finally restores after mutation failure', restores, 1)
 check('failed mutation still restores exact state', failingState,
     [generatorId: 21L, enabled: true])
 
+// Validate the request before even reading the target, not just before writing.
+List<Map> invalidRequests = [null, request + [extra: true], request - [timeoutSeconds: 30],
+    request + [structureId: '9'], request + [structureId: 0L],
+    request + [expectedFingerprint: 42], request + [expectedFingerprint: 'invalid'],
+    request + [timeoutSeconds: '30'], request + [timeoutSeconds: 0], request + [timeoutSeconds: 601]]
+Object unreadableAdapter = ([snapshot: { long id -> throw new AssertionError((Object) 'invalid request reached snapshot') }] as Map).asType(adapterType)
+invalidRequests.each { Map invalid ->
+    try {
+        probe.run(invalid, unreadableAdapter)
+        ok('invalid request was refused', false)
+    } catch (IllegalArgumentException expected) {
+        ok('invalid request was refused', expected.message != 'expected fingerprint does not match target')
+    }
+}
+try {
+    probe.run(request, null)
+    ok('null adapter was refused', false)
+} catch (IllegalArgumentException expected) {
+    check('null adapter was refused', expected.message, 'adapter is required')
+}
+
+Map nested = [generatorId: 21L, config: [rules: [[summary: 'example', order: 1], null], enabled: true]]
+Map reordered = [config: [enabled: true, rules: [[order: 1, summary: 'example'], null]], generatorId: 21L]
+String canonical = (String) probeType.fingerprint(nested)
+check('nested map key order does not change a fingerprint', probeType.fingerprint(reordered), canonical)
+ok('list order changes a fingerprint', probeType.fingerprint(nested + [config: [rules: [null, [order: 1, summary: 'example']], enabled: true]]) != canonical)
+
+def verifyFailure = { Map spec ->
+    List<String> calls = []
+    Object boundary = ([
+        snapshot: { long id ->
+            assert id == 9L
+            boolean first = calls.isEmpty()
+            calls.add('snapshot')
+            first ? spec.get('snapshot', nested) : spec.get('restored', nested)
+        },
+        applySmallestReversibleMutation: { long id, Map before ->
+            assert id == 9L && before == nested
+            calls.add('mutate')
+            before.config.rules.clear()
+            spec.get('mutationRevision', 'r2')
+        },
+        waitForRevision: { long id, String revision, int timeout ->
+            assert id == 9L && timeout == 30
+            calls.add('wait:' + revision)
+            spec.get('observed-' + revision, revision)
+        },
+        restore: { long id, Map before ->
+            assert id == 9L && before == nested && before.config.rules.size() == 2
+            calls.add('restore')
+            spec.get('restoreRevision', 'r3')
+        }
+    ] as Map).asType(adapterType)
+    try {
+        probe.run(request + [expectedFingerprint: canonical], boundary)
+        ok('failure was propagated: ' + spec.message, false)
+    } catch (IllegalArgumentException | IllegalStateException expected) {
+        check('failure was propagated', expected.message, spec.message)
+    }
+    check('boundary calls after ' + spec.message, calls, spec.calls)
+}
+List<String> verification = ['snapshot', 'mutate', 'wait:r2', 'restore', 'wait:r3']
+verifyFailure(snapshot: null, message: 'snapshot is unavailable', calls: ['snapshot'])
+verifyFailure(snapshot: [unsupported: new Date(0)], message: 'unsupported snapshot value', calls: ['snapshot'])
+verifyFailure(mutationRevision: null, message: 'mutation revision is unavailable',
+    calls: ['snapshot', 'mutate', 'restore', 'wait:r3', 'snapshot'])
+verifyFailure('observed-r2': 'old', message: 'mutation revision was not observed', calls: verification + ['snapshot'])
+verifyFailure(restoreRevision: ' ', message: 'restore revision is unavailable', calls: verification.take(4))
+verifyFailure('observed-r3': 'r2', message: 'restore revision was not observed', calls: verification)
+verifyFailure(restored: [generatorId: 21L], message: 'restored target does not match original snapshot',
+    calls: verification + ['snapshot'])
+
 String source = sourceFile.getText('UTF-8')
 ok('probe contains finally restore',
     source.contains('finally') && source.contains('adapter.restore'))

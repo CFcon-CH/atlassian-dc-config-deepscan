@@ -32,7 +32,7 @@ test -f "$H2_JAR"
   suite('spaceconfig-platform', 'javax jakarta', confluenceChecks)
   suite('spaceconfig-probe-platform', 'javax jakarta', confluenceChecks)
   suite('usermacro-platform', 'javax jakarta', confluenceChecks)
-  suite('structure-doctor-platform', 'doctor', `if [[ "$GITHUB_ACTIONS" == true ]]; then
+  suite('structure-doctor-platform', 'doctor javax jakarta capability', `if [[ "$GITHUB_ACTIONS" == true ]]; then
   [[ -z "\${STRUCTURE_API_JAR:-}" && -f "$STRUCTURE_INTEGERS_JAR" ]]
   test -f "$JIRA_CORE_JAR"
   test -d "$JIRA_LIB_DIR"
@@ -41,7 +41,8 @@ else
   test -n "$STRUCTURE_API_JAR"
   test -n "$STRUCTURE_INTEGERS_JAR"
 fi
-if [[ "$RUN" == doctor-fails ]]; then exit 44; fi`)
+if [[ "$RUN" == doctor-fails ]]; then exit 44; fi
+mkdir -p "$1/capability"`)
   suite('jira-project-read-platform', 'javax jakarta', `if [[ "$JIRA_LIB_DIR" != fixture ]]; then
   test -f "$JIRA_CORE_JAR"
   test -f "$JSM_API_JAR"
@@ -132,6 +133,7 @@ test('an opt-in Structure Doctor report participates in the same atomic publicat
   assert.equal(success.result.status, 0, success.result.stderr)
   assert.match(success.read('whole-reports.txt'), /whole:dist\/structuredoctor\/structureIssueDoctor\.groovy/)
   assert.match(success.read('platform-probes.txt'), /\/doctor\.exec\n/)
+  assert.match(success.read('platform-probes.txt'), /\/capability\.exec\n/)
   const failure = run('doctor-fails', options)
   assert.equal(failure.result.status, 44, failure.result.stderr)
   assert.equal(failure.read('build/coverage/groovy.xml'), 'first\n')
@@ -171,6 +173,8 @@ test('GitHub runs the platform matrices and Structure Doctor on Java 21 with ato
     'usermacro-platform/javax.exec', 'usermacro-platform/jakarta.exec',
     'jira-project-read-platform/javax.exec', 'jira-project-read-platform/jakarta.exec',
     'structure-doctor-platform/doctor.exec',
+    'structure-doctor-platform/javax.exec', 'structure-doctor-platform/jakarta.exec',
+    'structure-doctor-platform/capability.exec',
   ])
   for (const [failure, code] of [['confluence-download-fails', 44], ['jira-download-fails', 43],
     ['doctor-download-fails', 46], ['doctor-fails', 44]]) {

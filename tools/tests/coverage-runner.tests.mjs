@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { test } from 'node:test'
@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 
 const runner = fileURLToPath(new URL('../coverage.sh', import.meta.url))
 const abiLoader = fileURLToPath(new URL('./jira-coverage-abi.sh', import.meta.url))
+const doctorAbiLoader = fileURLToPath(new URL('./structure-doctor-coverage-abi.sh', import.meta.url))
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'groovy-coverage-test-'))
@@ -31,8 +32,15 @@ test -f "$H2_JAR"
   suite('spaceconfig-platform', 'javax jakarta', confluenceChecks)
   suite('spaceconfig-probe-platform', 'javax jakarta', confluenceChecks)
   suite('usermacro-platform', 'javax jakarta', confluenceChecks)
-  suite('structure-doctor-platform', 'doctor', `test -n "$STRUCTURE_API_JAR"
-test -n "$STRUCTURE_INTEGERS_JAR"
+  suite('structure-doctor-platform', 'doctor', `if [[ "$GITHUB_ACTIONS" == true ]]; then
+  [[ -z "\${STRUCTURE_API_JAR:-}" && -f "$STRUCTURE_INTEGERS_JAR" ]]
+  test -f "$JIRA_CORE_JAR"
+  test -d "$JIRA_LIB_DIR"
+  [[ $(command -v java) == "$JAVA_HOME_21_X64/bin/java" ]]
+else
+  test -n "$STRUCTURE_API_JAR"
+  test -n "$STRUCTURE_INTEGERS_JAR"
+fi
 if [[ "$RUN" == doctor-fails ]]; then exit 44; fi`)
   suite('jira-project-read-platform', 'javax jakarta', `if [[ "$JIRA_LIB_DIR" != fixture ]]; then
   test -f "$JIRA_CORE_JAR"
@@ -49,6 +57,10 @@ touch "$1/h2-2.3.232.jar"
 if [[ "$RUN" == jira-download-fails ]]; then exit 43; fi
 mkdir -p "$1/lib"
 touch "$1/jira-core-11.3.1.jar" "$1/jira-servicedesk-api-11.3.8.jar"
+`)
+  writeFileSync(join(suites, 'structure-doctor-coverage-abi.sh'), `set -eu
+if [[ "$RUN" == doctor-download-fails ]]; then exit 46; fi
+touch "$1"
 `)
   const java21 = join(root, 'jdk21')
   mkdirSync(join(java21, 'bin'), { recursive: true })
@@ -138,7 +150,7 @@ test('platform reports enter the same atomic publication with all profile probes
     ['javax.exec', 'jakarta.exec', 'both.exec', 'no-sal.exec', 'javax.exec', 'jakarta.exec', 'both.exec', 'no-sal.exec', 'javax.exec', 'jakarta.exec'])
 })
 
-test('GitHub runs the pinned Confluence and Jira matrices on Java 21; either provisioning failure prevents publication', posix, t => {
+test('GitHub runs the platform matrices and Structure Doctor on Java 21 with atomic publication', posix, t => {
   const run = fixture(t)
   const github = { github: 'true' }
   const successful = run('first', github)
@@ -149,6 +161,7 @@ test('GitHub runs the pinned Confluence and Jira matrices on Java 21; either pro
     'whole:dist/confluence/tools/spaceConfigReachabilityProbe.groovy',
     'whole:confluence/userMacroDeepScan.groovy',
     'whole:dist/jira/jiraDCprojectConfig.groovy',
+    'whole:dist/structuredoctor/structureIssueDoctor.groovy',
   ])
   assert.deepEqual(successful.read('platform-probes.txt').trim().split('\n').map(path => path.split('/').slice(-2).join('/')), [
     'spaceinfo-platform/javax.exec', 'spaceinfo-platform/jakarta.exec',
@@ -157,12 +170,30 @@ test('GitHub runs the pinned Confluence and Jira matrices on Java 21; either pro
     'spaceconfig-probe-platform/javax.exec', 'spaceconfig-probe-platform/jakarta.exec',
     'usermacro-platform/javax.exec', 'usermacro-platform/jakarta.exec',
     'jira-project-read-platform/javax.exec', 'jira-project-read-platform/jakarta.exec',
+    'structure-doctor-platform/doctor.exec',
   ])
-  for (const [failure, code] of [['confluence-download-fails', 44], ['jira-download-fails', 43]]) {
+  for (const [failure, code] of [['confluence-download-fails', 44], ['jira-download-fails', 43],
+    ['doctor-download-fails', 46], ['doctor-fails', 44]]) {
     const failed = run(failure, github)
     assert.equal(failed.result.status, code, failed.result.stderr)
     assert.equal(failed.read('build/coverage/groovy.xml'), 'first\n')
   }
+})
+
+test('a corrupted Doctor dependency is never published or left in the temporary directory', posix, t => {
+  const root = mkdtempSync(join(tmpdir(), 'doctor-abi-test-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  writeFileSync(join(root, 'curl'), `#!/usr/bin/env bash
+set -eu
+while [[ "$1" != -o ]]; do shift; done
+printf 'corrupt' > "$2"
+`, { mode: 0o755 })
+  const result = spawnSync('bash', [doctorAbiLoader, 'integers.jar'], {
+    cwd: root, encoding: 'utf8', env: { ...process.env, PATH: `${root}${delimiter}${process.env.PATH}` },
+  })
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /Structure Doctor integers checksum mismatch/)
+  assert.deepEqual(readdirSync(root), ['curl'])
 })
 
 test('the ABI loader refuses corrupted downloads before exposing a JAR', posix, t => {

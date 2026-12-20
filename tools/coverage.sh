@@ -141,6 +141,13 @@ elif [[ ${GITHUB_ACTIONS:-} == true ]]; then
   PATH="$JAVA_21/bin:$PATH" JAVA_HOME="$JAVA_21" JIRA_LIB_DIR="$abi/lib" \
     JIRA_CORE_JAR="$abi/jira-core-11.3.1.jar" JSM_API_JAR="$abi/jira-servicedesk-api-11.3.8.jar" \
     platform_coverage jira-project-read-platform dist/jira/jiraDCprojectConfig.groovy javax jakarta
+  if [[ -z ${STRUCTURE_API_JAR:-} && -z ${STRUCTURE_INTEGERS_JAR:-} ]]; then
+    doctor_integers="$OUT/integers-1.1.2.jar"
+    bash tools/tests/structure-doctor-coverage-abi.sh "$doctor_integers"
+    PATH="$JAVA_21/bin:$PATH" JAVA_HOME="$JAVA_21" JIRA_LIB_DIR="$abi/lib" \
+      JIRA_CORE_JAR="$abi/jira-core-11.3.1.jar" STRUCTURE_INTEGERS_JAR="$doctor_integers" \
+      platform_coverage structure-doctor-platform dist/structuredoctor/structureIssueDoctor.groovy doctor
+  fi
 else
   printf '%s\n' 'Jira ProjectConfig platform coverage not run (JIRA_LIB_DIR and JIRA_CORE_JAR not set).'
 fi

@@ -87,6 +87,7 @@ covered dashboard-filter-editor 'dashboardFilterEditor*:DashboardFilter*' "" \
 for tool in parsecheck scopecheck config-overview-typecheck; do
   covered "$tool" "*" "" "tools/tests/$tool.tests.groovy"
 done
+covered structure-doctor-mutation-probe "*" "" tools/tests/structure-doctor-mutation-probe.tests.groovy
 
 # The Structure Doctor modules, compiled the way CI compiles them.
 mkdir -p "$OUT/doctor-classes"
@@ -110,6 +111,13 @@ platform_coverage() {
   done
   node tools/jacoco-reference.mjs "$(command -v java)" "$CLI" "$dir/endpoint" "$report" "${probes[@]}"
   REPORTS+=("whole:$endpoint=$report")
+}
+
+structure_doctor_coverage() {
+  local dir="$OUT/structure-doctor-platform"
+  platform_coverage structure-doctor-platform dist/structuredoctor/structureIssueDoctor.groovy doctor javax jakarta
+  node tools/jacoco-reference.mjs "$(command -v java)" "$CLI" "$dir/capability" "$dir/capability.xml" "$dir/capability.exec"
+  REPORTS+=("$dir/capability.xml")
 }
 
 confluence_coverage() {
@@ -146,14 +154,14 @@ elif [[ ${GITHUB_ACTIONS:-} == true ]]; then
     bash tools/tests/structure-doctor-coverage-abi.sh "$doctor_integers"
     PATH="$JAVA_21/bin:$PATH" JAVA_HOME="$JAVA_21" JIRA_LIB_DIR="$abi/lib" \
       JIRA_CORE_JAR="$abi/jira-core-11.3.1.jar" STRUCTURE_INTEGERS_JAR="$doctor_integers" \
-      platform_coverage structure-doctor-platform dist/structuredoctor/structureIssueDoctor.groovy doctor
+      structure_doctor_coverage
   fi
 else
   printf '%s\n' 'Jira ProjectConfig platform coverage not run (JIRA_LIB_DIR and JIRA_CORE_JAR not set).'
 fi
 
 if [[ -n ${STRUCTURE_API_JAR:-} || -n ${STRUCTURE_INTEGERS_JAR:-} ]]; then
-  platform_coverage structure-doctor-platform dist/structuredoctor/structureIssueDoctor.groovy doctor
+  structure_doctor_coverage
 fi
 
 node tools/config-coverage.mjs report "$OUT/groovy.xml" "${REPORTS[@]}" "${LINES[@]}"

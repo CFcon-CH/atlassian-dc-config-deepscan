@@ -160,11 +160,12 @@ test('whole reports add product hits without crediting a cut suite’s trailing 
 })
 
 test('the command-line tools with a suite are reported under their own paths', () => {
-  const tools = ['config-overview-typecheck', 'executable-lines', 'parsecheck', 'scopecheck']
+  const tools = ['config-overview-typecheck', 'executable-lines', 'parsecheck', 'scopecheck',
+    'structure-doctor-capability-probe', 'structure-doctor-mutation-probe']
   assert.deepEqual(Object.keys(SCRIPT_PATHS).filter(name => SCRIPT_PATHS[name].startsWith('tools/')),
     tools.map(name => `${name}.groovy`))
   const line = name => readFileSync(join(repoRoot, `tools/${name}.groovy`), 'utf8').split('\n')
-    .findIndex(text => text.trim().startsWith('println')) + 1
+    .findIndex(text => /^(println|return JsonOutput|static String fingerprint)/.test(text.trim())) + 1
   const reports = tools.map(name => ({ pkg: '', name: `${name}.groovy`, lines: [{ nr: line(name), covered: true }] }))
   const sources = merge(repoRoot, [], reports, {}, () => '')
   assert.deepEqual([...sources.keys()].sort(), tools.map(name => `tools/${name}.groovy`))

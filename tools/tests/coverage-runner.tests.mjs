@@ -19,13 +19,16 @@ function fixture(t) {
   mkdirSync(jars)
   const suites = join(root, 'tools', 'tests')
   mkdirSync(suites, { recursive: true })
+  const modules = join(root, 'jira', 'structuredoctor')
+  mkdirSync(modules, { recursive: true })
+  writeFileSync(join(modules, 'Fixture.groovy'), '')
   const suite = (name, profiles, checks = '') => writeFileSync(join(suites, `${name}.sh`), `set -eu
 test -f "$JACOCO_AGENT"
 ${checks}
 mkdir -p "$1/endpoint"
 for profile in ${profiles}; do touch "$1/$profile.exec"; done
 `)
-  suite('spaceinfo-platform', 'javax jakarta both no-sal')
+  suite('spaceinfo-platform', 'javax jakarta both no-sal', `printf '%s\\n' "$JAVA_TOOL_OPTIONS" > platform-compiler-options.txt`)
   const confluenceChecks = `test -d "$CONFLUENCE_LIB_DIR"
 test -f "$H2_JAR"
 [[ $(command -v java) == "$JAVA_HOME_21_X64/bin/java" ]]`
@@ -65,15 +68,16 @@ touch "$1"
 `)
   const java21 = join(root, 'jdk21')
   mkdirSync(join(java21, 'bin'), { recursive: true })
-  writeFileSync(join(java21, 'bin', 'java'), '#!/usr/bin/env bash\n', { mode: 0o755 })
+  writeFileSync(join(java21, 'bin', 'java'), `#!/usr/bin/env bash\nexec ${JSON.stringify(join(bin, 'java'))} "$@"\n`, { mode: 0o755 })
   writeFileSync(join(jars, 'org.jacoco.agent-test-runtime.jar'), '')
   writeFileSync(join(jars, 'org.jacoco.cli-test-nodeps.jar'), '')
   const shim = (name, commands) => writeFileSync(join(bin, name), `#!/usr/bin/env bash\nset -eu\n${commands}\n`, { mode: 0o755 })
   shim('git', 'printf "%s\\n" tools/executable-lines.groovy')
+  shim('javap', 'printf \'SourceFile: "jiraDCprojectConfig.groovy"\\n\'')
   shim('node', `if [[ "$1" == tools/jacoco-reference.mjs ]]; then
     [[ -x "$2" && -f "$3" && -d "$4" ]]
     for probe in "\${@:6}"; do test -f "$probe"; done
-    printf '%s\\n' "\${@:6}" >> platform-probes.txt
+    if [[ "$4" == */endpoint || "$4" == */capability ]]; then printf '%s\\n' "\${@:6}" >> platform-probes.txt; fi
     touch "$5"
     exit
   fi
@@ -88,6 +92,9 @@ touch "$1"
         if [[ "$input" == whole:* ]]; then
           test -f "\${input#*=}"
           printf '%s\\n' "\${input%%=*}" >> whole-reports.txt
+        elif [[ "$input" == branch:whole:* ]]; then
+          test -f "\${input#*=}.branches"
+          printf '%s\\n' "\${input%%=*}=\${input#*=}" >> branch-reports.txt
         fi
       done
       printf '%s\\n' "$out" >> publications.txt
@@ -96,8 +103,13 @@ touch "$1"
     *) exit 3;;
   esac`)
   shim('java', `for arg; do
-    if [[ "$arg" == -javaagent:* ]]; then
+    if [[ "$arg" == -d ]]; then
+      shift
+      mkdir -p "$1"
+      break
+    elif [[ "$arg" == -javaagent:* ]]; then
       exec_path=\${arg#*destfile=}; exec_path=\${exec_path%%,*}
+      if [[ "$arg" != *classdumpdir=* ]]; then touch "$exec_path"; break; fi
       classes=\${arg#*classdumpdir=}; classes=\${classes%%,*}
       if [[ "$RUN" != fail && ( -e "$exec_path" || -e "$classes/fixture.class" ) ]]; then
         echo 'An earlier invocation left probes or classes in this suite directory' >&2
@@ -105,6 +117,9 @@ touch "$1"
       fi
       printf '%s\\n' "$exec_path" >> runs.txt
       touch "$exec_path" "$classes/fixture.class"
+      if [[ "$RUN" == duplicate-product && "$classes" == */jiraDCprojectConfig/dump ]]; then
+        touch "$classes/Pc.0000000000000001.class" "$classes/Pc.0000000000000002.class"
+      fi
     elif [[ "$arg" == --xml ]]; then
       shift
       touch "$1"
@@ -117,7 +132,7 @@ touch "$1"
       cwd: root, encoding: 'utf8',
       env: { ...process.env, GROOVY_CP: 'fixture', JACOCO_DIR: jars, PATH: `${bin}${delimiter}${process.env.PATH}`, RUN: run,
         JIRA_LIB_DIR: jira, JIRA_CORE_JAR: jira, CONFLUENCE_LIB_DIR: '', H2_JAR: '',
-        GITHUB_ACTIONS: github, JAVA_HOME_21_X64: java21,
+        GITHUB_ACTIONS: github, JAVA_HOME_21_X64: java21, JAVA_TOOL_OPTIONS: '-Dfile.encoding=UTF-8',
         STRUCTURE_API_JAR: structure, STRUCTURE_INTEGERS_JAR: structure },
     })
     return { result, read: path => readFileSync(join(root, path), 'utf8') }
@@ -125,6 +140,28 @@ touch "$1"
 }
 
 const posix = { skip: process.platform === 'win32' }
+
+test('the Doctor mutation suite runs once per coverage report', posix, t => {
+  const { result, read } = fixture(t)('first')
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(read('runs.txt').split('\n').filter(path => path.endsWith('/structure-doctor-mutation-probe/jacoco.exec')).length, 1)
+})
+
+test('coverage enables invokedynamic in the platform compiler processes', posix, t => {
+  const { result, read } = fixture(t)('first')
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(read('platform-compiler-options.txt'), '-Dfile.encoding=UTF-8 -Dgroovy.target.indy=true\n')
+})
+
+test('a duplicate product class cannot be silently removed before publication', posix, t => {
+  const run = fixture(t)
+  const first = run('first')
+  assert.equal(first.result.status, 0, first.result.stderr)
+  const failure = run('duplicate-product')
+  assert.equal(failure.result.status, 1, failure.result.stderr)
+  assert.match(failure.result.stderr, /duplicate product class.*Pc/)
+  assert.equal(failure.read('build/coverage/groovy.partial.xml'), 'first\n')
+})
 
 test('an opt-in Structure Doctor report participates in the same atomic publication', posix, t => {
   const run = fixture(t)
@@ -136,7 +173,7 @@ test('an opt-in Structure Doctor report participates in the same atomic publicat
   assert.match(success.read('platform-probes.txt'), /\/capability\.exec\n/)
   const failure = run('doctor-fails', options)
   assert.equal(failure.result.status, 44, failure.result.stderr)
-  assert.equal(failure.read('build/coverage/groovy.xml'), 'first\n')
+  assert.equal(failure.read('build/coverage/groovy.partial.xml'), 'first\n')
 })
 
 test('platform reports enter the same atomic publication with all profile probes', posix, t => {
@@ -175,6 +212,12 @@ test('GitHub runs the platform matrices and Structure Doctor on Java 21 with ato
     'structure-doctor-platform/doctor.exec',
     'structure-doctor-platform/javax.exec', 'structure-doctor-platform/jakarta.exec',
     'structure-doctor-platform/capability.exec',
+  ])
+  const branchReports = successful.read('branch-reports.txt').trim().split('\n')
+  const doctorReferences = branchReports.filter(row => row.startsWith('branch:whole:tools/structure-doctor-'))
+  assert.deepEqual(doctorReferences.map(row => row.replace(/=build\/coverage\/\.groovy\.[^/]+\//, '=')), [
+    'branch:whole:tools/structure-doctor-mutation-probe.groovy=structure-doctor-mutation-probe/report.xml',
+    'branch:whole:tools/structure-doctor-capability-probe.groovy=structure-doctor-platform/capability.xml',
   ])
   for (const [failure, code] of [['confluence-download-fails', 44], ['jira-download-fails', 43],
     ['doctor-download-fails', 46], ['doctor-fails', 44]]) {
@@ -240,10 +283,11 @@ test('a second coverage invocation cannot inherit the first run’s probes or cl
   const run = fixture(t)
   const first = run('first')
   assert.equal(first.result.status, 0, first.result.stderr)
-  assert.equal(first.read('build/coverage/groovy.xml'), 'first\n')
+  assert.equal(first.read('build/coverage/groovy.partial.xml'), 'first\n')
   const second = run('second')
   assert.equal(second.result.status, 0, second.result.stderr)
-  assert.equal(second.read('build/coverage/groovy.xml'), 'second\n')
+  assert.equal(second.read('build/coverage/groovy.partial.xml'), 'second\n')
+  assert.throws(() => second.read('build/coverage/groovy.xml'), { code: 'ENOENT' })
   const paths = second.read('runs.txt').trim().split('\n')
   assert.equal(new Set(paths).size, paths.length)
 })
@@ -254,7 +298,7 @@ test('a failed report does not replace the last successful Sonar input', posix, 
   assert.equal(first.result.status, 0, first.result.stderr)
   const failed = run('fail')
   assert.equal(failed.result.status, 42, failed.result.stderr)
-  assert.equal(failed.read('build/coverage/groovy.xml'), 'first\n')
+  assert.equal(failed.read('build/coverage/groovy.partial.xml'), 'first\n')
   const paths = failed.read('publications.txt').trim().split('\n')
   assert.notEqual(paths[0], paths[1])
 })

@@ -40,7 +40,7 @@ try {
         'the script class and every declared class, an unresolved product type is fine: ' + printed)
 
     printed = parse(new File(repo, 'tools/executable-lines.groovy'))
-    verify(printed.startsWith('PARSE OK  ') && printed.contains('classes=executable-lines, StatementLines'),
+    verify(printed.startsWith('PARSE OK  ') && printed.endsWith('classes=executable-lines, ConstantFields, ConstantFields$1, StatementLines'),
         'a real tool parses: ' + printed)
 
     MultipleCompilationErrorsException refused = null

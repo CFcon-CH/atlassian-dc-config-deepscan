@@ -49,7 +49,9 @@ if (endpoint.isFile()) {
     ok('legacy confirmation is frozen',
         source.contains("final String FIX_CONFIRMATION = 'SET_PARENT_LINK'"))
 
-    ok('HTML delegates to Jira-free CoreSupport', source.contains('CoreSupport.html(value)'))
+    ok('page route uses DoctorRenderer for HTML escaped by Jira-free CoreSupport',
+        source.contains('doctorRenderer.render(structures, null, null)') && renderer.isFile() &&
+            renderer.getText('UTF-8').contains('CoreSupport.html(item.name)'))
     ok('JSON conversion delegates to Jira-free CoreSupport', source.contains('CoreSupport.jsonSafe(value)'))
     ok('query parsing delegates to Jira-free CoreSupport',
         source.contains('CoreSupport.queryValue(queryParams, name)'))

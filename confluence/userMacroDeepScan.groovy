@@ -315,7 +315,9 @@ class Uma {
         Object value = source == null ? null : source.get(key)
         if (value instanceof Collection) {
             List<String> out = new ArrayList<String>()
-            for (Object item : (Collection) value) {
+            Iterator<Object> itemCursor = ((Collection) value).iterator()
+            while (itemCursor.hasNext()) {
+                Object item = itemCursor.next()
                 out.add(item == null ? "" : item.toString())
             }
             return out
@@ -368,7 +370,9 @@ class Uma {
 
     static List<String> signalsIn(String text, List<String> signals) {
         List<String> hit = new ArrayList<String>()
-        for (String signal : signals) {
+        Iterator<String> signalCursor = signals.iterator()
+        while (signalCursor.hasNext()) {
+            String signal = signalCursor.next()
             if (contains(text, signal)) {
                 hit.add(signal)
             }
@@ -473,7 +477,9 @@ class Uma {
 
         List<String> contextObjects = new ArrayList<String>()
         List<String> otherVars = new ArrayList<String>()
-        for (String name : matchGroup(P_VAR, code, 1)) {
+        Iterator<String> nameCursor = matchGroup(P_VAR, code, 1).iterator()
+        while (nameCursor.hasNext()) {
+            String name = nameCursor.next()
             if (name.startsWith("param")) {
                 continue
             }
@@ -512,7 +518,9 @@ class Uma {
         List<String> externalHosts = new ArrayList<String>(matchGroup(P_URL, code, 1))
         List<String> resourceHosts = new ArrayList<String>(matchGroup(P_RESOURCE_URL, code, 1))
         List<String> linkHosts = new ArrayList<String>()
-        for (String host : externalHosts) {
+        Iterator<String> hostCursor = externalHosts.iterator()
+        while (hostCursor.hasNext()) {
+            String host = hostCursor.next()
             if (!resourceHosts.contains(host)) {
                 linkHosts.add(host)
             }
@@ -523,7 +531,9 @@ class Uma {
         result.hasExternalResourceLoads = !resourceHosts.isEmpty()
 
         List<String> commentOnlyHosts = new ArrayList<String>()
-        for (String host : matchGroup(P_URL, comments, 1)) {
+        Iterator<String> commentHostCursor = matchGroup(P_URL, comments, 1).iterator()
+        while (commentHostCursor.hasNext()) {
+            String host = commentHostCursor.next()
             if (!externalHosts.contains(host)) {
                 commentOnlyHosts.add(host)
             }
@@ -661,7 +671,9 @@ class Uma {
         if (names == null) {
             return visible
         }
-        for (String name : names) {
+        Iterator<String> nameCursor = names.iterator()
+        while (nameCursor.hasNext()) {
+            String name = nameCursor.next()
             String trimmed = name == null ? "" : name.trim()
             if (!trimmed.isEmpty()) {
                 visible.add(trimmed)
@@ -672,7 +684,9 @@ class Uma {
 
     static Set<String> foldedNames(Collection<String> names) {
         Set<String> folded = new LinkedHashSet<String>()
-        for (String name : libraryNameSet(names)) {
+        Iterator<String> nameCursor = libraryNameSet(names).iterator()
+        while (nameCursor.hasNext()) {
+            String name = nameCursor.next()
             folded.add(name.toLowerCase())
         }
         return folded
@@ -699,7 +713,9 @@ class Uma {
         int storedCount = 0
         Set<String> folded = foldedNames(visibleNames)
 
-        for (String key : keys) {
+        Iterator<String> keyCursor = keys.iterator()
+        while (keyCursor.hasNext()) {
+            String key = keyCursor.next()
             Object value = null
             try {
                 value = valueOf.call(key)
@@ -717,7 +733,9 @@ class Uma {
             Map candidate = (Map) value
             boolean holdsMacros = false
             String firstValueType = "empty map"
-            for (Object stored : candidate.values()) {
+            Iterator<Object> storedCursor = candidate.values().iterator()
+            while (storedCursor.hasNext()) {
+                Object stored = storedCursor.next()
                 if (firstValueType == "empty map") {
                     firstValueType = stored == null ? "null values" : stored.getClass().getName()
                 }
@@ -735,7 +753,9 @@ class Uma {
             }
             sourceKeys.add(key)
             storedCount += candidate.size()
-            for (Object storedName : candidate.keySet()) {
+            Iterator<Object> storedNameCursor = candidate.keySet().iterator()
+            while (storedNameCursor.hasNext()) {
+                Object storedName = storedNameCursor.next()
                 String name = storedName == null ? "" : storedName.toString().trim()
                 if (!name.isEmpty() && !folded.contains(name.toLowerCase())) {
                     hidden.add(name)
@@ -871,7 +891,9 @@ class Uma {
             return warnings
         }
 
-        for (Object entryKey : documented.keySet()) {
+        Iterator<Object> entryKeyCursor = documented.keySet().iterator()
+        while (entryKeyCursor.hasNext()) {
+            Object entryKey = entryKeyCursor.next()
             String value = documented.get(entryKey) == null ? "" : documented.get(entryKey).toString()
             if (HEADER_PLACEHOLDERS.contains(value)) {
                 warnings.add(entryKey.toString() + " still holds the placeholder from the Atlassian template")
@@ -1065,7 +1087,9 @@ class Uma {
         if (!(posted instanceof Collection)) {
             return marks
         }
-        for (Object item : (Collection) posted) {
+        Iterator<Object> itemCursor = ((Collection) posted).iterator()
+        while (itemCursor.hasNext()) {
+            Object item = itemCursor.next()
             if (!(item instanceof Map)) {
                 continue
             }
@@ -1089,7 +1113,9 @@ class Uma {
      * blank: unmarked IS the decision, and a blank cell would read as an
      * oversight rather than as the rule taking effect. */
     static void applyMarks(List<Map> rows, Map marks) {
-        for (Map row : rows) {
+        Iterator<Map> rowCursor = rows.iterator()
+        while (rowCursor.hasNext()) {
+            Map row = rowCursor.next()
             Map mark = mapOf(marks, strOf(row, "name"))
             boolean stillNeeded = boolOf(mark, "stillNeeded")
             row.stillNeeded = stillNeeded
@@ -1101,7 +1127,9 @@ class Uma {
     static Map markSummary(List<Map> rows) {
         List<String> unassessed = new ArrayList<String>()
         int assessed = 0
-        for (Map row : rows) {
+        Iterator<Map> rowCursor = rows.iterator()
+        while (rowCursor.hasNext()) {
+            Map row = rowCursor.next()
             if (boolOf(row, "stillNeeded")) {
                 assessed++
             } else {
@@ -1156,7 +1184,9 @@ class Uma {
     static String toCsv(List<Map> rows) {
         StringBuilder csv = new StringBuilder()
         csv.append(CSV_HEADER.join(",")).append("\n")
-        for (Map row : rows) {
+        Iterator<Map> rowCursor = rows.iterator()
+        while (rowCursor.hasNext()) {
+            Map row = rowCursor.next()
             Map analysis = mapOf(row, "analysis")
             List<String> cells = [
                 csvCell(row.get("name")),
@@ -1264,7 +1294,9 @@ class Uma {
             chips.append(chip("params: " + parameterRefs.join(", "), "neutral"))
         }
 
-        for (String contextObject : listOf(analysis, "contextObjects")) {
+        Iterator<String> contextObjectCursor = listOf(analysis, "contextObjects").iterator()
+        while (contextObjectCursor.hasNext()) {
+            String contextObject = contextObjectCursor.next()
             if (contextObject != "body") {
                 chips.append(chip('$' + contextObject, "ctx"))
             }
@@ -1318,7 +1350,9 @@ class Uma {
         Map documented = mapOf(analysis, "documentedHeader")
         if (!documented.isEmpty()) {
             cell.append("<dl class=\"documented\">")
-            for (Object entryKey : documented.keySet()) {
+            Iterator<Object> entryKeyCursor = documented.keySet().iterator()
+            while (entryKeyCursor.hasNext()) {
+                Object entryKey = entryKeyCursor.next()
                 cell.append("<dt>").append(esc(entryKey)).append("</dt><dd>")
                     .append(esc(documented.get(entryKey))).append("</dd>")
             }
@@ -1326,7 +1360,9 @@ class Uma {
             List<String> claims = headerWarnings(row)
             if (!claims.isEmpty()) {
                 cell.append("<ul class=\"claims\">")
-                for (String claim : claims) {
+                Iterator<String> claimCursor = claims.iterator()
+                while (claimCursor.hasNext()) {
+                    String claim = claimCursor.next()
                     cell.append("<li>").append(esc(claim)).append("</li>")
                 }
                 cell.append("</ul>")
@@ -1338,7 +1374,9 @@ class Uma {
         List<String> signals = listOf(row, "signals")
         if (!signals.isEmpty()) {
             cell.append("<ul class=\"signals\">")
-            for (String signal : signals) {
+            Iterator<String> signalCursor = signals.iterator()
+            while (signalCursor.hasNext()) {
+                String signal = signalCursor.next()
                 cell.append("<li>").append(esc(signal)).append("</li>")
             }
             cell.append("</ul>")
@@ -1570,7 +1608,9 @@ class Uma {
          * API was tried and came back empty. Keeping them out of the HTML hid the
          * one line that explains a fallback. */
         List<String> shadowNotes = listOf(shadow, "notes")
-        for (String note : shadowNotes) {
+        Iterator<String> noteCursor = shadowNotes.iterator()
+        while (noteCursor.hasNext()) {
+            String note = noteCursor.next()
             provenanceOut.append("<br>").append(esc(note))
         }
         provenanceOut.append("</div>")
@@ -1591,7 +1631,9 @@ class Uma {
             .append(hidden.size() == 1 ? "is" : "are").append(" NOT in the table below.</strong> ")
             .append("They remain in the configuration and can resurface once the shadowing app is gone, ")
             .append("which is what a migration does.<ul>")
-        for (String name : hidden) {
+        Iterator<String> nameCursor = hidden.iterator()
+        while (nameCursor.hasNext()) {
+            String name = nameCursor.next()
             out.append("<li>").append(esc(name)).append("</li>")
         }
         out.append("</ul>").append(provenance).append("</div>\n")
@@ -1616,7 +1658,9 @@ class Uma {
             .append(esc(strOf(summary, "rule")))
         if (!unassessed.isEmpty()) {
             out.append("<ul>")
-            for (String name : unassessed) {
+            Iterator<String> nameCursor = unassessed.iterator()
+            while (nameCursor.hasNext()) {
+                String name = nameCursor.next()
                 out.append("<li>").append(esc(name)).append("</li>")
             }
             out.append("</ul>")
@@ -1821,7 +1865,9 @@ td.mark textarea{background:#1d2125;color:#c7d1db;border-color:#454f59}
                 ? "Notes recorded while reading"
                 : "Incomplete read - this list is not evidence of completeness")
             out.append("</strong><ul>")
-            for (String note : diagnostics) {
+            Iterator<String> noteCursor = diagnostics.iterator()
+            while (noteCursor.hasNext()) {
+                String note = noteCursor.next()
                 out.append("<li>").append(esc(note)).append("</li>")
             }
             out.append("</ul></div>\n")
@@ -1849,7 +1895,9 @@ td.mark textarea{background:#1d2125;color:#c7d1db;border-color:#454f59}
             .append("<th>Still needed?</th></tr></thead>\n<tbody>\n")
 
         int index = 0
-        for (Map row : rows) {
+        Iterator<Map> rowCursor = rows.iterator()
+        while (rowCursor.hasNext()) {
+            Map row = rowCursor.next()
             String name = strOf(row, "name")
             String key = strOf(row, "macroKey")
             out.append("<tr><td class=\"name\">").append(esc(name))
@@ -2107,12 +2155,16 @@ one-to-one port is ruled out.
             out.append("and are therefore NOT in the list below.** They still exist in the ")
             out.append("configuration and can resurface once the shadowing app is gone, which is ")
             out.append("exactly what a migration does. Assess them separately:\n\n")
-            for (String name : hidden) {
+            Iterator<String> nameCursor = hidden.iterator()
+            while (nameCursor.hasNext()) {
+                String name = nameCursor.next()
                 out.append("- ").append(name).append("\n")
             }
             out.append("\n")
         }
-        for (String note : listOf(shadow, "notes")) {
+        Iterator<String> noteCursor = listOf(shadow, "notes").iterator()
+        while (noteCursor.hasNext()) {
+            String note = noteCursor.next()
             out.append("- note: ").append(note).append("\n")
         }
         if (!listOf(shadow, "notes").isEmpty()) {
@@ -2139,7 +2191,9 @@ one-to-one port is ruled out.
         List<String> unassessed = listOf(summary, "unassessedNames")
         if (!unassessed.isEmpty()) {
             out.append(">\n")
-            for (String name : unassessed) {
+            Iterator<String> nameCursor = unassessed.iterator()
+            while (nameCursor.hasNext()) {
+                String name = nameCursor.next()
                 out.append("> - ").append(mdCell(name)).append("\n")
             }
         }
@@ -2163,7 +2217,9 @@ one-to-one port is ruled out.
             if (!readComplete) {
                 out.append("This list is therefore NOT evidence of completeness.\n\n")
             }
-            for (String note : diagnostics) {
+            Iterator<String> noteCursor = diagnostics.iterator()
+            while (noteCursor.hasNext()) {
+                String note = noteCursor.next()
                 out.append("- ").append(note).append("\n")
             }
             out.append("\n")
@@ -2177,7 +2233,9 @@ one-to-one port is ruled out.
         }
 
         int index = 0
-        for (Map row : rows) {
+        Iterator<Map> rowCursor = rows.iterator()
+        while (rowCursor.hasNext()) {
+            Map row = rowCursor.next()
             index++
             out.append("### ").append(index).append(". ").append(strOf(row, "name")).append("\n\n")
 
@@ -2199,7 +2257,9 @@ one-to-one port is ruled out.
             Object rawParameters = row.get("parameters")
             List<Map> parameters = new ArrayList<Map>()
             if (rawParameters instanceof Collection) {
-                for (Object item : (Collection) rawParameters) {
+                Iterator<Object> itemCursor = ((Collection) rawParameters).iterator()
+                while (itemCursor.hasNext()) {
+                    Object item = itemCursor.next()
                     if (item instanceof Map) {
                         parameters.add((Map) item)
                     }
@@ -2211,7 +2271,9 @@ one-to-one port is ruled out.
             } else {
                 out.append("| Name | Display name | Description | Type | Required | Multiple | Hidden | Default | Aliases | Enum values |\n")
                 out.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
-                for (Map parameter : parameters) {
+                Iterator<Map> parameterCursor = parameters.iterator()
+                while (parameterCursor.hasNext()) {
+                    Map parameter = parameterCursor.next()
                     out.append("| ").append(mdCell(parameter.get("name")))
                         .append(" | ").append(mdCell(parameter.get("displayName")))
                         .append(" | ").append(mdCell(parameter.get("description")))
@@ -2235,7 +2297,9 @@ one-to-one port is ruled out.
                 if (!documented.isEmpty()) {
                     out.append("**Documented in the template header** (comment, not executed)\n\n")
                     out.append("| Field | Value |\n| --- | --- |\n")
-                    for (Object entryKey : documented.keySet()) {
+                    Iterator<Object> entryKeyCursor = documented.keySet().iterator()
+                    while (entryKeyCursor.hasNext()) {
+                        Object entryKey = entryKeyCursor.next()
                         out.append("| ").append(mdCell(entryKey))
                             .append(" | ").append(mdCell(documented.get(entryKey))).append(" |\n")
                     }
@@ -2243,7 +2307,9 @@ one-to-one port is ruled out.
                     List<String> claims = headerWarnings(row)
                     if (!claims.isEmpty()) {
                         out.append("The header does not hold up. Treat it as a claim, not as configuration:\n\n")
-                        for (String claim : claims) {
+                        Iterator<String> claimCursor = claims.iterator()
+                        while (claimCursor.hasNext()) {
+                            String claim = claimCursor.next()
                             out.append("- ").append(claim).append("\n")
                         }
                         out.append("\n")
@@ -2277,7 +2343,9 @@ one-to-one port is ruled out.
                 if (signals.isEmpty()) {
                     out.append("None of the signals above were found.\n\n")
                 } else {
-                    for (String signal : signals) {
+                    Iterator<String> signalCursor = signals.iterator()
+                    while (signalCursor.hasNext()) {
+                        String signal = signalCursor.next()
                         out.append("- ").append(signal).append("\n")
                     }
                     out.append("\n")
@@ -2312,7 +2380,9 @@ one-to-one port is ruled out.
         out.append("Mapping rule used: _______________________________________________\n\n")
         out.append("| Macro | Administrator decision | Functional purpose | DC dependencies | Cloud solution | Classification | Cloud native Y/N | Evidence (doc URL) |\n")
         out.append("| --- | --- | --- | --- | --- | --- | --- | --- |\n")
-        for (Map row : rows) {
+        Iterator<Map> remainingRowCursor = rows.iterator()
+        while (remainingRowCursor.hasNext()) {
+            Map row = remainingRowCursor.next()
             /* The decision is pre-filled, the rest is the analyst's to fill. A
              * row that says "not assessed" is a row nobody has to research. */
             String remark = strOf(row, "remark")
@@ -2402,11 +2472,15 @@ one-to-one port is ruled out.
             builder = duckAll(builder, "entity", [entity] as Object[])
         }
         builder = duckAll(builder, "type", [contentType] as Object[])
-        for (Map.Entry<String, String> header : NO_STORE.entrySet()) {
+        Iterator<Map.Entry<String, String>> headerCursor = NO_STORE.entrySet().iterator()
+        while (headerCursor.hasNext()) {
+            Map.Entry<String, String> header = headerCursor.next()
             builder = duckAll(builder, "header", [header.getKey(), header.getValue()] as Object[])
         }
         if (headers != null) {
-            for (Map.Entry<String, String> header : headers.entrySet()) {
+            Iterator<Map.Entry<String, String>> extraHeaderCursor = headers.entrySet().iterator()
+            while (extraHeaderCursor.hasNext()) {
+                Map.Entry<String, String> header = extraHeaderCursor.next()
                 builder = duckAll(builder, "header", [header.getKey(), header.getValue()] as Object[])
             }
         }
@@ -2560,7 +2634,9 @@ Closure report = { queryParams, body ->
      * deserialised definition, and previously only parameters and template were
      * guarded - so a single broken macro turned the whole export into a 500
      * instead of a fail-soft row plus readComplete=false. */
-    for (Map.Entry<String, UserMacroConfig> entry : configs.entrySet()) {
+    Iterator<Map.Entry<String, UserMacroConfig>> entryCursor = configs.entrySet().iterator()
+    while (entryCursor.hasNext()) {
+        Map.Entry<String, UserMacroConfig> entry = entryCursor.next()
       try {
         UserMacroConfig config = entry.getValue()
         if (config == null) {

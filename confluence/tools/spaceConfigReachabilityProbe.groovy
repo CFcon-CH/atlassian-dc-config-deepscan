@@ -151,7 +151,9 @@ class Probe {
             try {
                 while (results.next() && rows.size() < ROW_CAP) {
                     Map row = new LinkedHashMap()
-                    for (String column : columns) {
+                    Iterator<String> columnCursor = columns.iterator()
+                    while (columnCursor.hasNext()) {
+                        String column = columnCursor.next()
                         row.put(column, results.getString(column))
                     }
                     rows.add(row)
@@ -265,7 +267,9 @@ class Probe {
         }
 
         List<Map> viaApi = new ArrayList<Map>()
-        for (String key : spaceKeys) {
+        Iterator<String> keyCursor = spaceKeys.iterator()
+        while (keyCursor.hasNext()) {
+            String key = keyCursor.next()
             viaApi.add(apiForSpace(settingsFactory, bandanaManager, bandanaFailure, key))
         }
         result.put("viaApi", viaApi)
@@ -281,7 +285,9 @@ class Probe {
             Object sql = withConnection(executorFactory, { Connection connection ->
                 Map inner = new LinkedHashMap()
                 List<Map> perSpace = new ArrayList<Map>()
-                for (String key : spaceKeys) {
+                Iterator<String> requestedSpaceCursor = spaceKeys.iterator()
+                while (requestedSpaceCursor.hasNext()) {
+                    String key = requestedSpaceCursor.next()
                     perSpace.add(sqlForSpace(connection, key))
                 }
                 inner.put("perSpace", perSpace)

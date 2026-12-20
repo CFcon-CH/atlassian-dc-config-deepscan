@@ -360,7 +360,9 @@ class Pc {
 
     static boolean sensitive(String key) {
         String value = key == null ? "" : key.toLowerCase(Locale.ROOT)
-        for (String marker : SECRET_MARKERS) {
+        Iterator<String> markerCursor = SECRET_MARKERS.iterator()
+        while (markerCursor.hasNext()) {
+            String marker = markerCursor.next()
             if (value.contains(marker)) {
                 return true
             }
@@ -413,7 +415,9 @@ class Pc {
      * has no contract, so the caller names the candidates in the order it prefers
      * them and takes the first non-empty answer. */
     static String firstText(Object target, List<String> methods) {
-        for (String method : methods) {
+        Iterator<String> methodCursor = methods.iterator()
+        while (methodCursor.hasNext()) {
+            String method = methodCursor.next()
             String value = text(duck(target, method, null))
             if (value != null) {
                 return value
@@ -707,10 +711,14 @@ class Render {
      * still see them. */
     private static String sectionNotes(Nd node) {
         StringBuilder out = new StringBuilder()
-        for (String entry : node.notes) {
+        Iterator<String> entryCursor = node.notes.iterator()
+        while (entryCursor.hasNext()) {
+            String entry = entryCursor.next()
             out.append("<div class=\"section-note\">").append(Pc.html(entry)).append("</div>")
         }
-        for (String entry : node.diagnostics) {
+        Iterator<String> diagnosticsEntryCursor = node.diagnostics.iterator()
+        while (diagnosticsEntryCursor.hasNext()) {
+            String entry = diagnosticsEntryCursor.next()
             out.append("<div class=\"node-diag\">").append(Pc.html(entry)).append("</div>")
         }
         return out.toString()
@@ -802,7 +810,9 @@ class Render {
             out.append("of this URL, which reads that space directly and does not depend on this ")
             out.append("list at all.</div>\n")
         }
-        for (Map.Entry<String, String> entry : columnFailures.entrySet()) {
+        Iterator<Map.Entry<String, String>> entryCursor = columnFailures.entrySet().iterator()
+        while (entryCursor.hasNext()) {
+            Map.Entry<String, String> entry = entryCursor.next()
             out.append("<div class=\"diag diag-warn\"><strong>The ")
             out.append(Pc.html(columnHeading(entry.getKey())))
             out.append(" column could not be read.</strong> ").append(Pc.html(entry.getValue()))
@@ -811,7 +821,9 @@ class Render {
         }
         if (!shell.globalDiagnostics.isEmpty()) {
             out.append("<div class=\"diag diag-warn\"><strong>Some reads were suppressed.</strong><ul>")
-            for (String entry : shell.globalDiagnostics) {
+            Iterator<String> globalDiagnosticsEntryCursor = shell.globalDiagnostics.iterator()
+            while (globalDiagnosticsEntryCursor.hasNext()) {
+                String entry = globalDiagnosticsEntryCursor.next()
                 out.append("<li>").append(Pc.html(entry)).append("</li>")
             }
             out.append("</ul></div>\n")
@@ -879,7 +891,9 @@ ${exportSettings(actions)}    <div id="exportStatus" class="export-status muted"
     }
 
     static String columnHeading(String id) {
-        for (List<String> column : SWEEP_COLUMNS) {
+        Iterator<List<String>> columnCursor = SWEEP_COLUMNS.iterator()
+        while (columnCursor.hasNext()) {
+            List<String> column = columnCursor.next()
             if (column.get(0).equals(id)) {
                 return column.get(1)
             }
@@ -903,7 +917,9 @@ ${exportSettings(actions)}    <div id="exportStatus" class="export-status muted"
         int appConfig = 0
         int categories = 0
         int stylesheets = 0
-        for (Map<String, String> row : rows) {
+        Iterator<Map<String, String>> rowCursor = rows.iterator()
+        while (rowCursor.hasNext()) {
+            Map<String, String> row = rowCursor.next()
             if ("personal".equalsIgnoreCase(Pc.text(row.get("type")))) {
                 personal++
             }
@@ -1015,7 +1031,9 @@ ${exportSettings(actions)}    <div id="exportStatus" class="export-status muted"
         out.append("oninput=\"filterEstate()\" onkeydown=\"openFirstSpace(event)\"></label>")
         out.append("<label class=\"export-field\">Show")
         out.append("<select id=\"estateView\" onchange=\"filterEstate()\">")
-        for (List<String> view : SWEEP_VIEWS) {
+        Iterator<List<String>> viewCursor = SWEEP_VIEWS.iterator()
+        while (viewCursor.hasNext()) {
+            List<String> view = viewCursor.next()
             out.append("<option value=\"").append(Pc.html(view.get(0))).append("\">")
             out.append(Pc.html(view.get(1))).append("</option>")
         }
@@ -1034,7 +1052,9 @@ ${exportSettings(actions)}    <div id="exportStatus" class="export-status muted"
         out.append("<span class=\"bulk-count\" id=\"bulkCount\">0 selected</span>")
         int logged = 0
         int selectable = 0
-        for (Map<String, String> row : rows) {
+        Iterator<Map<String, String>> rowCursor = rows.iterator()
+        while (rowCursor.hasNext()) {
+            Map<String, String> row = rowCursor.next()
             if (Pc.text(row.get("key")) != null) {
                 selectable++
             }
@@ -1060,14 +1080,18 @@ ${exportSettings(actions)}    <div id="exportStatus" class="export-status muted"
             out.append("\">").append(Pc.html(column.get(1))).append("</th>")
         }
         out.append("</tr></thead>\n<tbody id=\"estateBody\">")
-        for (Map<String, String> row : rows) {
+        Iterator<Map<String, String>> remainingRowCursor = rows.iterator()
+        while (remainingRowCursor.hasNext()) {
+            Map<String, String> row = remainingRowCursor.next()
             out.append(estateRow(row, columnFailures, selfPath))
         }
         out.append("</tbody></table></div>")
         out.append("<div id=\"estateEmpty\" class=\"export-empty hidden\">No space matches that filter.</div>")
 
         out.append("<div class=\"export-note\"><strong>What the columns are.</strong><ul>")
-        for (List<String> column : SWEEP_COLUMNS) {
+        Iterator<List<String>> columnCursor = SWEEP_COLUMNS.iterator()
+        while (columnCursor.hasNext()) {
+            List<String> column = columnCursor.next()
             out.append("<li><strong>").append(Pc.html(column.get(1))).append("</strong> ")
             out.append(Pc.html(column.get(3))).append("</li>")
         }
@@ -2670,7 +2694,9 @@ class Cx {
      * is what explains an UNREADABLE section after an upgrade. */
     private static String sectionNotes(Map<String, Object> member) {
         StringBuilder out = new StringBuilder()
-        for (String note : textsOf(member, "notes")) {
+        Iterator<String> noteCursor = textsOf(member, "notes").iterator()
+        while (noteCursor.hasNext()) {
+            String note = noteCursor.next()
             out.append("<p><em>").append(esc(note)).append("</em></p>")
         }
         return out.toString()
@@ -2975,7 +3001,9 @@ class Cx {
      * wrong lead orphans every remark in that table without saying so. */
     static String headingAbove(Map<Integer, String> headings, int after, int at) {
         String found = null
-        for (Map.Entry<Integer, String> entry : headings.entrySet()) {
+        Iterator<Map.Entry<Integer, String>> entryCursor = headings.entrySet().iterator()
+        while (entryCursor.hasNext()) {
+            Map.Entry<Integer, String> entry = entryCursor.next()
             int offset = entry.getKey().intValue()
             if (offset >= at) {
                 break
@@ -3290,7 +3318,9 @@ class Cx {
         if (children.isEmpty() || !Pc.READ.equals(state)) {
             List<String> levels = new ArrayList<String>()
             List<String> kinds = new ArrayList<String>()
-            for (Map<String, Object> step : here) {
+            Iterator<Map<String, Object>> stepCursor = here.iterator()
+            while (stepCursor.hasNext()) {
+                Map<String, Object> step = stepCursor.next()
                 levels.add(str(step, "label", ""))
                 kinds.add(str(step, "kind", ""))
             }
@@ -3307,7 +3337,9 @@ class Cx {
             row.put("linkNote", str(node, "linkNote", null))
             rows.add(row)
         }
-        for (Map<String, Object> child : children) {
+        Iterator<Map<String, Object>> childCursor = children.iterator()
+        while (childCursor.hasNext()) {
+            Map<String, Object> child = childCursor.next()
             flatten(child, here, label, rows)
         }
     }
@@ -3339,7 +3371,9 @@ class Cx {
         String parent = null
         boolean mixed = false
         boolean parentMixed = false
-        for (Map<String, Object> row : rows) {
+        Iterator<Map<String, Object>> rowCursor = rows.iterator()
+        while (rowCursor.hasNext()) {
+            Map<String, Object> row = rowCursor.next()
             List<String> kinds = textsOf(row, "levelKinds")
             if (kinds.size() <= level) {
                 continue
@@ -3363,7 +3397,9 @@ class Cx {
             return COL_ASPECT
         }
         String header = Pc.humanKind(kind, parentMixed ? null : parent)
-        for (String reserved : RESERVED_HEADERS) {
+        Iterator<String> reservedCursor = RESERVED_HEADERS.iterator()
+        while (reservedCursor.hasNext()) {
+            String reserved = reservedCursor.next()
             if (reserved.equalsIgnoreCase(header)) {
                 return COL_ASPECT
             }
@@ -3394,7 +3430,9 @@ class Cx {
     static String rowTable(List<Map<String, Object>> rows, RemarkRead read,
                            Set<String> used, ExportOutcome outcome, boolean valuesRequested) {
         int depth = 1
-        for (Map<String, Object> row : rows) {
+        Iterator<Map<String, Object>> rowCursor = rows.iterator()
+        while (rowCursor.hasNext()) {
+            Map<String, Object> row = rowCursor.next()
             int size = textsOf(row, "levels").size() - LEAD_LEVELS
             if (size > depth) {
                 depth = size
@@ -3411,7 +3449,9 @@ class Cx {
 
         StringBuilder out = new StringBuilder("<table><tbody>")
         out.append(headerRow(header))
-        for (Map<String, Object> row : rows) {
+        Iterator<Map<String, Object>> remainingRowCursor = rows.iterator()
+        while (remainingRowCursor.hasNext()) {
+            Map<String, Object> row = remainingRowCursor.next()
             String path = str(row, "path", "")
             String remark = read == null ? null : read.remarks.get(path)
             if (remark != null) {
@@ -3602,7 +3642,9 @@ class Db {
                         break
                     }
                     Map<String, String> row = new LinkedHashMap<String, String>()
-                    for (String column : columns) {
+                    Iterator<String> columnCursor = columns.iterator()
+                    while (columnCursor.hasNext()) {
+                        String column = columnCursor.next()
                         row.put(column, results.getString(column))
                     }
                     rows.add(row)
@@ -3836,7 +3878,9 @@ class Scan {
          * out and how an administrator asks the question: who may export this
          * space, not what may this group do. */
         Map<String, Nd> byType = new LinkedHashMap<String, Nd>()
-        for (Map<String, String> row : rows) {
+        Iterator<Map<String, String>> rowCursor = rows.iterator()
+        while (rowCursor.hasNext()) {
+            Map<String, String> row = rowCursor.next()
             String type = Pc.orNa(row.get("permtype"))
             Nd group = byType.get(type)
             if (group == null) {
@@ -3846,7 +3890,9 @@ class Scan {
             }
             group.add(grant(row))
         }
-        for (Map.Entry<String, Nd> entry : byType.entrySet()) {
+        Iterator<Map.Entry<String, Nd>> entryCursor = byType.entrySet().iterator()
+        while (entryCursor.hasNext()) {
+            Map.Entry<String, Nd> entry = entryCursor.next()
             entry.getValue().val(Pc.plural(entry.getValue().children.size(), "grant"))
         }
 
@@ -3989,7 +4035,9 @@ class Scan {
                     if (Boolean.TRUE.equals(result.get("truncated"))) {
                         capped = true
                     }
-                    for (Map<String, String> row : (List<Map<String, String>>) result.get("rows")) {
+                    Iterator<Map<String, String>> contentRowCursor = ((List<Map<String, String>>) result.get("rows")).iterator()
+                    while (contentRowCursor.hasNext()) {
+                        Map<String, String> row = contentRowCursor.next()
                         record(found, Pc.orNa(row.get("namespace")), Pc.orNa(row.get("setting_key")),
                             "plugin settings", withValues ? row.get("setting_value") : null, withValues)
                     }
@@ -4022,7 +4070,9 @@ class Scan {
                     if (Boolean.TRUE.equals(result.get("truncated"))) {
                         capped = true
                     }
-                    for (Map<String, String> row : (List<Map<String, String>>) result.get("rows")) {
+                    Iterator<Map<String, String>> stringRowCursor = ((List<Map<String, String>>) result.get("rows")).iterator()
+                    while (stringRowCursor.hasNext()) {
+                        Map<String, String> row = stringRowCursor.next()
                         record(found, spaceKey, Pc.orNa(row.get("bandanakey")), "Bandana",
                             null, withValues)
                     }
@@ -4054,7 +4104,9 @@ class Scan {
                     if (Boolean.TRUE.equals(result.get("truncated"))) {
                         capped = true
                     }
-                    for (Map<String, String> row : (List<Map<String, String>>) result.get("rows")) {
+                    Iterator<Map<String, String>> bandanaRowCursor = ((List<Map<String, String>>) result.get("rows")).iterator()
+                    while (bandanaRowCursor.hasNext()) {
+                        Map<String, String> row = bandanaRowCursor.next()
                         record(found, "space description (contentproperties)",
                             Pc.orNa(row.get("propertyname")), "content properties",
                             withValues ? firstPresent(row) : null, withValues)
@@ -4106,14 +4158,18 @@ class Scan {
          * on a healthy read. It fires when a table was missing, unreadable or cut
          * at the cap, and it is the difference between saying so and shipping an
          * empty cell that a reader takes for a measurement. */
-        for (Map<String, Object> entry : found.values()) {
+        Iterator<Map<String, Object>> foundValueCursor = found.values().iterator()
+        while (foundValueCursor.hasNext()) {
+            Map<String, Object> entry = foundValueCursor.next()
             Set<String> stores = (Set<String>) entry.get("stores")
             if (stores.isEmpty()) {
                 stores.add(STORE_UNLOCATED)
             }
         }
 
-        for (String failure : failures) {
+        Iterator<String> failureCursor = failures.iterator()
+        while (failureCursor.hasNext()) {
+            String failure = failureCursor.next()
             node.diagnostics.add(failure)
         }
         if (found.isEmpty()) {
@@ -4141,7 +4197,9 @@ class Scan {
             node.note("At least one store could not be read. What is listed below is what the " +
                 "readable stores hold, not everything this space carries.")
         }
-        for (Map<String, Object> entry : found.values()) {
+        Iterator<Map<String, Object>> visibleValueCursor = found.values().iterator()
+        while (visibleValueCursor.hasNext()) {
+            Map<String, Object> entry = visibleValueCursor.next()
             node.add(property(entry, withValues))
         }
         return node
@@ -4437,7 +4495,9 @@ class Scan {
 
     private static int fill(Nd parent, Collection list, String kind) {
         int count = 0
-        for (Object template : list) {
+        Iterator<Object> templateCursor = list.iterator()
+        while (templateCursor.hasNext()) {
+            Object template = templateCursor.next()
             if (count >= TEMPLATE_CAP) {
                 parent.cappedAt(TEMPLATE_CAP, "templates",
                     "the order PageTemplateManager returned them in, which this report does not " +
@@ -4489,7 +4549,9 @@ class Scan {
                 return
             }
             int count = 0
-            for (Object label : (Collection) list) {
+            Iterator<Object> labelCursor = ((Collection) list).iterator()
+            while (labelCursor.hasNext()) {
+                Object label = labelCursor.next()
                 if (count >= CATEGORY_CAP) {
                     node.cappedAt(CATEGORY_CAP, "categories",
                         "the order SpaceLabelManager returned them in, which this report does not " +
@@ -4672,7 +4734,9 @@ class Scan {
             return out
         }
         Set<String> keys = (Set<String>) out.get("keys")
-        for (Map<String, String> row : (List<Map<String, String>>) result.get("rows")) {
+        Iterator<Map<String, String>> rowCursor = ((List<Map<String, String>>) result.get("rows")).iterator()
+        while (rowCursor.hasNext()) {
+            Map<String, String> row = rowCursor.next()
             String candidate = Pc.storeSpaceKey(row.get(columns.get(0)))
             if (candidate != null) {
                 keys.add(candidate)
@@ -4748,7 +4812,9 @@ class Scan {
                     "carry categories, which is past this report's own cap, so this column would be " +
                     "wrong for some spaces and is not shown at all.")
             } else {
-                for (Map<String, String> row : (List<Map<String, String>>) found.get("rows")) {
+                Iterator<Map<String, String>> descriptionRowCursor = ((List<Map<String, String>>) found.get("rows")).iterator()
+                while (descriptionRowCursor.hasNext()) {
+                    Map<String, String> row = descriptionRowCursor.next()
                     String content = Pc.text(row.get("labelledcontent"))
                     if (content != null) {
                         categories.put(content, Pc.orNa(row.get("categorycount")))
@@ -4774,7 +4840,9 @@ class Scan {
                     "stylesheets are stored, which is past this report's own cap, so this column " +
                     "would be wrong for some spaces and is not shown at all.")
             } else {
-                for (Map<String, String> row : (List<Map<String, String>>) found.get("rows")) {
+                Iterator<Map<String, String>> propertyRowCursor = ((List<Map<String, String>>) found.get("rows")).iterator()
+                while (propertyRowCursor.hasNext()) {
+                    Map<String, String> row = propertyRowCursor.next()
                     String namespace = Pc.text(row.get("namespace"))
                     if (namespace != null && !STYLESHEET_GLOBAL_NAMESPACE.equals(namespace)) {
                         stylesheets.add(namespace)
@@ -4800,7 +4868,9 @@ class Scan {
         Set<String> pluginKeys = (Set<String>) pluginStore.get("keys")
         Set<String> bandanaKeys = (Set<String>) bandanaStore.get("keys")
 
-        for (Map<String, String> row : (List<Map<String, String>>) core.get("rows")) {
+        Iterator<Map<String, String>> rowCursor = ((List<Map<String, String>>) core.get("rows")).iterator()
+        while (rowCursor.hasNext()) {
+            Map<String, String> row = rowCursor.next()
             String key = Pc.text(row.get("spacekey"))
             Map<String, String> entry = new LinkedHashMap<String, String>()
             entry.put("key", key)
@@ -4891,7 +4961,9 @@ class MinimalScan {
         Map<String, Object> out = new LinkedHashMap<String, Object>()
         out.put("rows", new ArrayList<Map<String, String>>())
         out.put("failure", null)
-        for (Map.Entry<String, List<String>> shape : shapes.entrySet()) {
+        Iterator<Map.Entry<String, List<String>>> shapeCursor = shapes.entrySet().iterator()
+        while (shapeCursor.hasNext()) {
+            Map.Entry<String, List<String>> shape = shapeCursor.next()
             String problem = Db.shapeProblem(Db.shape(connection, shape.getKey(), shape.getValue()))
             if (problem != null) {
                 out.put("failure", problem)
@@ -4944,16 +5016,22 @@ class MinimalScan {
             PAGE_SQL, [PAGE_TYPE, CURRENT], ["spacekey", "pages"])
 
         Map<String, String> descriptionOf = new HashMap<String, String>()
-        for (Map<String, String> row : (List<Map<String, String>>) descriptions.get("rows")) {
+        Iterator<Map<String, String>> rowCursor = ((List<Map<String, String>>) descriptions.get("rows")).iterator()
+        while (rowCursor.hasNext()) {
+            Map<String, String> row = rowCursor.next()
             String text = Cx.plainText(row.get("body"))
             descriptionOf.put(row.get("spacekey"), text.length() > DESCRIPTION_CLAMP ? text.substring(0, DESCRIPTION_CLAMP) + " [...]" : text)
         }
         Map<String, List<String>> categoryOf = new HashMap<String, List<String>>()
-        for (Map<String, String> row : (List<Map<String, String>>) categories.get("rows")) {
+        Iterator<Map<String, String>> categoriesRowCursor = ((List<Map<String, String>>) categories.get("rows")).iterator()
+        while (categoriesRowCursor.hasNext()) {
+            Map<String, String> row = categoriesRowCursor.next()
             addTo(categoryOf, row.get("spacekey"), Pc.text(row.get("name")))
         }
         Map<String, List<String>> adminOf = new HashMap<String, List<String>>()
-        for (Map<String, String> row : (List<Map<String, String>>) admins.get("rows")) {
+        Iterator<Map<String, String>> adminsRowCursor = ((List<Map<String, String>>) admins.get("rows")).iterator()
+        while (adminsRowCursor.hasNext()) {
+            Map<String, String> row = adminsRowCursor.next()
             String group = Pc.text(row.get("permgroupname"))
             String user = Pc.text(row.get("userdisplay"))
             if (user == null) { user = Pc.text(row.get("username")) }
@@ -4961,12 +5039,16 @@ class MinimalScan {
             addTo(adminOf, row.get("spacekey"), group != null ? group : user)
         }
         Map<String, String> pagesOf = new HashMap<String, String>()
-        for (Map<String, String> row : (List<Map<String, String>>) pages.get("rows")) {
+        Iterator<Map<String, String>> pagesRowCursor = ((List<Map<String, String>>) pages.get("rows")).iterator()
+        while (pagesRowCursor.hasNext()) {
+            Map<String, String> row = pagesRowCursor.next()
             pagesOf.put(row.get("spacekey"), Pc.text(row.get("pages")))
         }
 
         Set<String> keys = new LinkedHashSet<String>()
-        for (Map<String, String> row : (List<Map<String, String>>) spaces.get("rows")) {
+        Iterator<Map<String, String>> spacesRowCursor = ((List<Map<String, String>>) spaces.get("rows")).iterator()
+        while (spacesRowCursor.hasNext()) {
+            Map<String, String> row = spacesRowCursor.next()
             String key = Pc.text(row.get("spacekey"))
             if (key == null) {
                 continue
@@ -5159,7 +5241,9 @@ class MinimalScan {
                 if (key != null && catalogNames.containsKey(key)) {
                     names.addAll(catalogNames.get(key))
                 }
-                for (String name : names) {
+                Iterator<String> nameCursor = names.iterator()
+                while (nameCursor.hasNext()) {
+                    String name = nameCursor.next()
                     if (!owners.containsKey(name)) {
                         owners.put(name, new LinkedHashSet<String>())
                     }
@@ -5176,7 +5260,9 @@ class MinimalScan {
             Object library = ComponentLocator.getComponent(Class.forName(USER_MACROS))
             Object configured = library == null ? null : invoke(library, "getMacros", new Object[0])
             if (configured instanceof Map) {
-                for (Object entry : ((Map) configured).entrySet()) {
+                Iterator<Object> entryCursor = ((Map) configured).entrySet().iterator()
+                while (entryCursor.hasNext()) {
+                    Object entry = entryCursor.next()
                     Map.Entry pair = (Map.Entry) entry
                     String name = null
                     try {
@@ -5206,7 +5292,9 @@ class MinimalScan {
         Map<String, Set<String>> spacesOf = new HashMap<String, Set<String>>()
         int failedNames = 0
         int skippedNames = 0
-        for (String name : scanNames) {
+        Iterator<String> scanNameCursor = scanNames.iterator()
+        while (scanNameCursor.hasNext()) {
+            String name = scanNameCursor.next()
             if (System.currentTimeMillis() > deadline) {
                 skippedNames++
                 continue
@@ -5233,15 +5321,23 @@ class MinimalScan {
             }
         }
 
-        for (Map.Entry<String, Set<String>> owner : owners.entrySet()) {
-            for (String space : (spacesOf.get(owner.getKey()) ?: new HashSet<String>())) {
+        Iterator<Map.Entry<String, Set<String>>> ownerCursor = owners.entrySet().iterator()
+        while (ownerCursor.hasNext()) {
+            Map.Entry<String, Set<String>> owner = ownerCursor.next()
+            Iterator<String> spaceCursor = (spacesOf.get(owner.getKey()) ?: new HashSet<String>()).iterator()
+            while (spaceCursor.hasNext()) {
+                String space = spaceCursor.next()
                 addSet(appMacros, space, owner.getKey())
-                for (String app : owner.getValue()) {
+                Iterator<String> appCursor = owner.getValue().iterator()
+                while (appCursor.hasNext()) {
+                    String app = appCursor.next()
                     addSet(apps, space, app)
                 }
             }
         }
-        for (String name : userNames) {
+        Iterator<String> userNameCursor = userNames.iterator()
+        while (userNameCursor.hasNext()) {
+            String name = userNameCursor.next()
             for (String space : (spacesOf.get(name) ?: new HashSet<String>())) {
                 addSet(userMacros, space, name)
             }
@@ -5314,7 +5410,9 @@ class MinimalScan {
             return Http.build(responseClass, 404, JsonOutput.prettyPrint(JsonOutput.toJson(missing)), Http.JSON, null)
         }
         Map<String, Object> scan = macros(MACRO_BUDGET_MS)
-        for (Map<String, Object> row : rows) {
+        Iterator<Map<String, Object>> rowCursor = rows.iterator()
+        while (rowCursor.hasNext()) {
+            Map<String, Object> row = rowCursor.next()
             Map<String, Object> values = (Map<String, Object>) row.get("minimal")
             addMacros(values, Pc.text(((Map) row.get("space")).get("key")), scan)
         }
@@ -5489,12 +5587,16 @@ spaceConfig(
                     String.valueOf(logStore.get("error")) + " The overview check of the bulk export still works.")
             } else {
                 List<String> keys = new ArrayList<String>()
-                for (Map<String, String> row : logRows) {
+                Iterator<Map<String, String>> uncategorisedRowCursor = logRows.iterator()
+                while (uncategorisedRowCursor.hasNext()) {
+                    Map<String, String> row = uncategorisedRowCursor.next()
                     keys.add(row.get("key"))
                 }
                 Map<String, Object> logRead = ExportLog.read(logStore.get("settings"), "confluence", keys)
                 Map<String, Map<String, Object>> logEntries = (Map<String, Map<String, Object>>) logRead.get("entries")
-                for (Map<String, String> row : logRows) {
+                Iterator<Map<String, String>> orderedRowCursor = logRows.iterator()
+                while (orderedRowCursor.hasNext()) {
+                    Map<String, String> row = orderedRowCursor.next()
                     Map<String, Object> logEntry = row.get("key") == null ? null : logEntries.get(row.get("key"))
                     if (logEntry != null) {
                         row.put("logLabel", ExportLog.label(logEntry))
@@ -5856,7 +5958,9 @@ class Cw {
         }
         result.put("truncated", found.get("truncated"))
 
-        for (Map<String, String> row : (List<Map<String, String>>) found.get("rows")) {
+        Iterator<Map<String, String>> rowCursor = ((List<Map<String, String>>) found.get("rows")).iterator()
+        while (rowCursor.hasNext()) {
+            Map<String, String> row = rowCursor.next()
             String key = Pc.text(row.get("spacekey"))
             if (key == null) {
                 /* A row with no key names nothing that can be picked. It costs
@@ -5972,7 +6076,9 @@ class Cw {
         }
 
         List<Map<String, Object>> found = new ArrayList<Map<String, Object>>()
-        for (String contentId : hitIds) {
+        Iterator<String> contentIdCursor = hitIds.iterator()
+        while (contentIdCursor.hasNext()) {
+            String contentId = contentIdCursor.next()
             Page page = null
             try {
                 page = pageService.getIdPageLocator(Long.parseLong(contentId)).getPage()
@@ -5993,7 +6099,9 @@ class Cw {
             return Cx.str(a, "title", "").compareToIgnoreCase(Cx.str(b, "title", ""))
         }
 
-        for (Map<String, Object> row : found) {
+        Iterator<Map<String, Object>> rowCursor = found.iterator()
+        while (rowCursor.hasNext()) {
+            Map<String, Object> row = rowCursor.next()
             if (pages.size() >= limit) {
                 result.put("truncated", Boolean.TRUE)
                 break
@@ -6362,13 +6470,17 @@ spaceConfig(
             return refuse(500, "minimal", String.valueOf(minimalEstate.get("failure")) + " Nothing is written.")
         }
         Map<String, Map<String, Object>> minimalByKey = new HashMap<String, Map<String, Object>>()
-        for (Map<String, Object> row : (List<Map<String, Object>>) minimalEstate.get("rows")) {
+        Iterator<Map<String, Object>> rowCursor = ((List<Map<String, Object>>) minimalEstate.get("rows")).iterator()
+        while (rowCursor.hasNext()) {
+            Map<String, Object> row = rowCursor.next()
             minimalByKey.put(String.valueOf(((Map) row.get("space")).get("key")).toUpperCase(Locale.ROOT), row)
         }
         List<Map<String, Object>> minimalItems = new ArrayList<Map<String, Object>>()
         List<String> minimalMissing = new ArrayList<String>()
         Map<String, Object> minimalMacros = MinimalScan.macros(MinimalScan.MACRO_BUDGET_MS)
-        for (String key : minimalKeys) {
+        Iterator<String> keyCursor = minimalKeys.iterator()
+        while (keyCursor.hasNext()) {
+            String key = keyCursor.next()
             Map<String, Object> row = minimalByKey.get(key.toUpperCase(Locale.ROOT))
             if (row == null) {
                 minimalMissing.add(key)
@@ -6450,7 +6562,9 @@ spaceConfig(
                         String.valueOf(minimalMacros.get("note")) + ".")
                 }
                 List<String> writtenKeys = new ArrayList<String>()
-                for (Map<String, Object> item : minimalItems) {
+                Iterator<Map<String, Object>> itemCursor = minimalItems.iterator()
+                while (itemCursor.hasNext()) {
+                    Map<String, Object> item = itemCursor.next()
                     writtenKeys.add(MinimalReport.shown(item.get("key")))
                 }
                 Map<String, Object> payload = new LinkedHashMap<String, Object>()
@@ -6780,7 +6894,9 @@ spaceConfig(
             Object instanceNode = request.get("instance")
             Map<String, Object> instanceMap = instanceNode instanceof Map
                 ? (Map<String, Object>) instanceNode : new LinkedHashMap<String, Object>()
-            for (String field : ["baseUrl", "title", "confluenceVersion"]) {
+            Iterator<String> fieldCursor = ["baseUrl", "title", "confluenceVersion"].iterator()
+            while (fieldCursor.hasNext()) {
+                String field = fieldCursor.next()
                 if (identity.get(field) != null) {
                     instanceMap.put(field, identity.get(field))
                 }

@@ -1275,9 +1275,13 @@ final class ProjectConfigPlatformSuite {
             getFieldScreenSchemeItems: [unknown, app, edit, view, create, fallback]])
         IssueType incident = getters(IssueType, [getName: 'Incident'])
         IssueType legacy = getters(IssueType, [getName: 'Legacy'])
+        IssueType draft = getters(IssueType, [getName: 'Draft'])
+        FieldScreenScheme unmapped = getters(FieldScreenScheme, [getId: 46L, getName: 'Draft screens',
+            getDescription: null, getFieldScreenSchemeItems: Collections.emptyList()])
         List<IssueTypeScreenSchemeEntity> entries = [
             getters(IssueTypeScreenSchemeEntity, [getIssueTypeId: '17', getIssueTypeObject: incident, getFieldScreenScheme: screens]),
             getters(IssueTypeScreenSchemeEntity, [getIssueTypeId: '32', getIssueTypeObject: legacy, getFieldScreenScheme: null]),
+            getters(IssueTypeScreenSchemeEntity, [getIssueTypeId: '55', getIssueTypeObject: draft, getFieldScreenScheme: unmapped]),
             getters(IssueTypeScreenSchemeEntity, [getIssueTypeId: null, getIssueTypeObject: null, getFieldScreenScheme: screens])]
         fixture.expect('IssueTypeScreenSchemeManager.getIssueTypeScreenScheme', [project],
             getters(IssueTypeScreenScheme, [getId: 42L, getName: 'Shared form mapping', getDescription: 'Multiple issue types',
@@ -1286,11 +1290,18 @@ final class ProjectConfigPlatformSuite {
 
     private static void assertScreenScheme(Map section) {
         assert section.get('id') == '42' && section.get('label') == 'Screens: Shared form mapping'
-        assert section.get('value') == '1 screen scheme, 1 screen, 3 issue type entries. Multiple issue types'
+        assert section.get('value') == '2 screen schemes, 1 screen, 4 issue type entries. Multiple issue types'
         List<Map> entries = (List<Map>) section.get('children')
-        assert entries.collect { Map row -> row.get('kind') } == ['screenScheme', 'issueTypeScreenSchemeEntry']
+        assert entries.collect { Map row -> row.get('kind') } == ['screenScheme', 'screenScheme', 'issueTypeScreenSchemeEntry']
         assert entries.first().get('value') == 'Screens shared by delivery issue types'
-        assert entries[1].get('value') == 'Legacy'
+        assert entries.last().get('value') == 'Legacy'
+        Map draft = entries[1]
+        assert draft.get('id') == '46'
+        List<Map> draftChildren = (List<Map>) draft.get('children')
+        assert draftChildren.first().get('value') == 'Draft'
+        assert draftChildren.last().get('label') == 'Operations'
+        assert draftChildren.last().get('state') == 'absent'
+        assert draftChildren.last().get('value') == 'The screen scheme maps no operation.'
         List<Map> operations = (List<Map>) entries.first().get('children')
         assert operations.collect { Map row -> row.get('label') } == ['Used by issue types', 'Operation: Default (every other operation)',
             'Operation: Create', 'Operation: Edit', 'Operation: View', 'Operation: Review from app', 'Operation: operation null']

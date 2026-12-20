@@ -6,6 +6,7 @@ import com.almworks.jira.structure.api.forest.ForestSource
 import com.almworks.jira.structure.api.forest.ForestSpec
 import com.almworks.jira.structure.api.forest.VersionedForest
 import com.almworks.jira.structure.api.forest.raw.ArrayForest
+import com.almworks.jira.structure.api.generator.CoreGeneratorParameters
 import com.almworks.jira.structure.api.generator.CoreStructureGenerators
 import com.almworks.jira.structure.api.generator.GeneratorManager
 import com.almworks.jira.structure.api.generator.GeneratorSpec
@@ -13,12 +14,15 @@ import com.almworks.jira.structure.api.item.CoreIdentities
 import com.almworks.jira.structure.api.permissions.PermissionLevel
 import com.almworks.jira.structure.api.row.RowManager
 import com.almworks.jira.structure.api.row.StructureRow
+import com.almworks.jira.structure.api.row.TransientRow
 import com.almworks.jira.structure.api.structure.Structure
 import com.almworks.jira.structure.api.structure.StructureManager
 import com.atlassian.jira.bc.issue.IssueService
 import com.atlassian.jira.component.ComponentAccessor
+import com.atlassian.jira.event.type.EventDispatchOption
 import com.atlassian.jira.issue.CustomFieldManager
 import com.atlassian.jira.issue.Issue
+import com.atlassian.jira.issue.IssueInputParameters
 import com.atlassian.jira.issue.IssueManager
 import com.atlassian.jira.issue.MutableIssue
 import com.atlassian.jira.issue.customfields.CustomFieldType
@@ -88,6 +92,7 @@ final class DoctorRouteSuite {
     private final RestFixture rest
     private final List<String> unexpected = []
     private final List<String> effects = []
+    private final RouteWarningLog repairLog = new RouteWarningLog()
     private boolean authenticated
     private boolean catalogUnavailable
     private boolean duplicateForest
@@ -105,6 +110,10 @@ final class DoctorRouteSuite {
     private boolean includeGoal
     private boolean goalVisible = true
     private boolean editable = true
+    private LegacyUpdateScenario updateScenario
+    private ArrayForest generatedForest
+    private Map<Long, Long> creatorByRow = [:]
+    private Map<Long, GeneratorSpec> fixtureGenerators = [:]
 
     DoctorRouteSuite(RestFixture rest) { this.rest = rest }
 
@@ -131,7 +140,7 @@ final class DoctorRouteSuite {
         } finally {
             installed.close()
         }
-        println "Doctor routes (${profile}): six declarations, request guards, report flow, and disabled repair verified"
+        println "Doctor routes (${profile}): request guards, report flow, disabled bulk repair, and legacy repair verified"
     }
 
     private void verifyRoutes() {
@@ -153,6 +162,9 @@ final class DoctorRouteSuite {
             return authenticated ? actor : null
         })
         jira.put(IssueService, api(IssueService) { Method method, Object[] args ->
+            if (updateScenario != null && method.name in ['newIssueInputParameters', 'validateUpdate', 'update']) {
+                return updateScenario.exchange(method, args, actor, issue)
+            }
             if (method.name == 'isEditable') {
                 assert args.length == 2 && args[0].is(issue) && args[1].is(actor)
                 effects.add('editable')
@@ -161,10 +173,25 @@ final class DoctorRouteSuite {
             assert method.name == 'getIssue' && args.length == 2 && args[0].is(actor)
             assert args[1] in ['ABC-404', 'ABC-17']
             effects.add('issue:' + args[1])
+            if (updateScenario != null) {
+                updateScenario.issueReads++
+                if (updateScenario.issueReads == 2) {
+                    if (updateScenario.issueDisappears) {
+                        return new IssueService.IssueResult(null, new SimpleErrorCollection('Issue is not visible'))
+                    }
+                    if (updateScenario.contextChanges) parentLinkInContext = false
+                }
+            }
             if (args[1] == 'ABC-17') return new IssueService.IssueResult(issue, new SimpleErrorCollection())
             return new IssueService.IssueResult(null, new SimpleErrorCollection('Issue is not visible'))
         })
         jira.put(IssueManager, api(IssueManager) { Method method, Object[] args ->
+            if (updateScenario != null && args.toList() == [17L]) {
+                assert method.name == 'getIssueObject' && updateScenario.writeCount == 1
+                updateScenario.rereads++
+                configuredParent = updateScenario.persistedParent
+                return issue
+            }
             assert method.name == 'getIssueObject' && args.toList() == [18L]
             effects.add('parent:18')
             return parent
@@ -205,6 +232,8 @@ final class DoctorRouteSuite {
         }
         ComponentAccessor.Worker previous = ComponentAccessor.initialiseWorker(worker)
         try {
+            script.binding.setVariable('Issues', new RouteHapiIssues(issue, effects))
+            script.binding.setVariable('log', repairLog)
             script.run()
             verifyDeclarationsAndGuards()
             wirePluginModule()
@@ -212,6 +241,8 @@ final class DoctorRouteSuite {
             verifyRepairRoutes()
             verifyLegacyInspectionRefusesWrites()
             verifyLegacyParentDiagnosis(parent)
+            verifyLegacyUpdates(parent, exampleIssue(19L, 'ABC-19'))
+            verifyLegacyGeneratorEvidence()
         } finally {
             ComponentAccessor.initialiseWorker(previous)
             assert unexpected.isEmpty(): unexpected
@@ -333,7 +364,7 @@ final class DoctorRouteSuite {
                 if (includeIssue) { ids.add(21L); depths.add(0) }
                 forest = new ArrayForest(ids, depths).makeImmutable()
             }
-            return new VersionedForest(forest, VersionedForest.EMPTY.getVersion())
+            return new VersionedForest(generatedForest == null ? forest : generatedForest, VersionedForest.EMPTY.getVersion())
         }
         ForestService forests = api(ForestService) { Method method, Object[] args ->
             assert method.name == 'getForestSource' && args.toList() == [ForestSpec.structure(7L)]
@@ -341,18 +372,29 @@ final class DoctorRouteSuite {
             return source
         }
         RowManager rows = api(RowManager) { Method method, Object[] args ->
-            assert method.name == 'getRow' && args.length == 1 && args[0] in [21L, 22L, 23L, 24L]
-            long issueId = args[0] == 22L ? 18L : 17L
-            boolean generator = args[0] == 24L
-            effects.add('row:' + args[0])
-            return api(StructureRow) { Method member, Object[] rowArgs ->
+            assert method.name == 'getRow' && args.length == 1
+            long rowId = (long) args[0]
+            assert rowId in [21L, 22L, 23L, 24L] || fixtureGenerators.containsKey(rowId)
+            long issueId = rowId == 22L ? 18L : 17L
+            Long generatorId = rowId == 24L ? 31L : fixtureGenerators.containsKey(rowId) ? rowId : (Long) null
+            effects.add('row:' + rowId)
+            StructureRow row = api(StructureRow) { Method member, Object[] rowArgs ->
                 assert member.name == 'getItemId' && rowArgs.length == 0
-                return generator ? CoreIdentities.generator(31L) : CoreIdentities.issue(issueId)
+                return generatorId == null ? CoreIdentities.issue(issueId) : CoreIdentities.generator(generatorId)
             }
+            Long creator = creatorByRow.get(rowId)
+            return creator == null ? row : new TransientRow(row, creator, rowId + 100L)
         }
         GeneratorManager generators = api(GeneratorManager) { Method method, Object[] args ->
-            assert method.name == 'getGenerator' && args.toList() == [31L]
-            effects.add('generator:31')
+            assert method.name == 'getGenerator' && args.length == 1
+            long id = (long) args[0]
+            assert id == 31L || fixtureGenerators.containsKey(id)
+            effects.add('generator:' + id)
+            if (id != 31L) {
+                GeneratorSpec spec = fixtureGenerators.get(id)
+                if (spec == null) throw new IllegalStateException('Generator definition unavailable')
+                return spec
+            }
             return new GeneratorSpec(CoreStructureGenerators.EXTENDER_PORTFOLIO_CHILDREN, [:], 7L)
         }
         StructureComponents components = api(StructureComponents) { Method method, Object[] args ->
@@ -555,6 +597,125 @@ final class DoctorRouteSuite {
         return diagnosis
     }
 
+    private void verifyLegacyUpdates(Issue goal, Issue previous) {
+        String route = 'structureIssueDoctorFix'
+        String body = JsonOutput.toJson([structureId: 7, issueKey: 'ABC-17', confirm: 'SET_PARENT_LINK'])
+        Map<String, Object> invalidField = [messages: ['Jira rejected the hierarchy change'],
+            fields: [(LegacyUpdateScenario.PARENT_FIELD): 'Parent must be at the next hierarchy level']]
+
+        configuredParent = previous
+        updateScenario = new LegacyUpdateScenario(['ABC-18', '18'], [])
+        Map refused = error(route, 'POST', 409, 'FIX_NOT_AVAILABLE', [:], body)
+        Map fix = (Map) ((Map) refused.get('diagnosis')).get('fix')
+        assert fix.get('blockers') == ['Jira validation rejected the update.']
+        assert fix.get('validationErrors') == invalidField
+        updateScenario.verify(1, 0, 0)
+
+        updateScenario = new LegacyUpdateScenario(['ABC-18'], [1])
+        updateScenario.issueDisappears = true
+        error(route, 'POST', 409, 'FIX_PRECONDITION_CHANGED', [:], body)
+        updateScenario.verify(2, 0, 0)
+
+        updateScenario = new LegacyUpdateScenario(['ABC-18'], [1])
+        updateScenario.contextChanges = true
+        error(route, 'POST', 409, 'FIX_PRECONDITION_CHANGED', [:], body)
+        updateScenario.verify(2, 0, 0)
+        parentLinkInContext = true
+
+        // The initial inspection accepted the issue key; the just-in-time validation rejects both values.
+        updateScenario = new LegacyUpdateScenario(['ABC-18', 'ABC-18', '18'], [1])
+        assert error(route, 'POST', 409, 'UPDATE_VALIDATION_FAILED', [:], body).get('details') == invalidField
+        updateScenario.verify(2, 0, 0)
+
+        updateScenario = new LegacyUpdateScenario(['ABC-18', 'ABC-18'], [1, 2])
+        updateScenario.rejectWrite = true
+        assert error(route, 'POST', 500, 'UPDATE_FAILED', [:], body).get('details') ==
+            [messages: ['The issue could not be saved'], fields: [:]]
+        updateScenario.verify(2, 1, 0)
+
+        for (Issue stored : [previous, (Issue) null]) {
+            updateScenario = new LegacyUpdateScenario(['ABC-18', 'ABC-18'], [1, 2])
+            updateScenario.persistedParent = stored
+            Map unverified = error(route, 'POST', 500, 'UPDATE_COULD_NOT_BE_VERIFIED', [:], body)
+            assert unverified.get('expected') == 'ABC-18'
+            assert unverified.get('actual') == (stored == null ? [] : ['ABC-19'])
+            updateScenario.verify(2, 1, 1)
+        }
+
+        configuredParent = previous
+        updateScenario = new LegacyUpdateScenario(['ABC-18', '18', 'ABC-18', '18'], [2, 4])
+        updateScenario.persistedParent = goal
+        assert repairLog.warnings.isEmpty()
+        Map<String, Object> updated = json(send(route, 'POST', [:], body), 200)
+        Map after = (Map) updated.remove('analysisAfter')
+        assert after.get('primaryDiagnosis') == 'RELATION_CORRECT_BUT_ISSUE_ABSENT'
+        assert ((Map) after.get('fix')).get('blockers') == ['Parent Link is already correct.']
+        assert updated == [ok: true, action: 'SET_PARENT_LINK', issueKey: 'ABC-17',
+            fieldId: LegacyUpdateScenario.PARENT_FIELD, oldParent: 'ABC-19', newParent: 'ABC-18',
+            verified: true, mailSent: false, eventDispatched: 'ISSUE_UPDATED', structureRefreshMayBeAsynchronous: true]
+        updateScenario.verify(3, 1, 1)
+        assert repairLog.warnings == ['Structure Issue Doctor fix by doctor-admin: structure=7, issue=ABC-17, ' +
+            'field=customfield_10202, oldParent=ABC-19, newParent=ABC-18']
+        updateScenario = null
+    }
+
+    private void verifyLegacyGeneratorEvidence() {
+        String included = RouteHapiIssues.JQL_INCLUDED
+        String excluded = RouteHapiIssues.JQL_EXCLUDED
+        String invalid = RouteHapiIssues.JQL_INVALID
+        fixtureGenerators = [
+            (41L): new GeneratorSpec(CoreStructureGenerators.INSERTER_JQL, [(CoreGeneratorParameters.JQL): included], 7L),
+            (42L): new GeneratorSpec(CoreStructureGenerators.EXTENDER_LINKS, [linkType: 'Blocks'], 7L),
+            (43L): new GeneratorSpec(CoreStructureGenerators.FILTER_JQL, [JQL: excluded], 7L),
+            (44L): new GeneratorSpec(CoreStructureGenerators.FILTER_JQL, [(CoreGeneratorParameters.JQL): invalid], 7L)
+        ]
+        fixtureGenerators.put(45L, null)
+        generatedForest = new ArrayForest(new LongArray([24L, 41L, 21L, 22L, 42L, 23L, 43L, 44L, 45L] as long[]),
+            new IntArray([0, 0, 0, 0, 1, 1, 0, 0, 0] as int[])).makeImmutable()
+        creatorByRow = [(21L): 41L, (23L): 42L]
+        Map overlap = generatedDiagnosis()
+        List<Map> generators = (List<Map>) overlap.get('generators')
+        assert generators*.get('kind') == ['advanced-roadmaps-children', 'jql-inserter', 'extender',
+            'jql-filter', 'jql-filter', 'unreadable']
+        assert generators[1].get('issueMatch') == [valid: true, matches: true, errors: [messages: [], fields: [:]]]
+        assert generators[3].get('issueMatch') == [valid: true, matches: false, errors: [messages: [], fields: [:]]]
+        assert generators[4].get('issueMatch') == [valid: false, matches: null,
+            errors: [messages: ['IllegalArgumentException: Invalid JQL'], fields: [:]]]
+        assert generators[5].get('error') == 'IllegalStateException: Generator definition unavailable'
+        List<Map> diagnosis = (List<Map>) overlap.get('diagnosis')
+        assert diagnosis*.get('code') == ['ISSUE_PRESENT', 'JQL_FILTER_DOES_NOT_MATCH', 'DUPLICATE_OCCURRENCES']
+        assert diagnosis[1].get('generatorId') == 43
+        assert effects.findAll { String effect -> effect.startsWith('jql:') } ==
+            ['jql:' + included, 'jql:' + excluded, 'jql:' + invalid]
+
+        Map duplicates = (Map) overlap.get('duplicates')
+        assert duplicateCodes(duplicates) == ['INSERT_EXTEND_OVERLAP', 'MULTIPLE_HIERARCHY_PATHS',
+            'MULTIPLE_GENERATORS', 'NO_DUPLICATES_FILTER']
+        List<Map> occurrences = (List<Map>) duplicates.get('occurrences')
+        assert occurrences*.get('creatorKind') == ['jql-inserter', 'extender']
+        assert occurrences*.get('originalRowId') == [121, 123]
+        assert occurrences*.get('parentIssueId') == [null, 18]
+
+        creatorByRow.put(23L, 46L) // The old generated row remains, but its creator isn't in the visible forest.
+        Map mixed = (Map) generatedDiagnosis().get('duplicates')
+        assert duplicateCodes(mixed) == ['ROOT_AND_CHILD_PATHS', 'MULTIPLE_HIERARCHY_PATHS',
+            'MIXED_ROW_PROVENANCE', 'NO_DUPLICATES_FILTER']
+        assert ((List<Map>) mixed.get('occurrences'))*.get('sourceLabel') ==
+            ['jql-inserter #41', 'Unresolved generator or transform #46']
+    }
+
+    private Map generatedDiagnosis() {
+        effects.clear()
+        String body = JsonOutput.toJson([structureId: 7, issueKey: 'ABC-17', confirm: 'SET_PARENT_LINK'])
+        Map diagnosis = (Map) error('structureIssueDoctorFix', 'POST', 409, 'FIX_NOT_AVAILABLE', [:], body).get('diagnosis')
+        assert ((Map) diagnosis.get('fix')).get('blockers') == ['Parent Link is already correct.']
+        return diagnosis
+    }
+
+    private static List<Object> duplicateCodes(Map duplicates) {
+        return ((List<Map>) duplicates.get('reasons'))*.get('code')
+    }
+
     private RestFixture.Reply send(String name, String verb, Map<String, String> query = [:],
                                     String body = null, DoctorRouteRequest request = new DoctorRouteRequest('application/json')) {
         Object response = script.route(name, verb).dispatch(rest.query(query), body, request)
@@ -620,5 +781,117 @@ final class DoctorRouteSuite {
             }
         } as InvocationHandler
         return type.cast(Proxy.newProxyInstance(type.classLoader, [type] as Class[], handler))
+    }
+}
+
+/** ScriptRunner contributes the Issues facade at runtime. Supply only its issue-scoped match boundary. */
+@TypeChecked
+final class RouteHapiIssues {
+    static final String JQL_INCLUDED = 'project = ABC'
+    static final String JQL_EXCLUDED = 'project = OTHER'
+    static final String JQL_INVALID = 'project ='
+    private final Issue issue
+    private final List<String> effects
+
+    RouteHapiIssues(Issue issue, List<String> effects) {
+        this.issue = issue
+        this.effects = effects
+    }
+
+    RouteHapiIssues getByKey(String key) {
+        assert key == issue.getKey()
+        return this
+    }
+
+    boolean matches(String jql) {
+        effects.add('jql:' + jql)
+        switch (jql) {
+        case JQL_INCLUDED: return true
+        case JQL_EXCLUDED: return false
+        case JQL_INVALID: throw new IllegalArgumentException('Invalid JQL')
+        default: throw new AssertionError((Object) jql)
+        }
+    }
+}
+
+@TypeChecked
+final class RouteWarningLog {
+    final List<String> warnings = []
+
+    void warn(Object message) { warnings.add(message.toString()) }
+}
+
+/** Observe IssueService at the Jira boundary. An update result is not proof of persistence. */
+@TypeChecked
+final class LegacyUpdateScenario {
+    static final String PARENT_FIELD = 'customfield_10202'
+    private final List<String> expectedInputs
+    private final List<Integer> acceptAt
+    private int validations
+    private IssueInputParameters pending
+    private boolean skipScreenCheck
+    private String candidate
+    private IssueService.UpdateValidationResult lastValidation
+    boolean rejectWrite
+    boolean issueDisappears
+    boolean contextChanges
+    Issue persistedParent
+    int issueReads
+    int writeCount
+    int rereads
+
+    LegacyUpdateScenario(List<String> expectedInputs, List<Integer> acceptAt) {
+        this.expectedInputs = expectedInputs
+        this.acceptAt = acceptAt
+    }
+
+    Object exchange(Method method, Object[] args, ApplicationUser actor, MutableIssue issue) {
+        if (method.name == 'newIssueInputParameters') {
+            assert args.length == 0 && pending == null && validations < expectedInputs.size()
+            skipScreenCheck = false
+            candidate = null
+            InvocationHandler capture = { Object receiver, Method inputMethod, Object[] inputArgs ->
+                if (inputMethod.name == 'setSkipScreenCheck') {
+                    assert inputArgs.toList() == [true] && !skipScreenCheck
+                    skipScreenCheck = true
+                    return null
+                }
+                assert inputMethod.name == 'addCustomFieldValue' && inputArgs.length == 2
+                assert inputArgs[0] == PARENT_FIELD && candidate == null
+                String[] values = (String[]) inputArgs[1]
+                assert values.length == 1
+                candidate = values[0]
+                return receiver
+            } as InvocationHandler
+            pending = IssueInputParameters.cast(Proxy.newProxyInstance(IssueInputParameters.classLoader,
+                [IssueInputParameters] as Class[], capture))
+            return pending
+        }
+        assert args[0].is(actor)
+        if (method.name == 'validateUpdate') {
+            assert args.length == 3 && args[1] == 17L && pending != null && args[2].is(pending)
+            assert skipScreenCheck && candidate == expectedInputs[validations++]
+            pending = null
+            if (acceptAt.contains(validations)) {
+                lastValidation = new IssueService.UpdateValidationResult(issue, new SimpleErrorCollection(), [:])
+            } else {
+                String message = candidate == '18' ? 'Parent must be at the next hierarchy level' : 'Not an accepted Parent Link value'
+                SimpleErrorCollection errors = new SimpleErrorCollection('Jira rejected the hierarchy change')
+                errors.addError(PARENT_FIELD, message)
+                lastValidation = new IssueService.UpdateValidationResult(null, errors, [:])
+            }
+            return lastValidation
+        }
+        assert method.name == 'update' && args.length == 4 && writeCount == 0
+        assert lastValidation.isValid() && args[1].is(lastValidation) && validations == expectedInputs.size()
+        assert args[2].is(EventDispatchOption.ISSUE_UPDATED) && args[3] == false
+        writeCount++
+        return rejectWrite ? new IssueService.IssueResult(null, new SimpleErrorCollection('The issue could not be saved')) :
+            new IssueService.IssueResult(issue)
+    }
+
+    void verify(int reads, int writes, int refreshes) {
+        assert issueReads == reads && writeCount == writes && rereads == refreshes
+        assert pending == null && validations == expectedInputs.size()
     }
 }

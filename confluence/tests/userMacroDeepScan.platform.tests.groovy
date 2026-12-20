@@ -135,25 +135,31 @@ final class UserMacroPlatformSuite {
     }
 
     private static void htmlExplainsTemplateSignalsWithoutLoadingResources(CustomEndpointDelegate.Endpoint get, RestFixture fixture) {
-        String template = '''#if ($content)
-  <p>$content.getTitle()</p>
+        String template = '''#if ($content && $permissionHelper)
+  <p>$content.getTitle() $siteLabel</p>
   <img src="https://img.example.invalid/banner.png" alt="Fixture">
   <a href="https://docs.example.invalid/guide">Guide</a>
   <ac:structured-macro ac:name="note" />
 #end'''
         Store store = new Store()
-        store.configs.put('preview', config('preview', 'Preview', template))
+        store.configs.put('preview', config('page-preview', 'Preview', template))
         Components components = new Components(library: new UserMacroLibrary(store, null, null))
         RestFixture.Reply reply = request(get, fixture, [format: 'html', analyze: 'true', template: 'true'], '', components)
         assert reply.status() == 200 && reply.type() == 'text/html; charset=utf-8'
         String html = reply.entity().toString()
         assert html.contains('Velocity logic') && html.contains('content metadata')
+        assert html.contains('permission logic')
+        assert html.contains('<span class="key">preview</span>')
         assert html.contains('loads from: img.example.invalid') && html.contains('links to: docs.example.invalid')
         assert html.contains('macro candidates: note') && html.contains('1 method call')
         assert html.contains('$content.getTitle()')
         assert !html.contains('<img src="https://img.example.invalid')
         assert !html.contains('<a href="https://docs.example.invalid')
         assert !html.contains('<ac:structured-macro ac:name="note"')
+        Map<?, ?> report = json(request(get, fixture, [format: 'json', analyze: 'true'], '', components), 200)
+        Map<?, ?> row = (Map<?, ?>) ((List<?>) report.get('macros')).first()
+        assert row.get('name') == 'page-preview' && row.get('macroKey') == 'preview'
+        assert ((Map<?, ?>) row.get('analysis')).get('otherVelocityVars') == ['siteLabel']
     }
 
     private static void parameterFailuresPreserveReadableDefinitions(CustomEndpointDelegate.Endpoint get, RestFixture fixture) {
@@ -318,6 +324,13 @@ final class UserMacroPlatformSuite {
         assert markdown.entity().toString().contains('Hidden macros remain UNKNOWN.')
         assert markdown.entity().toString().contains('Known macro')
         assert attempts == ['named store', 'key discovery', 'named store', 'key discovery', 'named store', 'key discovery']
+
+        components.bandana = null
+        Map<?, ?> missing = json(request(get, fixture, [format: 'json', shadowCheck: 'true'], '', components), 200)
+        Map<?, ?> missingShadow = (Map<?, ?>) missing.get('shadowCheck')
+        assert missing.get('count') == 1 && missing.get('readComplete') == true
+        assert missingShadow.get('scanned') == false && !missingShadow.containsKey('storedMacroCount')
+        assert ((List<?>) missingShadow.get('notes')).contains('BandanaManager not resolvable - key discovery unavailable.')
     }
 
     private static void singleDefinitionFailuresDoNotEraseReadableRows(CustomEndpointDelegate.Endpoint get,

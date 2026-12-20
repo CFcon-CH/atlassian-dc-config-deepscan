@@ -91,7 +91,7 @@ final class CapabilityProbeSuite {
             assert ((List<String>) direct[0].get('signatures')).contains('getForestService():com.almworks.jira.structure.api.forest.ForestService')
             List<String> signatures = (List<String>) direct[1].get('signatures')
             assert signatures.contains('getChangeHistoryById(java.lang.Long):com.atlassian.jira.issue.changehistory.ChangeHistory')
-            assert signatures == signatures.unique(false).sort(false)
+            assert signatures == signatures.unique(false).toSorted()
             assert signatures.every { String signature -> !signature.startsWith('getClass(') }
             assert direct[2].get('state') == 'UNAVAILABLE'
             assert rows(normal, 'pluginServices')*.get('state') == ['NO_MATCHING_METHODS'] * 3

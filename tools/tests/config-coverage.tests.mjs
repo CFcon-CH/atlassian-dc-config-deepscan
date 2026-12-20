@@ -516,8 +516,18 @@ test('refuses what it cannot do', () => {
     { code: 'ENOENT' })
 })
 
+test('the command line lists the endpoint pairs on stdout', () => {
+  const result = spawnSync(process.execPath, [tool, 'endpoints'], { cwd: repoRoot, encoding: 'utf8' })
+  assert.ifError(result.error)
+  assert.equal(result.status, 0)
+  assert.equal(result.stderr, '')
+  assert.equal(result.stdout, ENDPOINTS.map(({ template, output }) => `${template} ${output}\n`).join(''))
+})
+
 test('the command line reports a failure on stderr with exit code 1', () => {
   const failed = spawnSync(process.execPath, [tool, 'bogus'], { cwd: repoRoot, encoding: 'utf8' })
+  assert.ifError(failed.error)
   assert.equal(failed.status, 1)
+  assert.equal(failed.stdout, '')
   assert.match(failed.stderr, /config coverage failed: usage/)
 })

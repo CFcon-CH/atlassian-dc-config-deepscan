@@ -82,6 +82,15 @@ verify(stopped.ok == false && stopped.written == false && stopped.stage == 'read
     stopped.executionMs instanceof Number, 'a refused read answers with the read and nothing written')
 
 RemarkRead parsedRead = new RemarkRead(outcome: RemarkRead.PARSED)
+ExportOutcome draft = new ExportOutcome()
+ExportOutcome fresh = new ExportOutcome()
+verify(draft.sections.isEmpty() && draft.orphanKeys.isEmpty() && draft.warnings.isEmpty(),
+    'an export starts with empty sections, orphan keys and warnings')
+draft.sections.add([title: 'Projects'] as Map<String, String>)
+draft.orphanKeys.add('gone')
+draft.warnings.add('Incomplete source')
+verify(fresh.sections.isEmpty() && fresh.orphanKeys.isEmpty() && fresh.warnings.isEmpty(),
+    'accumulating an export does not contaminate a second export')
 ExportOutcome outcome = new ExportOutcome(remarksRead: 3, remarksCarried: 2, orphanKeys: ['gone'])
 Map<String, Object> response = [ok: true] as Map<String, Object>
 Cx.putWriteOutcome(response, 'kept', [applied: true, reason: 'same parent'], parsedRead, outcome)

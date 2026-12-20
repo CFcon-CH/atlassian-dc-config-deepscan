@@ -1,6 +1,11 @@
 // Full-script compilation under a static checker, with minimal platform boundary stubs.
 // These stubs test ScriptRunner DSL/type-check integration, not actual Jira API compatibility.
 import groovy.transform.TypeChecked
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 import org.codehaus.groovy.control.CompilerConfiguration
 import org.codehaus.groovy.control.customizers.ASTTransformationCustomizer
 
@@ -10,23 +15,53 @@ def platform = new GroovyClassLoader(getClass().classLoader)
     'com.atlassian.webresource.api.UrlMode': 'enum UrlMode { RELATIVE }',
     'com.atlassian.webresource.api.WebResourceUrlProvider': 'interface WebResourceUrlProvider { String getStaticPluginResourceUrl(String moduleKey, String resourceName, UrlMode mode) }',
     'com.atlassian.query.Query': 'interface Query {}',
-    'com.atlassian.jira.issue.search.SearchRequest': 'class SearchRequest {}',
-    'com.atlassian.jira.bc.issue.search.SearchService': 'interface SearchService { String getJqlString(com.atlassian.query.Query query); Object parseQuery(Object user, String jql); Object validateQuery(Object user, com.atlassian.query.Query query) }',
-    'com.adaptavist.hapi.jira.users.Users': 'class Users { static Object loggedInUser; static Object getLoggedInUser() { loggedInUser } }',
-    'com.atlassian.jira.issue.search.SearchRequestManager': 'interface SearchRequestManager { Object getSearchRequestById(Long id); Object update(Object user, SearchRequest filter) }',
+    'com.atlassian.jira.user.ApplicationUser': 'interface ApplicationUser { String getKey(); String getDisplayName() }',
+    'com.atlassian.jira.util.MessageSet': 'interface MessageSet { Set<String> getErrorMessages(); boolean hasAnyErrors() }',
+    'com.atlassian.jira.issue.search.SearchRequest': '''class SearchRequest {
+        com.atlassian.query.Query query
+        String name
+        com.atlassian.jira.user.ApplicationUser owner
+    }''',
+    'com.atlassian.jira.bc.issue.search.SearchService': '''
+import com.atlassian.query.Query
+import com.atlassian.jira.util.MessageSet
+import com.atlassian.jira.user.ApplicationUser
+interface SearchService {
+    String getJqlString(Query query)
+    ParseResult parseQuery(ApplicationUser user, String jql)
+    MessageSet validateQuery(ApplicationUser user, Query query)
+    final class ParseResult {
+        final Query query
+        final MessageSet errors
+        ParseResult(Query query, MessageSet errors) { this.query = query; this.errors = errors }
+        // Jira 11.3.1 determines validity from MessageSet, not from the query object.
+        boolean isValid() { !errors.hasAnyErrors() }
+    }
+}''',
+    'com.adaptavist.hapi.jira.users.Users': 'class Users { static com.atlassian.jira.user.ApplicationUser loggedInUser }',
+    'com.atlassian.jira.issue.search.SearchRequestManager': '''interface SearchRequestManager {
+        SearchRequest getSearchRequestById(Long id)
+        SearchRequest update(com.atlassian.jira.user.ApplicationUser user, SearchRequest filter)
+    }''',
     'com.atlassian.jira.permission.GlobalPermissionKey': 'class GlobalPermissionKey { static final Object ADMINISTER = new Object() }',
-    'com.atlassian.beehive.ClusterLockService': 'interface ClusterLockService {}',
+    'com.atlassian.beehive.ClusterLock': 'interface ClusterLock extends java.util.concurrent.locks.Lock {}',
+    'com.atlassian.beehive.ClusterLockService': 'interface ClusterLockService { ClusterLock getLockForName(String name) }',
     'jakarta.ws.rs.core.MultivaluedMap': 'interface MultivaluedMap<K,V> { V getFirst(K key) }',
     'jakarta.servlet.http.HttpSession': 'interface HttpSession { Object getAttribute(String key); void setAttribute(String key, Object value) }',
     'jakarta.servlet.http.HttpServletRequest': 'interface HttpServletRequest { HttpSession getSession(boolean create); String getHeader(String key); String getContentType() }',
     'jakarta.ws.rs.core.Response': '''class Response {
+        int status
+        Object entity
+        String mediaType
+        Map<String, String> headers
         static Builder status(int code) { new Builder(code:code) }
         static class Builder {
-            int code; Object content
-            Builder type(String value) { this }
-            Builder header(String key, String value) { this }
+            int code; Object content; String mediaType
+            Map<String, String> headers = [:]
+            Builder type(String value) { mediaType = value; this }
+            Builder header(String key, String value) { headers[key] = value; this }
             Builder entity(Object value) { content = value; this }
-            Map build() { [status:code, entity:content] }
+            Response build() { new Response(status:code, entity:content, mediaType:mediaType, headers:headers) }
         }
     }''',
     'com.onresolve.scriptrunner.runner.rest.common.CustomEndpointDelegate': '''
@@ -75,7 +110,10 @@ assert html.contains('Speichern \u00e4ndert')
 assert html.contains('Filterpr\u00e4ferenzen')
 assert !html.contains('\\u00e4')
 assert new File(path).bytes.every { (it & 0xff) < 128 }
-platform.loadClass('com.adaptavist.hapi.jira.users.Users').loggedInUser = [key:'test-admin']
+def users = platform.loadClass('com.adaptavist.hapi.jira.users.Users')
+def userType = platform.loadClass('com.atlassian.jira.user.ApplicationUser')
+def admin = [getKey: { 'test-admin' }, getDisplayName: { 'Admin' }].asType(userType)
+users.loggedInUser = admin
 accessor.globalPermissionManager = [hasPermission: { key, user -> true }]
 Map attributes = [:]
 def session = [getAttribute: { key -> attributes[key] }, setAttribute: { key, value -> attributes[key] = value }].asType(platform.loadClass('jakarta.servlet.http.HttpSession'))
@@ -83,6 +121,8 @@ def request = [getSession: { boolean create -> session }].asType(platform.loadCl
 def params = [getFirst: { String key -> null }].asType(platform.loadClass('jakarta.ws.rs.core.MultivaluedMap'))
 def rendered = script.routes.dashboardFilterEditor.handler.call(params, '', request)
 assert rendered.status == 200
+assert rendered.mediaType == 'text/html; charset=UTF-8'
+assert rendered.headers == ['X-Dashboard-Filter-Editor-Version':'1.3.1', 'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff']
 assert rendered.entity.contains('const csrf = \'')
 assert attributes['dashboardFilterEditor.csrf']
 assert rendered.entity.contains(attributes['dashboardFilterEditor.csrf'])
@@ -139,6 +179,7 @@ import com.atlassian.query.Query
 import com.atlassian.jira.issue.search.SearchRequest
 import com.atlassian.jira.issue.search.SearchRequestManager
 import com.atlassian.jira.bc.issue.search.SearchService
+import com.atlassian.jira.user.ApplicationUser
 class DashboardWriteTypesCheck {
     static boolean membership(Map dashboard, Long filterId) {
 ${membership}
@@ -146,7 +187,7 @@ ${membership}
         }
         return true
     }
-    static List callbacks(Object user, SearchService search, SearchRequestManager manager) {
+    static List callbacks(ApplicationUser user, SearchService search, SearchRequestManager manager) {
         return [${validateCallback}, ${persistCallback}]
     }
 }
@@ -155,10 +196,26 @@ println 'PASS: exact membership expression and Jira validation/update callbacks 
 
 Class searchType = platform.loadClass('com.atlassian.jira.bc.issue.search.SearchService')
 int validations = 0
-def emptyErrors = new Expando(errorMessages: [], hasAnyErrors: { -> false })
-def parseErrors = new Expando(errorMessages: ['Syntax error'])
-def queryErrors = new Expando(errorMessages: ['Unknown project'], hasAnyErrors: { -> true })
-def service = [parseQuery: { user, jql -> [valid:jql != 'BROKEN', query:null, errors:parseErrors] },
+Class queryType = platform.loadClass('com.atlassian.query.Query')
+Class messageType = platform.loadClass('com.atlassian.jira.util.MessageSet')
+Class parseType = platform.loadClass('com.atlassian.jira.bc.issue.search.SearchService$ParseResult')
+def messages = { String... errors ->
+    java.lang.reflect.Proxy.newProxyInstance(platform, [messageType] as Class[], { proxy, method, arguments ->
+        switch (method.name) {
+            case 'getErrorMessages': return errors.toList().toSet()
+            case 'hasAnyErrors': return errors.length > 0
+            case 'toString': return 'Errors: ' + errors.toList()
+            default: throw new AssertionError('Unexpected MessageSet call: ' + method.name)
+        }
+    } as java.lang.reflect.InvocationHandler)
+}
+def parsedQuery = { query, errors -> parseType.getConstructor(queryType, messageType).newInstance(query, errors) }
+def oldQuery = [toString: { 'NOT serialized JQL (old)' }].asType(queryType)
+def newQuery = [toString: { 'NOT serialized JQL (new)' }].asType(queryType)
+def emptyErrors = messages()
+def parseErrors = messages('Syntax error')
+def queryErrors = messages('Unknown project')
+def service = [parseQuery: { user, jql -> jql == 'BROKEN' ? parsedQuery(null, parseErrors) : parsedQuery(newQuery, emptyErrors) },
                validateQuery: { user, query -> validations++; validations == 1 ? emptyErrors : queryErrors }].asType(searchType)
 accessor.components[searchType] = service
 assert live.validateJql(' ').valid == false
@@ -210,11 +267,16 @@ accessor.ofBizDelegator = new Expando(findByAnd:{ String name, Map criteria ->
 })
 List<Long> reads = []
 Class managerType = platform.loadClass('com.atlassian.jira.issue.search.SearchRequestManager')
+Class filterType = platform.loadClass('com.atlassian.jira.issue.search.SearchRequest')
+def filter = filterType.getDeclaredConstructor().newInstance()
+filter.name = 'Shared filter'
+filter.owner = [getKey: { 'owner' }, getDisplayName: { 'Owner' }].asType(userType)
+filter.query = oldQuery
 accessor.components[managerType] = [getSearchRequestById:{ Long id ->
     reads.add(id)
     if (id == 999L) throw new IllegalStateException('unreadable')
     if (id == 888L) return null
-    new Expando(name:'Filter ' + id, owner:new Expando(displayName:'Owner'), query:null)
+    filter
 }].asType(managerType)
 accessor.components[searchType] = [getJqlString:{ query -> 'project = TEST' }].asType(searchType)
 Map dashboardData = live.dashboard(10L)
@@ -232,3 +294,177 @@ assert unknownGadget.filterIds.isEmpty() && unknownGadget.note.contains('ungepr'
 assert unknownGadget.sourcePreferences.isEmpty()
 assert !groovy.json.JsonOutput.toJson(dashboardData).contains('private')
 println 'PASS: chart sources, shared filters, per-filter failures and limited source diagnostics survive the live reader'
+
+// Exercise the registered handlers, including the typed save callbacks, not a copy of the route.
+Class paramsType = platform.loadClass('jakarta.ws.rs.core.MultivaluedMap')
+Class requestType = platform.loadClass('jakarta.servlet.http.HttpServletRequest')
+def queryParams = { Map values -> [getFirst: { String key -> values[key] }].asType(paramsType) }
+def logEvents = []
+script.binding.setVariable('log', new Expando(
+    warn: { String message, Throwable failure -> logEvents << [message, failure.class.simpleName] },
+    info: { String message -> logEvents << message }))
+def decode = { response -> [status: response.status, body: new JsonSlurper().parseText(response.entity)] }
+def get = { Map values -> decode(script.routes.dashboardFilterEditor.handler.call(queryParams(values), '', request)) }
+def post = { Map values, String json, String csrf = attributes['dashboardFilterEditor.csrf'],
+             String media = 'application/json; charset=UTF-8', boolean sessionExists = true ->
+    def req = [getSession: { boolean create -> assert !create; sessionExists ? session : null },
+               getHeader: { String name -> assert name == 'X-Dashboard-CSRF'; csrf },
+               getContentType: { media }].asType(requestType)
+    decode(script.routes.dashboardFilterEditorSave.handler.call(queryParams(values), json, req))
+}
+accessor.globalPermissionManager = [hasPermission: { key, user ->
+    assert key.is(platform.loadClass('com.atlassian.jira.permission.GlobalPermissionKey').ADMINISTER)
+    assert user.is(admin)
+    true
+}]
+users.loggedInUser = null
+assert get([action:'search']).status == 403
+users.loggedInUser = admin
+assert script.routes.dashboardFilterEditor.handler.call(params, '', request).entity.contains(attributes['dashboardFilterEditor.csrf'])
+
+def support = checked.loadClass('DashboardFilterSupport')
+assert support.html(null) == ''
+assert support.html('"\'&<>') == '&quot;&#39;&amp;&lt;&gt;'
+def sourceWarnings = support.sources([projectOrFilterId:'project-0', filterIds:'120,9223372036854775808,121'])
+assert sourceWarnings.filterIds.toList() == [120L, 121L] && sourceWarnings.projectIds.empty
+assert sourceWarnings.warnings == ['Ung\u00fcltige Projektquelle in projectOrFilterId.', 'Ung\u00fcltige Filterreferenz in filterIds.']
+assert support.sources([projectOrFilterId:'unexpected']).warnings == ['Datenquelle in projectOrFilterId nicht erkannt.']
+assert support.references([projectOrFilterId:'project-120', filterId:'121']) == [121L] as Set
+
+// An empty search must not query Jira; otherwise sort numeric IDs, not text.
+assert get([action:'search', q:' ']) == [status:200, body:[dashboards:[]]]
+def database = accessor.ofBizDelegator
+database.findAll = { String name ->
+    assert name == 'PortalPage'
+    [[id:10L, pagename:'Chart review', username:'bob'], [id:2L, pagename:'CHART status', username:'alice'],
+     [id:20L, pagename:null, username:'charlie']].collect(entity)
+}
+assert get([action:'search', q:' chArt ']).body.dashboards == [
+    [id:'2', name:'CHART status', owner:'alice'], [id:'10', name:'Chart review', owner:'bob']]
+assert get([action:'search', q:'20']).body.dashboards == [[id:'20', name:null, owner:'charlie']]
+assert get([action:'search', q:'q' * 201]) == [status:400, body:[error:'Suchtext zu lang.']]
+assert get([action:'unknown']) == [status:400, body:[error:'Unbekannte Aktion.']]
+assert get([action:'dashboard', id:'9223372036854775808']).status == 400
+def lookup = database.findByAnd
+database.findByAnd = { String name, Map criteria ->
+    if (name == 'PortalPage' && criteria.id == 11L) return []
+    if (name == 'GadgetUserPreference' && criteria.portletconfiguration == 44431L) throw new IllegalStateException('not readable')
+    lookup(name, criteria)
+}
+assert get([action:'dashboard', id:'11']) == [status:404, body:[status:404, error:'Dashboard nicht gefunden.']]
+def retrieved = get([action:'dashboard', id:'10'])
+assert retrieved.status == 200 && retrieved.body.gadgets.size() == 6
+assert retrieved.body.gadgets.find { it.id == '44431' }.note.endsWith('IllegalStateException')
+assert retrieved.body.filters.find { it.id == '120' }.gadgets == ['43710','70511']
+database.findAll = { String name -> throw new IllegalStateException('backend detail') }
+assert get([action:'search', q:'Chart']) == [status:500,
+    body:[error:'Dashboard konnte nicht gelesen werden. Serverprotokoll pr\u00fcfen.']]
+assert logEvents.pop() == ['Dashboard filter read failed', 'IllegalStateException']
+
+accessor.components[resourceProviderType] = [getStaticPluginResourceUrl: { key, resource, mode -> '//cdn.invalid/vs/loader.js' }].asType(resourceProviderType)
+assert get([action:'monacoWorker']).status == 500
+assert logEvents.pop() == ['Dashboard filter read failed', 'IllegalStateException']
+
+assert post([:], '{}', 'incorrect').status == 403
+assert post([:], '{}', null, 'application/json', false).status == 403
+assert post([:], '{}', attributes['dashboardFilterEditor.csrf'], 'text/plain').status == 400
+assert post([:], ' ').status == 400
+assert post([:], 'x' * 100001).status == 400
+assert post([:], 'not-json') == [status:400, body:[error:'Ung\u00fcltiges JSON.']]
+assert post([:], '[]') == [status:400, body:[error:'JSON-Objekt erforderlich.']]
+assert post([action:'validate'], '{"jql":42}').status == 400
+assert post([action:'validate'], JsonOutput.toJson([jql:'x' * 32001])) == [status:400, body:[error:'JQL ist zu lang.']]
+
+String originalJql = 'project = OLD'
+String changedJql = 'project = NEW AND summary ~ "{literal}"'
+def lock = new ReentrantLock()
+List<String> lockNames = []
+def clusterLock = [tryLock: { lock.tryLock() }, unlock: { lock.unlock() }].asType(platform.loadClass('com.atlassian.beehive.ClusterLock'))
+accessor.components[platform.loadClass('com.atlassian.beehive.ClusterLockService')] =
+    [getLockForName: { String name -> lockNames << name; clusterLock }].asType(platform.loadClass('com.atlassian.beehive.ClusterLockService'))
+List<String> writes = []
+List<String> parses = []
+boolean missingAtSave = false
+boolean failWrite = false
+int selectedReads = 0
+accessor.components[managerType] = [getSearchRequestById: { Long id ->
+    assert lock.heldByCurrentThread
+    if (id != 120L) return null
+    ++selectedReads == 2 && missingAtSave ? null : filter
+}, update: { user, updated ->
+    assert lock.heldByCurrentThread && user.is(admin) && updated.is(filter) && updated.query.is(newQuery)
+    if (failWrite) throw new IllegalStateException('write failed')
+    writes << changedJql
+    updated
+}].asType(managerType)
+accessor.components[searchType] = [getJqlString: { query ->
+    if (query.is(oldQuery)) return originalJql
+    assert query.is(newQuery)
+    changedJql
+}, parseQuery: { user, String jql ->
+    assert user.is(admin)
+    parses << jql
+    if (jql == 'throw') throw new IllegalStateException('parser unavailable')
+    jql == 'BROKEN' ? parsedQuery(null, parseErrors) : parsedQuery(newQuery, emptyErrors)
+}, validateQuery: { user, query ->
+    assert user.is(admin) && query.is(newQuery)
+    parses.last() == 'project = MISSING' ? queryErrors : emptyErrors
+}].asType(searchType)
+assert post([action:'validate'], JsonOutput.toJson([jql:changedJql])) == [status:200, body:[valid:true, errors:[]]]
+def unavailableValidation = post([action:'validate'], '{"jql":"throw"}')
+assert unavailableValidation.status == 500 && unavailableValidation.body.error.startsWith('JQL-Pruefung fehlgeschlagen (IllegalStateException).')
+assert logEvents.pop() == ['Dashboard filter request failed', 'IllegalStateException']
+assert lockNames.empty && writes.empty
+
+Map input = [dashboardId:'10', filterId:'120', originalJql:originalJql, jql:changedJql]
+def save = { Map changes = [:] ->
+    selectedReads = 0
+    def result = post([:], JsonOutput.toJson(input + changes))
+    assert !lock.heldByCurrentThread
+    result
+}
+def holding = new CountDownLatch(1)
+def finished = new CountDownLatch(1)
+def other = Thread.start {
+    lock.lock()
+    try { holding.countDown(); assert finished.await(10, TimeUnit.SECONDS) } finally { lock.unlock() }
+}
+try {
+    assert holding.await(10, TimeUnit.SECONDS)
+    def busy = save()
+    assert busy.status == 409 && busy.body.error.startsWith('Filter wird gerade bearbeitet.')
+    assert selectedReads == 0
+} finally {
+    finished.countDown()
+    other.join(10000)
+    assert !other.alive && !lock.locked
+}
+
+int beforeSave = parses.size()
+assert save([dashboardId:'11']).status == 409
+assert save([filterId:'999']).status == 409          // referenced, but unreadable
+assert save([filterId:'9999']).status == 409         // not on the dashboard
+assert save([jql:'']).status == 400
+assert save([originalJql:'stale']).status == 409
+missingAtSave = true
+assert save().status == 404
+missingAtSave = false
+assert parses.size() == beforeSave && writes.empty && filter.query.is(oldQuery)
+def syntaxError = save([jql:'BROKEN'])
+assert syntaxError.status == 400 && syntaxError.body.error.contains('Syntax error')
+def semanticError = save([jql:'project = MISSING'])
+assert semanticError.status == 400 && semanticError.body.error.contains('Unknown project')
+assert writes.empty && filter.query.is(oldQuery)
+
+failWrite = true
+def failedWrite = save()
+assert failedWrite.status == 500 && failedWrite.body.error.startsWith('Speichern fehlgeschlagen.')
+assert writes.empty && logEvents.pop() == ['Dashboard filter request failed', 'IllegalStateException']
+filter.query = oldQuery                           // reload the persisted query for the next request
+failWrite = false
+assert save() == [status:200, body:[status:200, jql:changedJql, message:'Filter gespeichert.']]
+assert writes == [changedJql] && filter.query.is(newQuery)
+assert filter.name == 'Shared filter' && filter.owner.key == 'owner'
+assert logEvents == ['Dashboard filter JQL updated: actor=test-admin, dashboard=10, filter=120']
+assert lockNames.toSet() == ['dashboardFilterEditor.filter.120', 'dashboardFilterEditor.filter.999', 'dashboardFilterEditor.filter.9999'] as Set
+println 'PASS: registered dashboard routes handle read failures, validation and filter updates under the cluster-lock contract'

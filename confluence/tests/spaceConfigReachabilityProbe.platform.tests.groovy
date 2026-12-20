@@ -25,10 +25,12 @@ final class SpaceConfigReachabilityPlatformSuite {
         final Map<Class<?>, Object> values = new LinkedHashMap<Class<?>, Object>()
         final Map<Class<?>, RuntimeException> failures = new LinkedHashMap<Class<?>, RuntimeException>()
         boolean failBandanaControl
+        boolean failFirstBandanaLookup
         int bandanaLookups
         @Override protected <T> T getComponentInternal(Class<T> type) {
             if (type == BandanaManager) {
                 bandanaLookups++
+                if (failFirstBandanaLookup && bandanaLookups == 1) throw new IllegalStateException('fixture locator internals')
                 if (failBandanaControl && bandanaLookups > 1) throw new IllegalStateException('Bandana control lookup failed')
             }
             RuntimeException failure = failures.get(type)
@@ -78,6 +80,7 @@ final class SpaceConfigReachabilityPlatformSuite {
         partialSqlDoesNotEraseApiOrHealthyTables(route, fixture)
         discoveryFailureAndCatalogueFailureRemainSeparate(route, fixture)
         failedBandanaControlDoesNotHideIndependentEvidence(route, fixture)
+        failedFirstBandanaLookupReturnsDiagnosticJson(route, fixture)
         unreadableQueryUsesDocumentedDefaultSpaces(route, fixture)
         println "SpaceConfig reachability behavior passed (${namespace})"
     }
@@ -204,6 +207,21 @@ final class SpaceConfigReachabilityPlatformSuite {
             pluginSettingsWhy: 'ExtendedPluginSettingsFactory not acquired']]
         assert report.get('sqlFactory') == 'NULL' && report.get('viaSql') == null
         assert report.get('viaSqlWhy').toString().contains('no statement was attempted')
+    }
+
+    private static void failedFirstBandanaLookupReturnsDiagnosticJson(CustomEndpointDelegate.Endpoint route,
+                                                                       RestFixture fixture) {
+        Components components = new Components(failFirstBandanaLookup: true)
+        components.values.put(BandanaManager, [getKeys: { BandanaContext ignored ->
+            throw new AssertionError('The successful control must not replace the first lookup')
+        }] as BandanaManager)
+        ExtendedPluginSettings settings = [getKeys: { -> ['layout'] as Set<String> }] as ExtendedPluginSettings
+        components.values.put(ExtendedPluginSettingsFactory, [createSettingsForKey: { String ignored -> settings }] as ExtendedPluginSettingsFactory)
+        Map<?, ?> report = request(route, fixture, [spaces: 'DOC'], components)
+        assert components.bandanaLookups == 2 && report.get('controlBandanaAcquired') == true
+        assert report.get('viaApi') == [[space: 'DOC', pluginSettingsKeys: ['layout'],
+            bandanaWhy: 'BandanaManager lookup failed (IllegalStateException)']]
+        assert report.get('sqlFactory') == 'NULL' && report.get('viaSql') == null
     }
 
     private static void unreadableQueryUsesDocumentedDefaultSpaces(CustomEndpointDelegate.Endpoint route, RestFixture fixture) {

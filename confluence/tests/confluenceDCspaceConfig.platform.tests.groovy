@@ -54,12 +54,14 @@ import org.h2.tools.RunScript
 import platform.fixture.http.RestFixture
 
 import java.lang.reflect.InvocationHandler
+import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.Connection
 import java.sql.DriverManager
+import java.sql.SQLException
 import java.util.function.Consumer
 
 @TypeChecked
@@ -95,7 +97,9 @@ final class SpaceConfigPlatformSuite {
     enum InventoryFault {
         NO_RESULT('returned no result at all'),
         NO_EXECUTOR('createReadOnly() returned no executor'),
-        NO_CONNECTION('No database connection was available')
+        NO_CONNECTION('No database connection was available'),
+        POOL_FAILURE('SQLException - fixture pool unavailable'),
+        FACTORY_FAILURE('IllegalStateException - fixture factory unavailable')
 
         final String diagnostic
 
@@ -109,9 +113,14 @@ final class SpaceConfigPlatformSuite {
 
         InventoryExecutor(InventoryFault fault) { this.fault = fault }
 
-        @Override TransactionalExecutor createReadOnly() { acquisitions++; return fault == InventoryFault.NO_EXECUTOR ? null : this }
+        @Override TransactionalExecutor createReadOnly() {
+            acquisitions++
+            if (fault == InventoryFault.FACTORY_FAILURE) throw new IllegalStateException('fixture factory unavailable')
+            return fault == InventoryFault.NO_EXECUTOR ? null : this
+        }
         @Override <A> A execute(ConnectionCallback<A> callback) {
             executions++
+            if (fault == InventoryFault.POOL_FAILURE) throw new SQLException('fixture pool unavailable')
             if (fault == InventoryFault.NO_CONNECTION) return callback.execute(null)
             return null
         }
@@ -183,7 +192,9 @@ final class SpaceConfigPlatformSuite {
         estateKeepsStoredColumnsAndJournalDiagnostics(endpoint, fixture)
         estateOmitsCappedColumnsRatherThanShowingZero(endpoint, fixture)
         postInventoryDoesNotEnterWritePath(endpoint, fixture)
+        callbackSqlFailurePreservesCause()
         postInventoryDistinguishesInfrastructureFailures(endpoint, fixture)
+        poolFailurePreservesReportContracts(endpoint, fixture)
         minimalReportDistinguishesAbsentAndUnmeasured(endpoint, fixture)
         parentPickerUsesCurrentPages(endpoint, fixture)
         parentPickerDistinguishesExactLookupAndIndexFailures(endpoint, fixture)
@@ -205,8 +216,10 @@ final class SpaceConfigPlatformSuite {
         macroUsageSeparatesAppAndUserOwnership(endpoint, fixture)
         permissionGrantsStayScopedAndAttributed(endpoint, fixture)
         templatesStaySeparatedByOwnership(endpoint, fixture)
-        lookAndFeelReportsStoredOverrides(endpoint, fixture, true)
-        lookAndFeelReportsStoredOverrides(endpoint, fixture, false)
+        lookAndFeelReportsStoredOverrides(endpoint, fixture, 'custom', '{"colours":{"topbar":"#123456"}}')
+        lookAndFeelReportsStoredOverrides(endpoint, fixture, 'global', null)
+        lookAndFeelReportsStoredOverrides(endpoint, fixture, 'global', 'null')
+        lookAndFeelReportsStoredOverrides(endpoint, fixture, 'global', '{"colours":{"topbar":"#123456"}}')
         sectionAcquisitionFailuresDoNotEraseStoredProperties(endpoint, fixture)
         rejectedExportsDoNotResolveWriteServices(endpoint, fixture)
         println "SpaceConfig GET and POST behavior passed (${namespace})"
@@ -371,7 +384,8 @@ final class SpaceConfigPlatformSuite {
             InventoryExecutor executor = new InventoryExecutor(fault)
             components.values.put(TransactionalExecutorFactory, executor)
             assertPickerFailure(endpoint, fixture, request, components, fault.diagnostic)
-            assert executor.acquisitions == 1 && executor.executions == (fault == InventoryFault.NO_EXECUTOR ? 0 : 1)
+            boolean noExecution = fault in [InventoryFault.NO_EXECUTOR, InventoryFault.FACTORY_FAILURE]
+            assert executor.acquisitions == 1 && executor.executions == (noExecution ? 0 : 1)
         }
         ReadOnly incompatible = new ReadOnly(DriverManager.getConnection('jdbc:h2:mem:picker-catalogue;DATABASE_TO_LOWER=TRUE'))
         assertPickerFailure(endpoint, fixture, request, services(incompatible), 'The table spaces does not carry the columns')
@@ -382,9 +396,53 @@ final class SpaceConfigPlatformSuite {
                                             Components components, String reason) {
         Map<?, ?> result = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), 500)
         assert result.get('ok') == false && result.get('stage') == 'spaces' && result.get('written') == false
+        assert result.keySet() == (['ok', 'written', 'stage', 'error', 'executionMs'] as Set)
         assert result.get('error').toString().contains(reason)
         assert result.get('error').toString().contains('That is a failed read, not an instance without spaces.')
         assert !result.containsKey('spaces') && components.requested == [TransactionalExecutorFactory]
+    }
+
+    private static void callbackSqlFailurePreservesCause() {
+        ReadOnly executor = new ReadOnly(database(true))
+        SQLException failure = new SQLException('fixture callback SQL failure')
+        Method withConnection = Class.forName('Db').getMethod('withConnection', Object, Closure)
+        try {
+            withConnection.invoke(null, executor, { Connection ignored -> throw failure })
+            assert false: 'A failing callback must not be mistaken for an empty result'
+        } catch (InvocationTargetException observed) {
+            assert observed.cause.is(failure)
+        }
+        assertFinished(executor)
+    }
+
+    private static void poolFailurePreservesReportContracts(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        Components components = new Components()
+        InventoryExecutor executor = new InventoryExecutor(InventoryFault.POOL_FAILURE)
+        components.values.put(TransactionalExecutorFactory, executor)
+        String reason = executor.fault.diagnostic
+
+        RestFixture.Reply estate = sendRequest(endpoint, fixture, 'GET', [:], '', components)
+        assert estate.status() == 200 && estate.type() == 'text/html; charset=UTF-8'
+        assert estate.entity().toString().contains(reason)
+
+        Map<?, ?> space = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json'], '', components), 404)
+        assert space.keySet() == (['ok', 'error', 'diagnostics', 'executionMs'] as Set)
+        assert space.get('ok') == false && space.get('diagnostics').toString().contains(reason)
+
+        Map<String, String> query = [space: 'DOC', report: 'minimal', format: 'json']
+        Map<?, ?> minimal = json(sendRequest(endpoint, fixture, 'GET', query, '', components), 500)
+        assert minimal.keySet() == (['ok', 'error'] as Set)
+        assert minimal.get('ok') == false && minimal.get('error').toString().contains(reason)
+
+        components.values.put(PageManager, [:] as PageManager)
+        components.values.put(PageService, [:] as PageService)
+        components.values.put(SpaceService, [:] as SpaceService)
+        String request = '{"action":"minimal","spaceKey":"DOC","parentPageId":"42","keys":["DOC"]}'
+        Map<?, ?> export = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), 500)
+        assert export.keySet() == (['ok', 'written', 'stage', 'error', 'executionMs'] as Set)
+        assert export.get('ok') == false && export.get('written') == false && export.get('stage') == 'minimal'
+        assert export.get('error').toString().contains(reason)
+        assert !components.requested.contains(TransactionTemplate)
     }
 
     private static void minimalReportDistinguishesAbsentAndUnmeasured(CustomEndpointDelegate endpoint, RestFixture fixture) {
@@ -1360,7 +1418,8 @@ final class SpaceConfigPlatformSuite {
         assertFinished(read)
     }
 
-    private static void lookAndFeelReportsStoredOverrides(CustomEndpointDelegate endpoint, RestFixture fixture, boolean custom) {
+    private static void lookAndFeelReportsStoredOverrides(CustomEndpointDelegate endpoint, RestFixture fixture,
+                                                         String mode, String stored) {
         Space space = new Space('DOC')
         ReadOnly read = new ReadOnly(database(true))
         Components components = services(read)
@@ -1374,15 +1433,25 @@ final class SpaceConfigPlatformSuite {
         }, getGlobalThemeKey: { -> 'fixture:site-theme' }, getAvailableThemeDescriptors: { ->
             throw new IllegalStateException('fixture theme catalogue unavailable')
         }] as ThemeManager)
+        // Confluence 10.2.15 returns a BaseColourScheme even for a missing storage key.
         components.values.put(ColourSchemeManager, [getColourSchemeSetting: { Space requested ->
             assert requested.is(space)
-            return custom ? 'custom' : null
+            return mode
         }, getSpaceColourSchemeIsolated: { String key ->
             assert key == 'DOC'
-            return custom ? new BaseColourScheme() : null
+            return new BaseColourScheme(['topbar': '#123456'])
         }, getSpaceColourScheme: { Object ignored ->
             throw new AssertionError('Merged colour scheme cannot establish override ownership')
         }] as ColourSchemeManager)
+        PluginSettings storedColours = [get: { String key ->
+            assert key == 'atlassian.confluence.colour.scheme'
+            return stored
+        }] as PluginSettings
+        PluginSettingsFactory factory = [createGlobalSettings: { -> [:] as PluginSettings }, createSettingsForKey: { String key ->
+            assert key == 'DOC'
+            return storedColours
+        }] as PluginSettingsFactory
+        components.values.put(PluginSettingsFactory, factory)
         Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json'], '', components), 200)
         List<Map<?, ?>> sections = (List<Map<?, ?>>) report.get('sections')
         Map<?, ?> style = sections.find { Map<?, ?> section -> section.get('kind') == 'spaceLookAndFeel' }
@@ -1391,13 +1460,12 @@ final class SpaceConfigPlatformSuite {
         assert entries.find { Map<?, ?> item -> item.get('label') == 'Global theme' }.get('value') == 'fixture:site-theme'
         Map<?, ?> setting = entries.find { Map<?, ?> item -> item.get('label') == 'Colour scheme setting' }
         Map<?, ?> override = entries.find { Map<?, ?> item -> item.get('label') == 'Space colour scheme override' }
-        if (custom) {
-            assert setting.get('value') == 'custom'
+        assert setting.get('value') == mode
+        if (stored != null && stored != 'null') {
             assert override.get('value') == 'Yes. This space stores colour values of its own.'
         } else {
-            assert setting.get('state') == 'absent'
             assert override.get('state') == 'absent'
-            assert override.get('value') == 'No. This space inherits the global colour scheme.'
+            assert override.get('value') == 'No. This space stores no colour values of its own.'
         }
         assertFinished(read)
     }

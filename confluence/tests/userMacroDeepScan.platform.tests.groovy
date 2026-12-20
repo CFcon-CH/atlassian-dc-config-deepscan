@@ -20,6 +20,7 @@ final class UserMacroPlatformSuite {
         final Map<String, UserMacroConfig> configs = new LinkedHashMap<String, UserMacroConfig>()
         final List<String> individualReads = new ArrayList<String>()
         boolean failFirstRead
+        boolean failAllReads
         int bulkReads
         @Override UserMacroConfig get(String name) {
             individualReads.add(name)
@@ -29,6 +30,7 @@ final class UserMacroPlatformSuite {
         @Override Map<String, UserMacroConfig> getAll() {
             bulkReads++
             if (bulkReads == 1 && failFirstRead) throw new IllegalStateException('Synthetic bulk read failed')
+            if (failAllReads) throw new IllegalStateException('Fixture macro catalogue unavailable')
             return new LinkedHashMap<String, UserMacroConfig>(configs)
         }
         @Override Set<String> getNames() { throw new AssertionError('Unexpected storage name enumeration') }
@@ -109,6 +111,7 @@ final class UserMacroPlatformSuite {
         Map<?, ?> emptyReport = json(request(get, fixture, [format: 'json'], '', components), 200)
         assert emptyReport.get('readComplete') == true && emptyReport.get('count') == 0
         assert emptyReport.get('diagnostics') == [] && empty.individualReads == []
+        unreadableCatalogueIsNotAnEmptySuccessfulRead(get, fixture)
         exportsKeepPostedMarksAndFormat(get, post, fixture, components)
         shadowComparesTheWholeLibrary(get, fixture, components)
         unavailableShadowStoresDoNotInvalidateReadableMacros(get, fixture)
@@ -116,6 +119,19 @@ final class UserMacroPlatformSuite {
         parameterFailuresPreserveReadableDefinitions(get, fixture)
         htmlExplainsTemplateSignalsWithoutLoadingResources(get, fixture)
         println "User macro HTTP behavior passed (${args[0]})"
+    }
+
+    private static void unreadableCatalogueIsNotAnEmptySuccessfulRead(CustomEndpointDelegate.Endpoint get, RestFixture fixture) {
+        Store unavailable = new Store(failAllReads: true)
+        Components components = new Components(library: new UserMacroLibrary(unavailable, null, null))
+        Map<?, ?> report = json(request(get, fixture, [format: 'json'], '', components), 200)
+        assert report.get('readComplete') == false && report.get('macros') == []
+        assert report.get('diagnostics') == [
+            'getMacros() failed: IllegalStateException: Fixture macro catalogue unavailable',
+            'getMacroNames() failed: Fixture macro catalogue unavailable',
+        ]
+        assert unavailable.bulkReads == 2 && unavailable.individualReads.isEmpty()
+        assert report.get('writeOperationsPerformed') == false
     }
 
     private static void htmlExplainsTemplateSignalsWithoutLoadingResources(CustomEndpointDelegate.Endpoint get, RestFixture fixture) {

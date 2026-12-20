@@ -1211,5 +1211,29 @@ check("xsrf.failureIsAboveTheSheet",
     brokenTokenHtml.indexOf(brokenNote) >= 0 &&
     brokenTokenHtml.indexOf(brokenNote) < brokenTokenHtml.indexOf("<div class=\"sheet\">"), true)
 
+/* The legacy browser form reader is intentionally kept as a reference, not
+ * dispatched by the live JSON endpoint. Sparse controls and repeated fields
+ * must not reassign a remark to the next row. */
+Map<String, String> oldForm = Uma.parseForm(
+    'macro.0=first& &macro.1=++&remark.1=ignore+this&=orphan&macro.2=last&remark.2=first+value&remark.2=duplicate')
+check("oldForm.onlyNamedControls", oldForm.keySet().toList(),
+    ['macro.0', 'macro.1', 'remark.1', 'macro.2', 'remark.2'])
+check("oldForm.marksStayWithNamedRows", Uma.marksIn(oldForm),
+    [first: [stillNeeded: false, remark: ''], last: [stillNeeded: false, remark: 'first value']])
+check("oldForm.noFormMeansNoMarks", Uma.marksIn(null), [:])
+
+/* The retained assessment renderer is not used by the interactive HTML page.
+ * Its output is still a reference for reviewed versus unreviewed exports. */
+List<Map> reviewed = [[name: 'diagram', stillNeeded: true], [name: 'timeline', stillNeeded: true]]
+String reviewedBanner = Uma.marksHtml(Uma.markSummary(reviewed))
+check("assessmentBanner.affirmativeState", reviewedBanner.contains('class="alert marks ok"'), true)
+check("assessmentBanner.pluralReviewed", reviewedBanner.contains('All 2 macros were marked as still needed.'), true)
+check("assessmentBanner.noUnreviewedList", reviewedBanner.contains('<ul>'), false)
+List<Map> mixedReview = reviewed + [[name: 'Old <diagram>', stillNeeded: false]]
+String unreviewedBanner = Uma.marksHtml(Uma.markSummary(mixedReview))
+check("assessmentBanner.onlyUnreviewedName", unreviewedBanner.contains('<ul><li>Old &lt;diagram&gt;</li></ul>'), true)
+check("assessmentBanner.notAffirmative", unreviewedBanner.contains('class="alert marks ok"'), false)
+check("assessmentBanner.consequence", unreviewedBanner.contains('1 of 3 macros were NOT assessed'), true)
+
 println(fail == 0 ? "ALL TESTS PASS" : ("FAILURES: " + fail))
 System.exit(fail == 0 ? 0 : 1)

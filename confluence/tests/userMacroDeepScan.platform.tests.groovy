@@ -122,6 +122,7 @@ final class UserMacroPlatformSuite {
         singleDefinitionFailuresDoNotEraseReadableRows(get, fixture, components)
         parameterFailuresPreserveReadableDefinitions(get, fixture)
         htmlExplainsTemplateSignalsWithoutLoadingResources(get, fixture)
+        exportsDistinguishUnassessedMacrosFromIncompleteReads(get, post, fixture)
         println "User macro HTTP behavior passed (${args[0]})"
     }
 
@@ -371,6 +372,58 @@ final class UserMacroPlatformSuite {
         List<?> diagnostics = (List<?>) response.get('diagnostics')
         assert diagnostics.any { Object item -> item.toString().contains("Entry 'missing' is null") }
         assert diagnostics.any { Object item -> item.toString().contains('Synthetic template read failed') }
+    }
+
+    private static void exportsDistinguishUnassessedMacrosFromIncompleteReads(CustomEndpointDelegate.Endpoint get,
+                                                                              CustomEndpointDelegate.Endpoint post,
+                                                                              RestFixture fixture) {
+        Store store = new Store()
+        store.configs.put('alpha', config('alpha', 'alpha', '''## Ticket: DOC-21
+## Ticket: NOT-THE-FIRST-VALUE
+## Macro has a body: N
+#foreach ($entry in $content.getChildren())
+$content.getTitle()
+#end
+'''))
+        store.configs.put('beta', config('beta', 'Beta', '## Owner: Documentation\n<p>Text</p>'))
+        Components components = new Components(library: new UserMacroLibrary(store, null, null))
+        Map<?, ?> report = json(request(get, fixture, [format: 'json', analyze: 'true'], null, components), 200)
+        List<?> macros = (List<?>) report.get('macros')
+        Map<?, ?> analysis = (Map<?, ?>) ((Map<?, ?>) macros.first()).get('analysis')
+        assert analysis.get('hasConditionalLogic') == true
+        assert ((Map<?, ?>) analysis.get('documentedHeader')).get('Ticket') == 'DOC-21'
+
+        String body = '{"format":"md","marks":[{"macro":"alpha","needed":true},{"macro":"beta","needed":true}]}'
+        RestFixture.Reply assessed = request(post, fixture, [:], body, components)
+        assert assessed.status() == 200 && assessed.type() == 'text/markdown; charset=utf-8'
+        assert assessed.entity().toString().contains('All 2 macros were marked as still needed.')
+        assert assessed.entity().toString().contains('#end\n```')
+
+        RestFixture.Reply inventory = request(get, fixture, [format: 'html', analyze: 'true', template: 'false'], '', components)
+        assert inventory.status() == 200
+        assert inventory.entity().toString().contains('name="macro.0" value="alpha"')
+        assert inventory.entity().toString().contains('name="macro.1" value="beta"')
+        assert inventory.entity().toString().contains('template not requested (template=false)')
+        assert !inventory.entity().toString().contains('no template recorded')
+        assert inventory.entity().toString().contains('2 method calls')
+
+        store.configs.put('legacy', config('legacy', 'Before migration', null))
+        RestFixture.Reply missingTemplate = request(get, fixture, [format: 'html', name: 'legacy'], '', components)
+        assert missingTemplate.status() == 200
+        assert missingTemplate.entity().toString().contains('Before migration')
+        assert missingTemplate.entity().toString().contains('no template recorded')
+        assert !missingTemplate.entity().toString().contains('template not requested (template=false)')
+
+        Store partial = new Store(failFirstRead: true)
+        partial.configs.put('alpha', store.configs.get('alpha'))
+        components.library = new UserMacroLibrary(partial, null, null)
+        RestFixture.Reply incomplete = request(get, fixture, [format: 'md'], '', components)
+        assert incomplete.status() == 200
+        assert incomplete.entity().toString().contains('1 of 1 macros were NOT assessed')
+        assert incomplete.entity().toString().contains('### Warning: incomplete read')
+        assert incomplete.entity().toString().contains('This list is therefore NOT evidence of completeness.')
+        assert incomplete.entity().toString().contains('1. alpha')
+        assert partial.individualReads == ['alpha']
     }
 
     private static UserMacroConfig config(String name, String title, String template) {

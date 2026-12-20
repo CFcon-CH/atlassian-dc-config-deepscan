@@ -236,6 +236,7 @@ final class SpaceConfigPlatformSuite {
         lookAndFeelReportsStoredOverrides(endpoint, fixture, 'global', '{"colours":{"topbar":"#123456"}}')
         sectionAcquisitionFailuresDoNotEraseStoredProperties(endpoint, fixture)
         rejectedExportsDoNotResolveWriteServices(endpoint, fixture)
+        unavailableExportServicesPreventWriting(endpoint, fixture)
         println "SpaceConfig GET and POST behavior passed (${namespace})"
     }
 
@@ -1169,7 +1170,10 @@ final class SpaceConfigPlatformSuite {
         }
     }
 
-    enum InvalidDestination { OTHER_SPACE_PARENT, MANUAL_PAGE, UNREADABLE_PAGE }
+    enum InvalidDestination {
+        OTHER_SPACE_PARENT, MISSING_SPACE, UNREADABLE_SPACE, MISSING_PARENT, UNREADABLE_PARENT,
+        UNREADABLE_LOOKUP, MANUAL_PAGE, UNREADABLE_PAGE
+    }
 
     private static void detailExportRefusesUnverifiedDestination(CustomEndpointDelegate endpoint, RestFixture fixture) {
         for (InvalidDestination failure : InvalidDestination.values()) {
@@ -1178,19 +1182,30 @@ final class SpaceConfigPlatformSuite {
             Space space = new Space('DOC')
             Page manual = page(73L, 'DOC', 'Snapshot')
             manual.setBodyAsString('<p>Existing author text must survive.</p>')
+            boolean byId = failure in [InvalidDestination.OTHER_SPACE_PARENT, InvalidDestination.MISSING_PARENT,
+                InvalidDestination.UNREADABLE_PARENT]
             PageService pages = [getIdPageLocator: { long id ->
-                assert transaction.active && failure == InvalidDestination.OTHER_SPACE_PARENT && id == 74L
+                assert transaction.active && byId && id == 74L
                 reads.add('parent')
-                return { -> page(74L, 'OTHER', 'Unrelated overview') } as PageLocator
+                return { ->
+                    if (failure == InvalidDestination.UNREADABLE_PARENT) throw new IllegalStateException('parent read unavailable')
+                    return failure == InvalidDestination.MISSING_PARENT ? null : page(74L, 'OTHER', 'Unrelated overview')
+                } as PageLocator
             }, getTitleAndSpaceKeyPageLocator: { String key, String title ->
                 assert transaction.active && key == 'DOC' && title == 'Snapshot'
                 reads.add('detail')
-                return { -> failure == InvalidDestination.UNREADABLE_PAGE ? new UnreadableDetailPage() : manual } as PageLocator
+                return { ->
+                    if (failure == InvalidDestination.UNREADABLE_LOOKUP) throw new IllegalStateException('detail lookup unavailable')
+                    return failure == InvalidDestination.UNREADABLE_PAGE ? new UnreadableDetailPage() : manual
+                } as PageLocator
             }] as PageService
             SpaceService spaces = [getKeySpaceLocator: { String key ->
                 assert transaction.active && key == 'DOC'
                 reads.add('space')
-                return { -> space } as SpaceLocator
+                return { ->
+                    if (failure == InvalidDestination.UNREADABLE_SPACE) throw new IllegalStateException('space read unavailable')
+                    return failure == InvalidDestination.MISSING_SPACE ? null : space
+                } as SpaceLocator
             }] as SpaceService
             PageManager noWrites = [saveContentEntity: { Object... ignored ->
                 throw new AssertionError('An unverified destination must not be written')
@@ -1200,22 +1215,33 @@ final class SpaceConfigPlatformSuite {
             components.values.put(SpaceService, spaces)
             components.values.put(PageManager, noWrites)
             components.values.put(TransactionTemplate, transaction)
-            boolean foreignParent = failure == InvalidDestination.OTHER_SPACE_PARENT
-            String parent = foreignParent ? '"parentPageId":"74",' : '"parentTitle":"New overview",'
+            String parent = byId ? '"parentPageId":"74",' : '"parentTitle":"New overview",'
             String request = '{"spaceKey":"DOC","title":"Snapshot",' + parent +
                 '"space":{"key":"DOC"},"sections":[{"kind":"details","label":"Details","children":[]}]}'
-            Map<?, ?> refusal = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), foreignParent ? 400 : 409)
+            int status = failure in [InvalidDestination.OTHER_SPACE_PARENT, InvalidDestination.MISSING_PARENT,
+                InvalidDestination.MISSING_SPACE] ? 400 :
+                failure in [InvalidDestination.UNREADABLE_PARENT, InvalidDestination.UNREADABLE_SPACE] ? 500 : 409
+            Map<?, ?> refusal = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), status)
             assert refusal.get('ok') == false && refusal.get('written') == false
             assert !refusal.containsKey('exportLog') && !components.requested.contains(PluginSettingsFactory)
             assert transaction.committed == 0 && transaction.rejected == 1
-            if (foreignParent) {
+            if (byId) {
                 assert reads == ['space', 'parent'] && refusal.get('stage') == 'validate'
-                assert refusal.get('error').toString().contains('sits in space "OTHER", not in "DOC"')
+                String expected = failure == InvalidDestination.MISSING_PARENT ? 'There is no page with the ID 74' :
+                    failure == InvalidDestination.UNREADABLE_PARENT ? 'parent read unavailable' : 'sits in space "OTHER", not in "DOC"'
+                assert refusal.get('error').toString().contains(expected)
+            } else if (failure in [InvalidDestination.MISSING_SPACE, InvalidDestination.UNREADABLE_SPACE]) {
+                assert reads == ['space'] && refusal.get('stage') == 'validate'
+                String expected = failure == InvalidDestination.MISSING_SPACE ? 'There is no space with the key "DOC"' :
+                    'space read unavailable'
+                assert refusal.get('error').toString().contains(expected)
             } else {
                 // The operator's typed parent must not even be looked up after a failed remark read.
                 assert reads == ['space', 'detail'] && refusal.get('stage') == 'read'
                 if (failure == InvalidDestination.UNREADABLE_PAGE) {
                     assert refusal.get('error').toString().contains('fixture detail body unavailable')
+                } else if (failure == InvalidDestination.UNREADABLE_LOOKUP) {
+                    assert refusal.get('error').toString().contains('detail lookup unavailable')
                 } else {
                     assert manual.bodyAsString == '<p>Existing author text must survive.</p>'
                 }
@@ -2637,6 +2663,57 @@ final class SpaceConfigPlatformSuite {
         assert noSpaces.get('error').toString().contains('None of the selected spaces was found: GONE')
         assert !missing.requested.contains(TransactionTemplate)
         assertFinished(read)
+    }
+
+    private static void unavailableExportServicesPreventWriting(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        String detail = '{"spaceKey":"DOC","title":"Snapshot","sections":[{"kind":"spaceIdentity","label":"Identity"}]}'
+        String minimal = '{"action":"minimal","spaceKey":"DOC","parentPageId":"42","keys":["DOC"]}'
+        List<Class<?>> types = [PageManager, PageService, SpaceService]
+        // None of these methods may be reached before all the acquisitions succeed.
+        Map<Class<?>, Object> dependencies = new LinkedHashMap<Class<?>, Object>()
+        dependencies.put(PageManager, [saveContentEntity: { Object page, Object context ->
+            throw new AssertionError('Refused request must not save a page')
+        }] as PageManager)
+        dependencies.put(PageService, [getIdPageLocator: { long id ->
+            throw new AssertionError('Refused request must not resolve a destination page')
+        }] as PageService)
+        dependencies.put(SpaceService, [getKeySpaceLocator: { String key ->
+            throw new AssertionError('Refused request must not resolve the destination space')
+        }] as SpaceService)
+
+        for (Class<?> missing : types) {
+            Components components = new Components()
+            components.values.putAll(dependencies)
+            components.values.remove(missing)
+            Map<?, ?> noDetail = json(sendRequest(endpoint, fixture, 'POST', [:], detail, components), 500)
+            assert noDetail.get('stage') == 'validate' && noDetail.get('written') == false
+            assert noDetail.get('error') == "A required Confluence component could not be resolved (${missing.simpleName}).".toString()
+            assert components.requested == types
+            components.requested.clear()
+            Map<?, ?> noMinimal = json(sendRequest(endpoint, fixture, 'POST', [:], minimal, components), 500)
+            assert noMinimal.get('stage') == 'minimal' && noMinimal.get('written') == false
+            assert noMinimal.get('error') == 'A required Confluence component could not be resolved.'
+            assert components.requested == types
+        }
+
+        Components unavailable = new Components()
+        unavailable.values.putAll(dependencies)
+        unavailable.failures.put(PageService, new IllegalStateException('fixture page service unavailable'))
+        for (String body : [detail, minimal]) {
+            unavailable.requested.clear()
+            Map<?, ?> failure = json(sendRequest(endpoint, fixture, 'POST', [:], body, unavailable), 500)
+            assert failure.get('stage') == (body == detail ? 'validate' : 'minimal')
+            assert failure.get('written') == false
+            assert failure.get('error').toString().contains('fixture page service unavailable')
+            assert unavailable.requested == [PageManager, PageService]
+        }
+
+        Components noDatabase = new Components()
+        noDatabase.values.putAll(dependencies)
+        Map<?, ?> noExecutor = json(sendRequest(endpoint, fixture, 'POST', [:], minimal, noDatabase), 500)
+        assert noExecutor.get('stage') == 'minimal' && noExecutor.get('written') == false
+        assert noExecutor.get('error') == 'The read-only database executor is not available, so no space was read. Nothing is written.'
+        assert !noDatabase.requested.contains(TransactionTemplate)
     }
 
     private static Connection database(boolean seed, String... additional) {

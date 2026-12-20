@@ -108,4 +108,68 @@ assert emptyAudit.coverage.actual == 30L
 Instant upperBound = (Instant) filters.last()[2]
 assert !upperBound.isBefore(started) && !upperBound.isAfter(finished)
 assert filters.last() == [9001L, upperBound.minusSeconds(30L * 86400L), upperBound]
+// A rule edited while the project inventories are read cannot prove a stable snapshot.
+calls.clear()
+ruleService.getRules = { context, project ->
+    assert context.is(tenant)
+    calls << project
+    [rule + [updated: Date.from(now.minusSeconds(project == '101' ? 60 : 0))]]
+}
+def drift = provider.readRules(scope)
+assert calls == ['101', '102']
+assert drift.state == ReadState.INCOMPLETE && drift.reason.contains('Revision')
+assert drift.value.collect { [it.ruleId, it.revision] } == [[9001L, now.toString()]]
+
+// The cross-project cap is separate from the limit on a single project response.
+def ruleBatch = { long first, long last -> (first..last).collect { rule + [id: it] } }
+[[501, false], [500, true]].each { int firstPageSize, boolean splitAcrossProjects ->
+    calls.clear()
+    ruleService.getRules = { context, project ->
+        assert context.is(tenant)
+        calls << project
+        if (project == '101') return ruleBatch(1L, firstPageSize)
+        if (project == '102') return splitAcrossProjects ? ruleBatch(501L, 501L) : []
+        assert project == '103' && !splitAcrossProjects
+        return []
+    }
+    def cappedRules = provider.readRules(scope.copyWith(projectIds: [101L, 102L, 103L]))
+    assert cappedRules.state == ReadState.INCOMPLETE && cappedRules.reason.contains('Leselimit')
+    assert cappedRules.value*.ruleId == (1L..500L).toList()
+    // The per-project limit still permits reading another project; the aggregate limit stops the scan.
+    assert calls == (splitAcrossProjects ? ['101', '102'] : ['101', '102', '103'])
+}
+
+// An unbounded retention policy still queries only the requested window.
+auditService.getAuditLogRetentionPeriodDays = { environment ->
+    assert environment == tenant.environment
+    -1L
+}
+auditService.getItems = { context, filter, offset, limit ->
+    assert context.is(tenant) && filter.ruleId == 9001L && offset == 0L
+    [items: [[id: 10L]], total: 1L]
+}
+auditService.getItem = { context, filter, id ->
+    assert context.is(tenant) && filter.ruleId == 9001L && id == 10L
+    Optional.of(detail + [created: Date.from(now.minusSeconds(30L * 86400L)),
+        globalAssociatedItems: [[id: 'automation', typeName: 'AUTOMATION_SYSTEM'], [id: '201', typeName: 'Issue']],
+        componentChanges: [[associatedItems: [offset: 0L, total: 2L,
+            results: [[id: 'actor', typeName: 'USER'], [id: '201', typeName: 'ISSUE']]]]]])
+}
+def inclusive = provider.readAudit(request)
+assert inclusive.complete() && inclusive.coverage.actual == 30L
+assert inclusive.value.collect { [it.ruleId, it.issueId, it.successful] } == [[9001L, 201L, true]]
+assert filters.last() == [9001L, now.minusSeconds(30L * 86400L), now]
+
+auditService.getItem = { context, filter, id ->
+    Optional.of(detail + [created: Date.from(now.minusSeconds(30L * 86400L + 1L))])
+}
+def expired = provider.readAudit(request)
+assert expired.state == ReadState.INCOMPLETE && expired.value.empty
+assert expired.reason.contains('Audit-Zeitfilter nicht eingehalten')
+
+auditService.getAuditLogRetentionPeriodDays = { environment -> -2L }
+auditService.getItems = { context, filter, offset, limit -> assert false: 'Unknown retention must stop the read' }
+def unknownRetention = provider.readAudit(request)
+assert unknownRetention.state == ReadState.FAILED
+assert unknownRetention.reason == 'Automation-Audit konnte nicht gelesen werden (IllegalArgumentException)'
 println 'PASS: live Automation contract assertions'

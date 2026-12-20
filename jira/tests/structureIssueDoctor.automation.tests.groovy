@@ -165,6 +165,9 @@ Map<String, Closure> invalidExports = [
     'component is not an object': { Map exported -> exported.components = ['ill-typed'] },
     'project id is not numeric': { Map exported -> exported.projects[0].projectId = 'missing' },
     'trigger type is blank': { Map exported -> exported.trigger.type = ' ' },
+    'trigger type is not text': { Map exported -> exported.trigger.type = 17 },
+    'components must be a list': { Map exported -> exported.components = [:] },
+    'nested link id is not numeric': { Map exported -> exported.components[0].value.linkTypes = ['not-an-id'] },
     'branch contains an unexpected property': { Map exported -> exported.components[0].unknown = true },
     'branch lacks a required property': { Map exported -> exported.components[0].remove('children') }
 ]
@@ -319,6 +322,26 @@ check('each conflict records both rule revisions',
     [['r-541', 'r-562'], ['r-541', 'r-562']])
 check('clear warnings are ordered by target even if rule action order is reversed',
     matching.findAll(AutomationConflictType.CLEAR_ON_EMPTY)*.target, ['field:parent', 'link:900'])
+
+AutomationAnalysis separateProjects = analyzer.analyze(ReadResult.complete([
+    writerA, writerB.copyWith(projectIds: [102L])
+]), fullEmptyAudit, context.copyWith(scope: selectedScope.copyWith(projectIds: [101L, 102L])))
+check('two projects in the report do not make their project-local rule writes compete',
+    [separateProjects.rules*.ruleId, separateProjects.findAll(AutomationConflictType.MULTIPLE_WRITERS)],
+    [[541L, 562L], []])
+
+AutomationAnalysis globalAndLocal = analyzer.analyze(ReadResult.complete([
+    writerA, writerB.copyWith(projectIds: null, issueTypeIds: null, sourcesByTarget: null)
+]), fullEmptyAudit, context)
+check('a global rule competes with the local writer',
+    globalAndLocal.findAll(AutomationConflictType.MULTIPLE_WRITERS)*.ruleIds, [[541L, 562L]])
+check('a missing source set is distinct from the local rule source',
+    globalAndLocal.findAll(AutomationConflictType.CONFLICTING_SOURCES)*.target, ['field:parent'])
+
+AutomationAnalysis emptyLevel = analyzer.analyze(ReadResult.complete([invalidTypeWriter]), fullEmptyAudit,
+    context.copyWith(hierarchy: hierarchy.copyWith(levels: [hierarchy.levels[0].copyWith(issueTypeIds: [])])))
+check('a hierarchy level without assignments does not validate a rule target',
+    emptyLevel.findAll(AutomationConflictType.INVALID_TARGET_LEVEL)*.target, ['field:parent'])
 
 Set<String> providerMethods = JsonAutomationProvider.declaredMethods*.name as Set<String>
 ok('JSON provider exposes readRules', providerMethods.contains('readRules'))

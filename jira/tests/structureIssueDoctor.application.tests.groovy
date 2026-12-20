@@ -193,6 +193,23 @@ currentSnapshot = snapshotFor('r2')
 def stale = application.plan(selected)
 ok('stale snapshot rejected', stale.blockers.contains('stale-snapshot'))
 
+// Refreshing an identical snapshot at capacity must not evict an unrelated analysis.
+def boundedRequest = new AnalyzeRequest(structureId: 9L, requestedAuditDays: 30,
+    ruleExportRef: 'rules-upload-1', auditExportRef: 'audit-upload-1')
+List<String> stored = (1..100).collect { int number ->
+    currentSnapshot = snapshotFor('bounded-' + number)
+    application.analyze(boundedRequest).snapshotId
+}
+check('each saved evidence revision has a distinct snapshot ID', stored.toSet().size(), 100)
+check('the previous snapshot is no longer selectable', application.plan(selected).blockers, ['unknown-snapshot'])
+check('a repeated submission refreshes the same snapshot ID', application.analyze(boundedRequest).snapshotId, stored.last())
+ok('the oldest retained snapshot is not evicted by that refresh', application.analysis(stored.first()) != null)
+currentSnapshot = snapshotFor('bounded-101')
+def nextSnapshot = application.analyze(boundedRequest)
+check('a new revision at capacity evicts only the oldest saved snapshot',
+    [application.analysis(stored.first()), application.analysis(stored[1])?.snapshotId,
+        application.analysis(nextSnapshot.snapshotId)?.snapshotId], [null, stored[1], nextSnapshot.snapshotId])
+
 boolean extraKeyRejected = false
 try {
     DoctorApplication.parsePlanRequest([

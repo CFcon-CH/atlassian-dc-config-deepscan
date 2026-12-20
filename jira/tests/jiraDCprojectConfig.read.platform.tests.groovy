@@ -1,3 +1,12 @@
+import com.atlassian.applinks.api.ApplicationId
+import com.atlassian.applinks.api.ApplicationLink
+import com.atlassian.applinks.api.ApplicationLinkRequest
+import com.atlassian.applinks.api.ApplicationLinkRequestFactory
+import com.atlassian.applinks.api.ApplicationLinkService
+import com.atlassian.applinks.api.ApplicationType
+import com.atlassian.applinks.api.CredentialsRequiredException
+import com.atlassian.applinks.api.application.confluence.ConfluenceApplicationType
+import com.atlassian.applinks.api.application.jira.JiraApplicationType
 import com.atlassian.jira.application.ApplicationRoleManager
 import com.atlassian.jira.avatar.Avatar
 import com.atlassian.jira.bc.project.component.ProjectComponent
@@ -96,6 +105,9 @@ import com.opensymphony.workflow.loader.ResultDescriptor
 import com.opensymphony.workflow.loader.StepDescriptor
 import com.opensymphony.workflow.loader.ValidatorDescriptor
 import com.opensymphony.workflow.loader.WorkflowDescriptor
+import com.atlassian.sal.api.net.Request.MethodType
+import com.atlassian.sal.api.net.ResponseException
+import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import groovy.transform.TypeChecked
 import io.atlassian.fugue.Option as RegistryOption
@@ -105,6 +117,155 @@ import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import java.util.function.BiFunction
+
+/*
+ * Confluence application link transport
+ * AppLinks and SAL are real Jira ABI classes. Only the remote exchange is scripted.
+ */
+@TypeChecked
+final class ExportWire extends ComponentLocator {
+    static final String TARGET = '11000000-0000-4000-8000-000000000001'
+    static final String OTHER = '11000000-0000-4000-8000-000000000002'
+    static final URI DISPLAY = URI.create('https://docs.example.invalid/wiki/')
+    private final JiraProjectRead calls = new JiraProjectRead()
+    private final JiraProjectRead requests = new JiraProjectRead()
+    final JiraProjectRead jira = new JiraProjectRead()
+    final ApplicationLinkRequestFactory factory = requests.proxy(ApplicationLinkRequestFactory)
+    private final ApplicationLinkService service = calls.proxy(ApplicationLinkService)
+    private final RestFixture rest
+    private final CustomEndpointDelegate endpoint
+    Object serviceResult = service
+
+    ExportWire(RestFixture rest, CustomEndpointDelegate endpoint) {
+        this.rest = rest
+        this.endpoint = endpoint
+    }
+
+    @Override
+    protected <T> T getComponentInternal(Class<T> api) {
+        assert api == ApplicationLinkService: api
+        if (serviceResult instanceof RuntimeException) throw (RuntimeException) serviceResult
+        return api.cast(serviceResult)
+    }
+
+    @Override
+    protected <T> T getComponentInternal(Class<T> api, String key) {
+        throw new AssertionError((Object) "Unexpected keyed component lookup: ${api.name}/${key}")
+    }
+
+    @Override
+    protected <T> Collection<T> getComponentsInternal(Class<T> api) {
+        throw new AssertionError((Object) "Unexpected component collection: ${api.name}")
+    }
+
+    void untyped(List<ApplicationLink> links, Object primary = null) {
+        // An empty typed registry (e.g. an OSGi classloader mismatch) must fall back to the full list.
+        calls.expectMatching('ApplicationLinkService.getApplicationLinks', ExportWire.&typeArgument, Collections.emptyList())
+        calls.expectMatching('ApplicationLinkService.getPrimaryApplicationLink', ExportWire.&typeArgument, primary)
+        calls.expect('ApplicationLinkService.getApplicationLinks', [], links)
+    }
+
+    private static boolean typeArgument(List<?> args) {
+        return args.size() == 1 && args.first() instanceof Class
+    }
+
+    void brokenListing() {
+        calls.expectMatching('ApplicationLinkService.getApplicationLinks', ExportWire.&typeArgument, Collections.emptyList())
+        calls.expectMatching('ApplicationLinkService.getPrimaryApplicationLink', ExportWire.&typeArgument, null)
+        calls.expect('ApplicationLinkService.getApplicationLinks', [], new IllegalStateException('registry offline'))
+    }
+
+    void target() {
+        untyped([link(TARGET, 'Documentation', factory, true)])
+    }
+
+    static ApplicationLink link(String id, Object name, Object factory, boolean primary = false,
+                                Object display = DISPLAY, Object rpc = DISPLAY,
+                                ApplicationType type = new FixtureConfluenceType()) {
+        Map<String, Object> answers = [getId: new ApplicationId(id), getName: name,
+            createAuthenticatedRequestFactory: factory, getDisplayUrl: display, getRpcUrl: rpc,
+            isPrimary: primary, getType: type] as Map<String, Object>
+        InvocationHandler handler = { Object proxy, Method method, Object[] args ->
+            assert !args && answers.containsKey(method.name): method
+            Object value = answers.get(method.name)
+            if (value instanceof Throwable) throw (Throwable) value
+            return value
+        } as InvocationHandler
+        return ApplicationLink.cast(Proxy.newProxyInstance(ApplicationLink.classLoader, [ApplicationLink] as Class[], handler))
+    }
+
+    void get(String path, Object response) {
+        exchange(MethodType.GET, path, null, response)
+    }
+
+    void readBack(String path, Closure<String> response) {
+        exchange(MethodType.GET, path, null, response)
+    }
+
+    void post(String path, Closure<?> verify, Object response) {
+        exchange(MethodType.POST, path, verify, response)
+    }
+
+    void put(String path, Closure<?> verify, Object response) {
+        exchange(MethodType.PUT, path, verify, response)
+    }
+
+    void requireCredentials(String path) {
+        requests.expect('ApplicationLinkRequestFactory.createRequest', [MethodType.GET, path],
+            new CredentialsRequiredException(factory, 'authorisation needed'))
+    }
+
+    private void exchange(MethodType verb, String path, Closure<?> verify, Object response) {
+        ApplicationLinkRequest request = requests.proxy(ApplicationLinkRequest)
+        requests.expect('ApplicationLinkRequestFactory.createRequest', [verb, path], request)
+        requests.expect('Request.addHeader', ['Accept', 'application/json'], request)
+        requests.expect('Request.setConnectionTimeout', [10000], request)
+        requests.expect('Request.setSoTimeout', [120000], request)
+        if (verify != null) {
+            requests.expect('Request.addHeader', ['Content-Type', 'application/json'], request)
+            requests.expectMatching('Request.setRequestBody', { List<?> args ->
+                verify.call(new JsonSlurper().parseText((String) args.first()))
+                return true
+            }, request)
+        }
+        Object result = response instanceof Map || response instanceof List ? JsonOutput.toJson(response) : response
+        requests.expect('Request.execute', [], result)
+    }
+
+    Map send(Map payload, int status = 200) {
+        assert !ComponentLocator.isInitialized()
+        ComponentLocator.setComponentLocator(this)
+        ComponentAccessor.Worker previous = ComponentAccessor.initialiseWorker(jira.proxy(ComponentAccessor.Worker))
+        try (AutoCloseable fixture = rest.install()) {
+            Object response = endpoint.route('projectConfig', 'POST')
+                .dispatch(rest.query(Collections.emptyMap()), JsonOutput.toJson(payload), null)
+            assert rest.responseType().isInstance(response)
+            RestFixture.Reply reply = rest.snapshot(response)
+            assert reply.type().startsWith('application/json')
+            Map result = (Map) new JsonSlurper().parseText(reply.entity().toString())
+            assert reply.status() == status: result
+            return result
+        } finally {
+            ComponentAccessor.initialiseWorker(previous)
+            ComponentLocator.setComponentLocator(null)
+            calls.assertSettled()
+            requests.assertSettled()
+            jira.assertSettled()
+        }
+    }
+}
+
+@TypeChecked
+final class FixtureConfluenceType implements ConfluenceApplicationType {
+    String getI18nKey() { 'applinks.confluence' }
+    URI getIconUrl() { URI.create('/images/confluence.png') }
+}
+
+@TypeChecked
+final class FixtureJiraType implements JiraApplicationType {
+    String getI18nKey() { 'applinks.jira' }
+    URI getIconUrl() { URI.create('/images/jira.png') }
+}
 
 /** Jira supplies the interfaces and ComponentAccessor; only the worker's answers are scripted. */
 @TypeChecked
@@ -142,12 +303,14 @@ final class JiraProjectRead implements InvocationHandler {
         List<?> actual = args == null ? Collections.emptyList() : Arrays.asList(args)
         Step next = pending.peekFirst()
         if (next == null || next.method != operation || !next.matches.call(actual)) {
-            String observed = operation + actual.collect { Object arg -> arg instanceof Class ? ((Class) arg).name : arg?.getClass()?.simpleName }
-            unexpected.add(observed)
-            throw new AssertionError((Object) ("Unexpected Jira call: ${observed}; expected ${next?.method}".toString()))
+            String observed = operation + actual.collect { Object arg -> arg instanceof Class ? ((Class) arg).getName() : arg?.getClass()?.getSimpleName() }
+            String mismatch = "Unexpected Jira call: ${observed}; expected ${next?.method}".toString()
+            unexpected.add(mismatch)
+            throw new AssertionError((Object) mismatch)
         }
         pending.removeFirst()
         if (next.result instanceof Throwable) throw (Throwable) next.result
+        if (operation == 'Request.execute' && next.result instanceof Closure) return ((Closure) next.result).call()
         return next.result
     }
 
@@ -166,6 +329,384 @@ final class JiraProjectRead implements InvocationHandler {
             expect('BuildUtilsInfo.getCurrentBuildNumber', [], 'fixture-build')
         }
         expect('Worker.getComponent', [ProjectManager], proxy(ProjectManager))
+    }
+}
+
+@TypeChecked
+final class JiraProjectExport {
+    private static final String TARGET = ExportWire.TARGET
+    private static final String SPACE = 'DOC'
+    private static final String CONTENT = '/rest/api/content'
+    private static final String SPACES = '/rest/api/space?status=current&limit=200&start='
+    private static final String CHILDREN = CONTENT + '/20/child/page?limit=25&start='
+    private static final String LOOKUP = CONTENT + '?type=page&spaceKey=DOC&title='
+    private static final String DETAIL_LOOKUP = LOOKUP + 'Project+export&expand=body.storage,version,ancestors&limit=2'
+    private static final String PARENT_LOOKUP = LOOKUP + 'Team+overview&limit=2'
+    private static final String PARENT = CONTENT + '/20?expand=space'
+    private static final String DETAIL_VERIFY = CONTENT + '/21?expand=version,ancestors'
+    private static final String ORIGINAL = '<p>Keep the introduction &amp; notes.</p>'
+
+    static void run(RestFixture rest, CustomEndpointDelegate script) {
+        links(rest, script)
+        spaces(rest, script)
+        pages(rest, script)
+        String storage = detailWrites(rest, script)
+        writeRefusals(rest, script)
+        rebuild(rest, script, storage)
+        minimal(rest, script)
+    }
+
+    private static Map stage(String action, Map fields = [:]) {
+        return [action: action, applicationLinkId: TARGET] + fields
+    }
+
+    private static void refused(Map reply, String stage, String error) {
+        assert reply.get('ok') == false && reply.get('written') == false
+        assert reply.get('stage') == stage
+        assert reply.get('error').toString().contains(error): reply
+    }
+
+    private static void links(RestFixture rest, CustomEndpointDelegate script) {
+        ExportWire wire = new ExportWire(rest, script)
+        ApplicationLink primary = ExportWire.link(TARGET, 'Zulu', wire.factory, true)
+        ApplicationLink alpha = ExportWire.link(ExportWire.OTHER, 'Alpha', null)
+        ApplicationLink fallback = ExportWire.link('11000000-0000-4000-8000-000000000003',
+            new IllegalStateException('name unreadable'), null, false, new IllegalStateException('URL unreadable'))
+        ApplicationLink unrelated = ExportWire.link('11000000-0000-4000-8000-000000000004', 'Other product', null,
+            false, ExportWire.DISPLAY, ExportWire.DISPLAY, new FixtureJiraType())
+        wire.untyped([fallback, unrelated, alpha, primary], new IllegalStateException('primary not indexed'))
+        Map reply = wire.send(stage('links'))
+        assert reply.get('ok') == true && reply.get('typedLookup') == false
+        List<Map> rows = (List<Map>) reply.get('links')
+        assert rows.collect { Map row -> row.get('name') } == ['Zulu', 'Alpha', 'Confluence']
+        assert rows.collect { Map row -> row.get('primary') } == [true, false, false]
+        assert rows.first().get('displayUrl') == ExportWire.DISPLAY.toString()
+        assert rows.last().get('displayUrl') == null
+
+        wire = new ExportWire(rest, script)
+        wire.untyped(Collections.emptyList())
+        refused(wire.send(stage('links'), 500), 'link', 'Seen: 0 application link(s), type(s): none')
+        wire = new ExportWire(rest, script)
+        wire.brokenListing()
+        refused(wire.send(stage('links'), 500), 'link', 'could not be listed')
+        for (Object failure : [null, new IllegalStateException('locator unavailable')]) {
+            wire = new ExportWire(rest, script)
+            wire.serviceResult = failure
+            refused(wire.send(stage('links'), 500), 'link', failure == null ? 'not available' : 'could not be read')
+        }
+        for (String id : ['', ExportWire.OTHER]) {
+            wire = new ExportWire(rest, script)
+            wire.target()
+            refused(wire.send(stage('spaces', [applicationLinkId: id]), 500), 'link',
+                id.isEmpty() ? 'No target Confluence' : 'not among this instance')
+        }
+        for (Object failure : [null, new IllegalStateException('factory offline')]) {
+            wire = new ExportWire(rest, script)
+            ApplicationLink unavailable = ExportWire.link(TARGET, 'Documentation', failure)
+            wire.untyped([unavailable])
+            refused(wire.send(stage('spaces'), 500), 'link', 'did not hand out an authenticated request factory')
+        }
+    }
+
+    private static void spaces(RestFixture rest, CustomEndpointDelegate script) {
+        ExportWire wire = new ExportWire(rest, script)
+        wire.target()
+        wire.get(SPACES + '0', [results: [[key: 'ZZ', name: 'Zulu'], [key: 'AB', name: 'Same']], _links: [next: '/next']])
+        wire.get(SPACES + '2', [results: [[key: 'AB', name: 'duplicate'], [key: 'AA', name: 'same'], [key: 'BA']]])
+        Map result = wire.send(stage('spaces'))
+        assert result.get('spaces') == [[key: 'BA', name: 'BA'], [key: 'AA', name: 'same'],
+            [key: 'AB', name: 'Same'], [key: 'ZZ', name: 'Zulu']]
+        assert result.get('truncated') == false
+
+        wire = new ExportWire(rest, script)
+        wire.target()
+        for (int i = 0; i < 20; i++) {
+            wire.get(SPACES + i, [results: [[key: 'DOC' + i]], _links: [next: '/next']])
+        }
+        result = wire.send(stage('spaces'))
+        assert result.get('truncated') == true && ((List) result.get('spaces')).size() == 20
+
+        wire = new ExportWire(rest, script)
+        wire.target()
+        wire.get(SPACES + '0', [results: []])
+        refused(wire.send(stage('spaces'), 500), 'spaces', 'returned no space this user may see')
+
+        List<Object> responses = [' ', '<html>not JSON</html>', [], [statusCode: 403, message: 'Denied'],
+            new ResponseException('HTTP 401'), new ResponseException('offline')]
+        List<String> errors = ['empty response', 'not JSON', 'not an object', 'HTTP 403: Denied',
+            'check that this user exists', 'offline']
+        for (int i = 0; i < responses.size(); i++) {
+            wire = new ExportWire(rest, script)
+            wire.target()
+            wire.get(SPACES + '0', responses.get(i))
+            refused(wire.send(stage('spaces'), 500), 'spaces', errors.get(i))
+        }
+        wire = new ExportWire(rest, script)
+        wire.target()
+        wire.requireCredentials(SPACES + '0')
+        refused(wire.send(stage('spaces'), 500), 'spaces', 'has not authorised')
+    }
+
+    private static void pages(RestFixture rest, CustomEndpointDelegate script) {
+        for (Map input : [[query: 'road', message: 'No space'], [spaceKey: SPACE, query: 'r', message: 'Type at least'],
+                         [spaceKey: 'BAD KEY', query: 'road', message: 'cannot be searched'],
+                         [spaceKey: SPACE, query: '*?~', message: 'nothing that can be searched']]) {
+            ExportWire wire = new ExportWire(rest, script)
+            wire.target()
+            int status = !input.containsKey('spaceKey') || input.get('query') == 'r' ? 400 : 500
+            refused(wire.send(stage('pages', input), status), 'pages', (String) input.get('message'))
+        }
+        String search = CONTENT + '/search?limit=25&cql=' +
+            URLEncoder.encode('type=page and space="~team" and title~"road*"', 'UTF-8')
+        ExportWire wire = new ExportWire(rest, script)
+        wire.target()
+        wire.get(search, [results: [[id: '31', title: 'Roadmap Z'], [id: '21', title: 'Roadmap A']], _links: [next: '/next']])
+        Map reply = wire.send(stage('pages', [spaceKey: '~team', query: 'road']))
+        assert reply.get('pages') == [[id: '21', title: 'Roadmap A'], [id: '31', title: 'Roadmap Z']]
+        assert reply.get('truncated') == true && reply.get('spaceKey') == '~team'
+        wire = new ExportWire(rest, script)
+        wire.target()
+        wire.get(search, [statusCode: 503, message: 'index unavailable'])
+        refused(wire.send(stage('pages', [spaceKey: '~team', query: 'road']), 500), 'pages', 'index unavailable')
+    }
+
+    private static Map detail(Map options = [:]) {
+        return [applicationLinkId: TARGET, spaceKey: SPACE, title: 'Project export', project: [key: 'DEV', name: 'Delivery'],
+            sections: [[kind: 'projectDetails', label: 'Details', children: [[kind: 'projectField', label: 'Status', value: 'Current']]]]] + options
+    }
+
+    private static Map page(String id, String title, int version = 1, String storage = ORIGINAL, String space = SPACE) {
+        return [id: id, type: 'page', title: title, space: [key: space], version: [number: version],
+            body: [storage: [value: storage, representation: 'storage']]]
+    }
+
+    private static String overview(String id) {
+        return CONTENT + '/' + id + '?expand=body.storage,version,space'
+    }
+
+    private static void assertDetailBody(Map body) {
+        assert body.get('type') == 'page' && body.get('title') == 'Project export' && body.get('space') == [key: SPACE]
+        Map storage = (Map) ((Map) body.get('body')).get('storage')
+        assert storage.get('representation') == 'storage'
+        assert storage.get('value').toString().contains('Current')
+    }
+
+    private static String detailWrites(RestFixture rest, CustomEndpointDelegate script) {
+        ExportWire wire = new ExportWire(rest, script)
+        wire.target()
+        wire.get(DETAIL_LOOKUP, [results: []])
+        wire.get(PARENT_LOOKUP, [results: []])
+        wire.post(CONTENT, { Map body ->
+            assert body.get('type') == 'page' && body.get('title') == 'Team overview'
+            assert body.get('space') == [key: SPACE] && !body.containsKey('ancestors')
+            assert ((Map) body.get('body')).containsKey('storage')
+        }, [id: '20'])
+        Map<String, String> saved = [:]
+        wire.post(CONTENT, { Map body ->
+            assertDetailBody(body)
+            assert body.get('ancestors') == [[id: '20']] && !body.containsKey('version')
+            saved.put('detail', storageOf(body))
+        }, [id: '21'])
+        wire.get(DETAIL_VERIFY, [id: '21', ancestors: [[id: '20']], version: [number: 1]])
+        wire.get(overview('20'), page('20', 'Team overview'))
+        expectOverviewSave(wire, saved, 'Project export')
+        expectMissingLog(wire)
+        Map result = wire.send(detail([parentTitle: 'Team overview']))
+        assert result.get('ok') == true && result.get('written') == true && result.get('action') == 'created'
+        assert result.get('pageId') == '21' && result.get('pageVersion') == 1 && result.get('parentAction') == 'created'
+        assert result.get('parentApplied') == 'true'
+        assert result.get('parentPageUrl') == 'https://docs.example.invalid/wiki/pages/viewpage.action?pageId=20'
+        assert ((Map) result.get('overview')).get('state') == 'updated'
+        assert ((Map) result.get('exportLog')).get('state') == 'failed'
+
+        wire = new ExportWire(rest, script)
+        wire.untyped([ExportWire.link(TARGET, 'Documentation', wire.factory, true, null)])
+        wire.get(PARENT, page('20', 'Team overview'))
+        wire.get(DETAIL_LOOKUP, [results: [page('21', 'Project export', 6, saved.get('detail')) + [ancestors: [[id: '99']]]]])
+        wire.put(CONTENT + '/21', { Map body ->
+            assertDetailBody(body)
+            assert body.get('id') == '21' && ((Map) body.get('version')).get('number') == 7
+            assert body.get('ancestors') == [[id: '20']]
+        }, [statusCode: 400, message: 'Cannot move'])
+        wire.put(CONTENT + '/21', { Map body ->
+            assertDetailBody(body)
+            assert body.get('id') == '21' && ((Map) body.get('version')).get('number') == 7
+            assert !body.containsKey('ancestors')
+        }, [id: '21'])
+        wire.get(DETAIL_VERIFY, [statusCode: 503, message: 'readback unavailable'])
+        wire.get(overview('20'), [statusCode: 403, message: 'cannot read overview'])
+        expectMissingLog(wire)
+        result = wire.send(detail([parentPageId: '20']))
+        assert result.get('written') == true && result.get('action') == 'updated' && result.get('parentAction') == 'found'
+        assert result.get('pageVersion') == null
+        assert result.get('parentApplied') == 'unknown' && result.get('parentAppliedReason').toString().contains('Cannot move')
+        assert result.get('pageUrl') == 'https://docs.example.invalid/wiki/pages/viewpage.action?pageId=21'
+        assert ((List) result.get('warnings')).any { Object warning -> warning.toString().contains('version number') }
+        assert ((Map) result.get('overview')).get('state') == 'failed'
+        return saved.get('detail')
+    }
+
+    private static void expectMissingLog(ExportWire wire) {
+        wire.jira.expect('Worker.getOSGiComponentInstanceOfType', [PluginSettingsFactory], null)
+        wire.jira.expect('Worker.getComponent', [PluginSettingsFactory], null)
+    }
+
+    private static String storageOf(Map body) {
+        return ((Map) ((Map) body.get('body')).get('storage')).get('value').toString()
+    }
+
+    private static void expectOverviewSave(ExportWire wire, Map<String, String> saved, String writtenTitle) {
+        wire.put(CONTENT + '/20', { Map body ->
+            assert body.get('id') == '20' && body.get('title') == 'Team overview'
+            assert body.get('version') == [number: 2, minorEdit: true] && !body.containsKey('ancestors')
+            String storage = storageOf(body)
+            assert storage.startsWith(ORIGINAL) && storage.contains(writtenTitle)
+            saved.put('overview', storage)
+        }, [id: '20'])
+        // Snapshot at execute time: the expected readback is the actual saved storage.
+        wire.readBack(overview('20'), { -> JsonOutput.toJson(page('20', 'Team overview', 2, saved.get('overview'))) })
+    }
+
+    private static void writeRefusals(RestFixture rest, CustomEndpointDelegate script) {
+        for (Map input : [[spaceKey: '', message: 'No space'], [spaceKey: 'BAD KEY', message: 'cannot be used'],
+                         [title: '', message: 'No page title'], [parentPageId: '20', parentTitle: 'Both', message: 'Exactly one'],
+                         [title: 'x'.repeat(256), message: 'exceeds'], [sections: [], message: 'no configuration sections'],
+                         [project: [:], message: 'names no project']]) {
+            refused(new ExportWire(rest, script).send(detail(input), 400), 'validate', (String) input.get('message'))
+        }
+        List<Map> blocked = [[statusCode: 503, message: 'lookup offline'], [results: [[id: '21', version: [number: 1]]]],
+            [results: [page('21', 'Project export', 1, '<p>Not an export.</p>')]]]
+        for (Map remote : blocked) {
+            ExportWire wire = new ExportWire(rest, script)
+            wire.target()
+            wire.get(DETAIL_LOOKUP, remote)
+            Map result = wire.send(detail([parentTitle: 'Team overview']), 409)
+            assert result.get('written') == false && result.get('stage') == 'read': result
+        }
+        ExportWire wire = new ExportWire(rest, script)
+        wire.target()
+        wire.get(PARENT, page('20', 'Team overview', 1, ORIGINAL, 'OTHER'))
+        refused(wire.send(detail([parentPageId: '20']), 400), 'validate', 'not in "DOC"')
+        wire = new ExportWire(rest, script)
+        wire.target()
+        wire.get(DETAIL_LOOKUP, [results: []])
+        wire.post(CONTENT, { Map body -> assertDetailBody(body) }, [statusCode: 403, message: 'Denied write'])
+        refused(wire.send(detail(), 500), 'write', 'Denied write')
+    }
+
+    private static void rebuild(RestFixture rest, CustomEndpointDelegate script, String detailStorage) {
+        ExportWire wire = new ExportWire(rest, script)
+        wire.target()
+        wire.get(PARENT, page('20', 'Team overview'))
+        wire.get(CHILDREN + '0', [results: [[id: '21', title: 'Offline child'], [id: '22', title: 'Foreign page']], _links: [next: '/next']])
+        wire.get(CHILDREN + '2', [results: [[id: '21', title: 'duplicate'], [id: '23', title: 'Project export'],
+            [id: 'broken', title: 'Missing identity']]])
+        wire.get(overview('21'), [statusCode: 503, message: 'read failed'])
+        wire.get(overview('22'), page('22', 'Foreign page'))
+        wire.get(overview('23'), page('23', 'Project export', 1, detailStorage))
+        wire.get(overview('20'), page('20', 'Team overview'))
+        Map<String, String> saved = [:]
+        expectOverviewSave(wire, saved, 'Project export')
+        Map reply = wire.send(stage('rebuild-overview', [spaceKey: SPACE, parentPageId: '20']))
+        List<Map> rows = (List<Map>) reply.get('pages')
+        assert rows.collect { Map row -> row.get('pageId') } == ['21', '22', '23', '']
+        assert rows.collect { Map row -> row.get('result') } == ['unread', 'skipped', 'added', 'unread']
+        assert reply.get('children') == 4 && reply.get('complete') == false
+
+        wire = new ExportWire(rest, script)
+        wire.target()
+        wire.get(overview('20'), page('20', 'Team overview', 2, saved.get('overview')))
+        reply = wire.send(stage('exported', [spaceKey: SPACE, parentPageId: '20']))
+        assert reply.get('exports') == [[id: '23', title: 'Project export', space: SPACE]]
+        assert reply.get('minimalKeys') == []
+
+        for (Map response : [[statusCode: 403, message: 'denied'], [size: 0], [results: ['not a page']]]) {
+            wire = new ExportWire(rest, script)
+            wire.target()
+            wire.get(PARENT, page('20', 'Team overview'))
+            wire.get(CHILDREN + '0', response)
+            refused(wire.send(stage('rebuild-overview', [spaceKey: SPACE, parentPageId: '20']), 500), 'children', 'not be listed')
+        }
+
+        for (Map input : [[spaceKey: '', parentPageId: '20', message: 'No space'],
+                         [spaceKey: SPACE, parentPageId: 'abc', message: 'not a page ID']]) {
+            for (String action : ['exported', 'rebuild-overview']) {
+                wire = new ExportWire(rest, script)
+                wire.target()
+                refused(wire.send(stage(action, input), 400), action == 'exported' ? 'exported' : 'validate', (String) input.get('message'))
+            }
+        }
+        wire = new ExportWire(rest, script)
+        wire.target()
+        wire.get(overview('20'), page('20', 'Team overview', 1, ORIGINAL, 'OTHER'))
+        refused(wire.send(stage('exported', [spaceKey: SPACE, parentPageId: '20']), 400), 'exported', 'not in "DOC"')
+        wire = new ExportWire(rest, script)
+        wire.target()
+        wire.get(overview('20'), [id: '20', type: 'page'])
+        refused(wire.send(stage('exported', [spaceKey: SPACE, parentPageId: '20']), 500), 'exported', 'failed read')
+    }
+
+    private static void minimal(RestFixture rest, CustomEndpointDelegate script) {
+        for (Map input : [[spaceKey: '', message: 'No space'], [spaceKey: 'BAD KEY', message: 'cannot be used'],
+                         [parentPageId: '', message: 'exactly one'], [keys: [], message: 'project'],
+                         [parentPageId: 'abc', message: 'not a number']]) {
+            ExportWire wire = new ExportWire(rest, script)
+            wire.target()
+            refused(wire.send(stage('minimal', [spaceKey: SPACE, parentPageId: '20', keys: ['DEV']] + input), 400),
+                'minimal', (String) input.get('message'))
+        }
+
+        Map input = stage('minimal', [spaceKey: SPACE, parentPageId: '20', keys: ['DEV', 'GONE']])
+        ExportWire wire = new ExportWire(rest, script)
+        wire.target()
+        wire.get(PARENT, page('20', 'Team overview'))
+        minimalJira(wire.jira)
+        Project project = wire.jira.proxy(Project)
+        wire.jira.expect('ProjectManager.getProjectObjByKeyIgnoreCase', ['DEV'], project)
+        wire.jira.expect('Project.getKey', [], 'DEV')
+        wire.jira.expect('Project.getName', [], 'Delivery & Operations')
+        wire.jira.expect('Project.getProjectLead', [], null)
+        wire.jira.expect('Project.getProjectCategoryObject', [], null)
+        wire.jira.expect('Project.getKey', [], 'DEV')
+        wire.jira.expect('ProjectManager.getProjectObjByKeyIgnoreCase', ['GONE'], null)
+        wire.jira.expect('ProjectManager.getProjectObjects', [], [project])
+        wire.jira.expect('ProjectManager.getArchivedProjects', [], [])
+        wire.jira.expect('Project.getKey', [], 'DEV')
+        wire.jira.expect('Project.getKey', [], 'DEV')
+        wire.jira.expect('Worker.getComponent', [ApplicationProperties], wire.jira.proxy(ApplicationProperties))
+        wire.jira.expect('ApplicationProperties.getJiraBaseUrl', [], 'https://jira.example.invalid/jira')
+        wire.get(overview('20'), page('20', 'Team overview'))
+        Map<String, String> saved = [:]
+        expectOverviewSave(wire, saved, 'Delivery &amp; Operations')
+        Map reply = wire.send(input)
+        assert reply.get('keys') == ['DEV'] && reply.get('missing') == ['GONE'] && reply.get('rows') == 1
+        assert reply.get('parentAction') == 'found' && reply.get('written') == true
+        assert ((Map) reply.get('table')).get('state') == 'updated'
+        assert ((List) reply.get('warnings')).any { Object warning -> warning.toString().contains('Not found, so not written: GONE') }
+
+        wire = new ExportWire(rest, script)
+        wire.target()
+        wire.get(overview('20'), page('20', 'Team overview', 2, saved.get('overview')))
+        reply = wire.send(stage('exported', [spaceKey: SPACE, parentPageId: '20', mode: 'minimal']))
+        assert reply.get('minimalKeys') == ['DEV'] && reply.get('exports') == []
+
+        wire = new ExportWire(rest, script)
+        wire.target()
+        minimalJira(wire.jira)
+        wire.jira.expect('ProjectManager.getProjectObjByKeyIgnoreCase', ['GONE'], null)
+        refused(wire.send(stage('minimal', [spaceKey: SPACE, parentTitle: 'Team overview', keys: ['GONE']]), 404),
+            'minimal', 'None of the selected projects was found: GONE')
+    }
+
+    private static void minimalJira(JiraProjectRead jira) {
+        jira.expect('Worker.getComponent', [ProjectManager], jira.proxy(ProjectManager))
+        jira.expect('Worker.getComponent', [ProjectRoleManager], null)
+        jira.expect('Worker.getComponent', [IssueManager], null)
+        jira.expect('Worker.getComponent', [SearchService], null)
+        jira.expect('Worker.getComponent', [JiraAuthenticationContext], jira.proxy(JiraAuthenticationContext))
+        jira.expect('JiraAuthenticationContext.getLoggedInUser', [], null)
+        jira.expect('Worker.getComponent', [PluginMetadataManager], null)
+        jira.expect('Worker.getComponent', [PluginAccessor], null)
     }
 }
 
@@ -195,6 +736,7 @@ final class ProjectConfigPlatformSuite {
         assert script.route('projectConfig', 'GET').handler.maximumNumberOfParameters == 1
         assert script.route('projectConfig', 'POST').handler.maximumNumberOfParameters == 2
         assertPostRequestBoundaries(rest, script)
+        JiraProjectExport.run(rest, script)
 
         JiraProjectRead empty = new JiraProjectRead()
         empty.readHeader(false)

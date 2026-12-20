@@ -11,6 +11,7 @@ import com.atlassian.confluence.labels.Label
 import com.atlassian.confluence.labels.Namespace
 import com.atlassian.confluence.labels.SpaceLabelManager
 import com.atlassian.confluence.macro.browser.MacroMetadataManager
+import com.atlassian.confluence.macro.browser.MacroMetadataSource
 import com.atlassian.confluence.macro.browser.beans.MacroMetadata
 import com.atlassian.confluence.pages.Page
 import com.atlassian.confluence.pages.PageManager
@@ -36,6 +37,7 @@ import com.atlassian.confluence.themes.ColourSchemeManager
 import com.atlassian.confluence.themes.ThemeManager
 import com.atlassian.plugin.Plugin
 import com.atlassian.plugin.PluginAccessor
+import com.atlassian.plugin.ModuleDescriptor
 import com.atlassian.plugin.metadata.PluginMetadataManager
 import com.atlassian.sal.api.component.ComponentLocator
 import com.atlassian.sal.api.pluginsettings.PluginSettings
@@ -51,6 +53,9 @@ import groovy.transform.TypeChecked
 import org.h2.tools.RunScript
 import platform.fixture.http.RestFixture
 
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.Method
+import java.lang.reflect.Proxy
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.Connection
@@ -61,9 +66,12 @@ import java.util.function.Consumer
 final class SpaceConfigPlatformSuite {
     static final class Components extends ComponentLocator {
         final Map<Class<?>, Object> values = new LinkedHashMap<Class<?>, Object>()
+        final Map<Class<?>, RuntimeException> failures = new LinkedHashMap<Class<?>, RuntimeException>()
         final List<Class<?>> requested = new ArrayList<Class<?>>()
         @Override protected <T> T getComponentInternal(Class<T> type) {
             requested.add(type)
+            RuntimeException failure = failures.get(type)
+            if (failure != null) throw failure
             return type.cast(values.get(type))
         }
     }
@@ -179,6 +187,7 @@ final class SpaceConfigPlatformSuite {
         minimalReportDistinguishesAbsentAndUnmeasured(endpoint, fixture)
         parentPickerUsesCurrentPages(endpoint, fixture)
         parentPickerDistinguishesExactLookupAndIndexFailures(endpoint, fixture)
+        exportedLookupDoesNotTurnInvalidOverviewIntoEmptyResult(endpoint, fixture)
         propertyValuesRespectAttributionAndRedaction(endpoint, fixture)
         cappedPropertyReadsKeepRealRows(endpoint, fixture)
         csvKeepsPartialReadsExplicit(endpoint, fixture)
@@ -198,6 +207,7 @@ final class SpaceConfigPlatformSuite {
         templatesStaySeparatedByOwnership(endpoint, fixture)
         lookAndFeelReportsStoredOverrides(endpoint, fixture, true)
         lookAndFeelReportsStoredOverrides(endpoint, fixture, false)
+        sectionAcquisitionFailuresDoNotEraseStoredProperties(endpoint, fixture)
         rejectedExportsDoNotResolveWriteServices(endpoint, fixture)
         println "SpaceConfig GET and POST behavior passed (${namespace})"
     }
@@ -497,6 +507,37 @@ final class SpaceConfigPlatformSuite {
                 }
             }
         }
+    }
+
+    private static void exportedLookupDoesNotTurnInvalidOverviewIntoEmptyResult(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        Components components = new Components()
+        String request = '{"action":"exported","spaceKey":"DOC","parentPageId":"42"}'
+        Map<?, ?> missingService = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), 500)
+        assert missingService.get('stage') == 'exported' && !missingService.containsKey('exports')
+        assert missingService.get('error').toString().contains('PageService could not be resolved')
+
+        Page foreign = page(42L, 'OTHER', 'Unrelated overview')
+        Page damaged = page(42L, 'DOC', 'Interrupted overview')
+        String storage = '<p><ac:structured-macro ac:name="anchor"><ac:parameter ac:name="">' +
+            'cfcon-overview-confluence-start</ac:parameter></ac:structured-macro></p>'
+        damaged.setBodyAsString(storage)
+        for (int outcome : 0..3) {
+            components.requested.clear()
+            components.values.put(PageService, [getIdPageLocator: { long id ->
+                assert id == 42L
+                if (outcome == 0) throw new IllegalStateException('fixture overview read failed')
+                return { -> outcome == 1 ? null : (outcome == 2 ? foreign : damaged) } as PageLocator
+            }] as PageService)
+            List<Integer> statuses = [500, 400, 400, 409]
+            List<String> diagnostics = ['fixture overview read failed', 'There is no page with the ID 42',
+                'sits in space "OTHER", not in "DOC"', 'Overview table markers are missing']
+            Map<?, ?> refusal = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), statuses[outcome])
+            assert refusal.get('stage') == 'exported' && refusal.get('written') == false
+            assert refusal.get('error').toString().contains(diagnostics[outcome])
+            assert !refusal.containsKey('exports') && !refusal.containsKey('minimalKeys')
+            assert components.requested == [PageService]
+        }
+        assert damaged.bodyAsString == storage
     }
 
     private static void propertyValuesRespectAttributionAndRedaction(CustomEndpointDelegate endpoint, RestFixture fixture) {
@@ -1179,8 +1220,11 @@ final class SpaceConfigPlatformSuite {
     private static void macroUsageSeparatesAppAndUserOwnership(CustomEndpointDelegate endpoint, RestFixture fixture) {
         ReadOnly executor = new ReadOnly(database(true, 'minimal.sql'))
         Components components = services(executor)
+        ModuleDescriptor<?> namedModule = fixtureMacroDescriptor('descriptor-key', 'declared-macro')
+        ModuleDescriptor<?> fallbackModule = fixtureMacroDescriptor('fallback-macro', null)
+        ModuleDescriptor<?> unrelated = [getKey: { -> 'unrelated-module' }] as ModuleDescriptor
         Plugin unnamed = [getKey: { -> 'fixture.catalog' }, getName: { -> ' ' },
-            getModuleDescriptors: { -> Collections.emptyList() }] as Plugin
+            getModuleDescriptors: { -> [namedModule, fallbackModule, unrelated] }] as Plugin
         components.values.put(PluginAccessor, [getPlugins: { -> [unnamed] }] as PluginAccessor)
         Set<MacroMetadata> catalog = [
             MacroMetadata.builder().setMacroName('shared-name').setPluginKey('fixture.catalog').build(),
@@ -1210,13 +1254,25 @@ final class SpaceConfigPlatformSuite {
         }] as SearchManager)
         Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', report: 'minimal', format: 'json'],
             '', components), 200)
-        assert scanned.sort() == ['foreign-only', 'shared-name', 'stored-name']
+        assert scanned.sort() == ['declared-macro', 'fallback-macro', 'foreign-only', 'shared-name', 'stored-name']
         assert ((Map<?, ?>) report.get('macroScan')).get('state') == 'measured'
         Map<?, ?> values = (Map<?, ?>) report.get('minimal')
         assert ((Map<?, ?>) values.get('apps')).get('value') == ['fixture.catalog']
-        assert ((Map<?, ?>) values.get('appMacros')).get('value') == '1'
+        assert ((Map<?, ?>) values.get('appMacros')).get('value') == '3'
         assert ((Map<?, ?>) values.get('userMacros')).get('value') == '2'
         assertFinished(executor)
+    }
+
+    private static ModuleDescriptor<?> fixtureMacroDescriptor(String key, String declaredName) {
+        return (ModuleDescriptor<?>) Proxy.newProxyInstance(SpaceConfigPlatformSuite.class.classLoader,
+            [ModuleDescriptor, MacroMetadataSource] as Class<?>[], { Object proxy, Method method, Object[] args ->
+                if (method.name == 'getKey') return key
+                if (method.name == 'getMacroMetadata') {
+                    if (declaredName == null) throw new IllegalStateException('fixture descriptor metadata unavailable')
+                    return MacroMetadata.builder().setMacroName(declaredName).setPluginKey('fixture.catalog').build()
+                }
+                throw new AssertionError('Unexpected descriptor call: ' + method.name)
+            } as InvocationHandler)
     }
 
     private static void permissionGrantsStayScopedAndAttributed(CustomEndpointDelegate endpoint, RestFixture fixture) {
@@ -1343,6 +1399,31 @@ final class SpaceConfigPlatformSuite {
             assert override.get('state') == 'absent'
             assert override.get('value') == 'No. This space inherits the global colour scheme.'
         }
+        assertFinished(read)
+    }
+
+    private static void sectionAcquisitionFailuresDoNotEraseStoredProperties(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        ReadOnly read = new ReadOnly(database(true, 'properties.sql'))
+        Components components = services(read)
+        List<Class<?>> failed = [SpaceService, ExtendedPluginSettingsFactory, PageTemplateManager, ThemeManager,
+            SpaceLabelManager, ColourSchemeManager]
+        for (Class<?> type : failed) {
+            components.failures.put(type, new IllegalStateException('fixture unavailable: ' + type.simpleName))
+        }
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json', values: 'true'],
+            '', components), 200)
+        List<?> diagnostics = (List<?>) report.get('diagnostics')
+        for (Class<?> type : failed) {
+            assert diagnostics.any { Object message -> message.toString().contains('fixture unavailable: ' + type.simpleName) }
+        }
+        List<Map<?, ?>> sections = (List<Map<?, ?>>) report.get('sections')
+        Map<?, ?> properties = sections.find { Map<?, ?> section -> section.get('kind') == 'spaceProperties' }
+        List<Map<?, ?>> entries = (List<Map<?, ?>>) properties.get('children')
+        assert properties.get('notes').toString().contains('At least one store could not be read')
+        assert propertyField(entries, 'view.mode', 'Value').get('value') == 'grid'
+        assert propertyField(entries, 'item.count', 'Value').get('value') == 'longval = 3'
+        Map<?, ?> appearance = sections.find { Map<?, ?> section -> section.get('kind') == 'spaceLookAndFeel' }
+        assert ((List<Map<?, ?>>) appearance.get('children')).every { Map<?, ?> entry -> entry.get('state') == 'unreadable' }
         assertFinished(read)
     }
 

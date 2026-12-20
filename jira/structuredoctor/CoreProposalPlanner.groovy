@@ -36,7 +36,9 @@ final class CoreProposalPlanner {
             ProposalCandidate candidate ->
                 !(candidate.findingGroupIds as Set<String>).intersect(selected).isEmpty()
         }
-        for (String groupId : selected) {
+        Iterator<String> selectedGroups = selected.iterator()
+        while (selectedGroups.hasNext()) {
+            String groupId = selectedGroups.next()
             if (!relevant.any { ProposalCandidate candidate ->
                 candidate.findingGroupIds.contains(groupId)
             }) {
@@ -80,7 +82,9 @@ final class CoreProposalPlanner {
         if (selected.size() != (selection.findingGroupIds ?: []).size()) {
             blockers.add('duplicate-finding-selection')
         }
-        for (String groupId : selected) {
+        Iterator<String> selectedGroups = selected.iterator()
+        while (selectedGroups.hasNext()) {
+            String groupId = selectedGroups.next()
             DuplicateGroup group = groups.get(groupId)
             if (group == null) {
                 blockers.add('unknown-finding-group:' + groupId)
@@ -94,7 +98,10 @@ final class CoreProposalPlanner {
                 blockers.add('invalid-retain-occurrence:' + groupId)
             }
         }
-        for (String groupId : selection.retainOccurrenceByGroup?.keySet() ?: []) {
+        Iterable<String> retainedGroupsSource = selection.retainOccurrenceByGroup?.keySet() ?: []
+        Iterator<String> retainedGroups = retainedGroupsSource.iterator()
+        while (retainedGroups.hasNext()) {
+            String groupId = retainedGroups.next()
             if (!selected.contains(groupId)) {
                 blockers.add('unexpected-retain-selection:' + groupId)
             }
@@ -152,7 +159,10 @@ final class CoreProposalPlanner {
         } else {
             blockers.add('dependency-fingerprint:jira-hierarchy')
         }
-        for (Long generatorId : candidate.generatorIds ?: []) {
+        Iterable<Long> generatorIdsSource = candidate.generatorIds ?: []
+        Iterator<Long> generatorIds = generatorIdsSource.iterator()
+        while (generatorIds.hasNext()) {
+            Long generatorId = generatorIds.next()
             GeneratorSnapshot generator = snapshot.generators.find {
                 GeneratorSnapshot item -> item.generatorId == generatorId
             }
@@ -163,7 +173,10 @@ final class CoreProposalPlanner {
                 blockers.add('dependency-fingerprint:generator:' + generatorId)
             }
         }
-        for (Long issueId : candidate.affectedIssueIds ?: []) {
+        Iterable<Long> issueIdsSource = candidate.affectedIssueIds ?: []
+        Iterator<Long> issueIds = issueIdsSource.iterator()
+        while (issueIds.hasNext()) {
+            Long issueId = issueIds.next()
             IssueRelationSnapshot relation = snapshot.relations.find {
                 IssueRelationSnapshot item -> item.issueId == issueId
             }
@@ -176,7 +189,10 @@ final class CoreProposalPlanner {
                 blockers.add('dependency-fingerprint:jira-issue:' + issueId)
             }
         }
-        for (EvidenceRequirement requirement : candidate.requirements ?: []) {
+        Iterable<EvidenceRequirement> requirementsSource = candidate.requirements ?: []
+        Iterator<EvidenceRequirement> requirements = requirementsSource.iterator()
+        while (requirements.hasNext()) {
+            EvidenceRequirement requirement = requirements.next()
             addRequirement(values, requirement, blockers)
         }
         values.values() as List<EvidenceRequirement>

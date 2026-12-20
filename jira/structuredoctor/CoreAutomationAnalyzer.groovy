@@ -28,7 +28,9 @@ final class CoreAutomationAnalyzer {
         }
         List<AutomationFinding> findings = []
         Map<String, List<AutomationRuleSnapshot>> writers = writerIndex(analyzableRules)
-        for (Map.Entry<String, List<AutomationRuleSnapshot>> entry : writers.entrySet()) {
+        Iterator<Map.Entry<String, List<AutomationRuleSnapshot>>> writerEntries = writers.entrySet().iterator()
+        while (writerEntries.hasNext()) {
+            Map.Entry<String, List<AutomationRuleSnapshot>> entry = writerEntries.next()
             List<AutomationRuleSnapshot> overlapping = overlappingWriters(entry.value)
             if (overlapping.size() > 1) {
                 findings.add(finding(AutomationConflictType.MULTIPLE_WRITERS,
@@ -48,7 +50,7 @@ final class CoreAutomationAnalyzer {
         addHierarchyFindings(analyzableRules, context, findings, blockers)
         addStructureConsumerFindings(analyzableRules, context, findings)
         findings.sort { AutomationFinding left, AutomationFinding right ->
-            int typeOrder = left.type.name() <=> right.type.name()
+            int typeOrder = left.type.name().compareTo(right.type.name())
             typeOrder != 0 ? typeOrder : left.target <=> right.target
         }
         new AutomationAnalysis(
@@ -62,8 +64,13 @@ final class CoreAutomationAnalyzer {
 
     private static void addClearFindings(List<AutomationRuleSnapshot> rules,
                                          List<AutomationFinding> findings) {
-        for (AutomationRuleSnapshot rule : rules) {
-            for (String target : rule.clears ?: []) {
+        Iterator<AutomationRuleSnapshot> rulesCursor = rules.iterator()
+        while (rulesCursor.hasNext()) {
+            AutomationRuleSnapshot rule = rulesCursor.next()
+            Iterable<String> clearTargetsSource = rule.clears ?: []
+            Iterator<String> clearTargets = clearTargetsSource.iterator()
+            while (clearTargets.hasNext()) {
+                String target = clearTargets.next()
                 findings.add(finding(AutomationConflictType.CLEAR_ON_EMPTY,
                     [rule], target, 'Rule can clear a hierarchy-related target'))
             }
@@ -73,7 +80,9 @@ final class CoreAutomationAnalyzer {
     private static void addChainFindings(List<AutomationRuleSnapshot> rules,
                                          List<AutomationFinding> findings) {
         Set<String> targets = rules.collectMany { AutomationRuleSnapshot rule -> rule.writes ?: [] } as Set<String>
-        for (String target : targets) {
+        Iterator<String> targetCursor = targets.iterator()
+        while (targetCursor.hasNext()) {
+            String target = targetCursor.next()
             List<AutomationRuleSnapshot> writers = rules.findAll {
                 AutomationRuleSnapshot rule -> (rule.writes ?: []).contains(target)
             }
@@ -101,7 +110,9 @@ final class CoreAutomationAnalyzer {
             HierarchyLevel level -> level.issueTypeIds ?: []
         } as Set<Long>
         Set<String> targets = (context.hierarchyTargets ?: []) as Set<String>
-        for (AutomationRuleSnapshot rule : rules) {
+        Iterator<AutomationRuleSnapshot> rulesCursor = rules.iterator()
+        while (rulesCursor.hasNext()) {
+            AutomationRuleSnapshot rule = rulesCursor.next()
             if (!Collections.disjoint(rule.writes ?: [], targets) &&
                 (rule.issueTypeIds ?: []).any { Long id -> !knownTypes.contains(id) }) {
                 findings.add(finding(AutomationConflictType.INVALID_TARGET_LEVEL,
@@ -115,8 +126,13 @@ final class CoreAutomationAnalyzer {
                                                      AutomationAnalysisContext context,
                                                      List<AutomationFinding> findings) {
         Set<String> consumed = (context?.structureConsumedValues ?: []) as Set<String>
-        for (AutomationRuleSnapshot rule : rules) {
-            for (String target : (rule.writes ?: []).findAll { String value -> consumed.contains(value) }) {
+        Iterator<AutomationRuleSnapshot> rulesCursor = rules.iterator()
+        while (rulesCursor.hasNext()) {
+            AutomationRuleSnapshot rule = rulesCursor.next()
+            Iterable<String> consumedTargetsSource = (rule.writes ?: []).findAll { String value -> consumed.contains(value) }
+            Iterator<String> consumedTargets = consumedTargetsSource.iterator()
+            while (consumedTargets.hasNext()) {
+                String target = consumedTargets.next()
                 findings.add(finding(AutomationConflictType.STRUCTURE_CONSUMED_WRITE,
                     [rule], target, 'Rule writes a value consumed by the selected Structure'))
             }
@@ -126,8 +142,13 @@ final class CoreAutomationAnalyzer {
     private static Map<String, List<AutomationRuleSnapshot>> writerIndex(
         List<AutomationRuleSnapshot> rules) {
         Map<String, List<AutomationRuleSnapshot>> values = new LinkedHashMap<>()
-        for (AutomationRuleSnapshot rule : rules) {
-            for (String target : rule.writes ?: []) {
+        Iterator<AutomationRuleSnapshot> rulesCursor = rules.iterator()
+        while (rulesCursor.hasNext()) {
+            AutomationRuleSnapshot rule = rulesCursor.next()
+            Iterable<String> writeTargetsSource = rule.writes ?: []
+            Iterator<String> writeTargets = writeTargetsSource.iterator()
+            while (writeTargets.hasNext()) {
+                String target = writeTargets.next()
                 values.computeIfAbsent(target) { String ignored -> [] }.add(rule)
             }
         }

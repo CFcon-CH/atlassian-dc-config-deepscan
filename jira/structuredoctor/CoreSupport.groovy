@@ -24,14 +24,18 @@ final class CoreSupport {
         }
         if (value instanceof Map) {
             Map<String, Object> safeMap = new LinkedHashMap<String, Object>()
-            for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+            Iterator<Map.Entry<?, ?>> entries = ((Map<?, ?>) value).entrySet().iterator()
+            while (entries.hasNext()) {
+                Map.Entry<?, ?> entry = entries.next()
                 safeMap.put(String.valueOf(entry.key), jsonSafe(entry.value))
             }
             return safeMap
         }
         if (value instanceof Iterable) {
             List<Object> safeItems = []
-            for (Object nested : (Iterable<?>) value) {
+            Iterator<?> items = ((Iterable<?>) value).iterator()
+            while (items.hasNext()) {
+                Object nested = items.next()
                 safeItems.add(jsonSafe(nested))
             }
             return safeItems

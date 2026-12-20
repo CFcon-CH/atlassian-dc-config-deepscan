@@ -32,7 +32,9 @@ final class CoreImpactSimulator {
         List<String> removed = before.keySet().findAll { String id -> !after.containsKey(id) } as List<String>
         List<String> moved = []
         List<String> unchanged = []
-        for (String id : before.keySet().findAll { String value -> after.containsKey(value) }) {
+        Iterator<String> commonIds = (before.keySet().findAll { String value -> after.containsKey(value) }).iterator()
+        while (commonIds.hasNext()) {
+            String id = commonIds.next()
             if (signature(before.get(id)) == signature(after.get(id))) {
                 unchanged.add(id)
             } else {
@@ -51,7 +53,10 @@ final class CoreImpactSimulator {
     private static void checkFingerprints(SimulationRequest request,
                                           List<String> blockers) {
         Map<String, String> current = request.currentFingerprints ?: [:]
-        for (EvidenceRequirement requirement : request.repairPackage.requirements ?: []) {
+        Iterable<EvidenceRequirement> requirementsSource = request.repairPackage.requirements ?: []
+        Iterator<EvidenceRequirement> requirements = requirementsSource.iterator()
+        while (requirements.hasNext()) {
+            EvidenceRequirement requirement = requirements.next()
             if (requirement.required && current.get(requirement.source) != requirement.fingerprint) {
                 blockers.add('stale-dependency:' + requirement.source)
             }
@@ -67,7 +72,9 @@ final class CoreImpactSimulator {
             return [:]
         }
         Map<String, OccurrenceSnapshot> values = new LinkedHashMap<>()
-        for (OccurrenceSnapshot occurrence : occurrences) {
+        Iterator<OccurrenceSnapshot> occurrenceCursor = occurrences.iterator()
+        while (occurrenceCursor.hasNext()) {
+            OccurrenceSnapshot occurrence = occurrenceCursor.next()
             if (occurrence.occurrenceId == null ||
                 values.put(occurrence.occurrenceId, occurrence) != null) {
                 blockers.add('invalid-' + side + '-occurrence-identity')
@@ -82,7 +89,10 @@ final class CoreImpactSimulator {
         Map<String, Finding> beforeFindings = (request.beforeFindings ?: []).collectEntries {
             Finding finding -> [(finding.id): finding]
         } as Map<String, Finding>
-        for (String groupId : request.repairPackage.findingGroupIds ?: []) {
+        Iterable<String> groupIdsSource = request.repairPackage.findingGroupIds ?: []
+        Iterator<String> groupIds = groupIdsSource.iterator()
+        while (groupIds.hasNext()) {
+            String groupId = groupIds.next()
             Finding finding = beforeFindings.get(groupId)
             if (finding?.type != FindingType.DUPLICATE) {
                 continue
@@ -100,7 +110,10 @@ final class CoreImpactSimulator {
                                            List<String> removed,
                                            List<String> blockers) {
         Set<String> selected = (request.selectedPermanentRowIds ?: []) as Set<String>
-        for (String rowId : request.repairPackage.permanentRowIds ?: []) {
+        Iterable<String> permanentRowsSource = request.repairPackage.permanentRowIds ?: []
+        Iterator<String> permanentRows = permanentRowsSource.iterator()
+        while (permanentRows.hasNext()) {
+            String rowId = permanentRows.next()
             if (removed.contains(rowId) && !selected.contains(rowId)) {
                 blockers.add('permanent-row-not-selected:' + rowId)
             }
@@ -113,12 +126,16 @@ final class CoreImpactSimulator {
         Set<String> afterIds = (request.afterFindings ?: [])*.id as Set<String>
         Set<String> selected = (request.selectedFindingIds ?: []) as Set<String>
         Set<String> approvedNew = (request.approvedNewFindingIds ?: []) as Set<String>
-        for (String findingId : afterIds - beforeIds) {
+        Iterator<String> addedIds = (afterIds - beforeIds).iterator()
+        while (addedIds.hasNext()) {
+            String findingId = addedIds.next()
             if (!approvedNew.contains(findingId)) {
                 blockers.add('new-unapproved-finding:' + findingId)
             }
         }
-        for (String findingId : beforeIds - afterIds) {
+        Iterator<String> removedIds = (beforeIds - afterIds).iterator()
+        while (removedIds.hasNext()) {
+            String findingId = removedIds.next()
             if (!selected.contains(findingId)) {
                 blockers.add('unselected-finding-changed:' + findingId)
             }

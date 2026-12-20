@@ -11,7 +11,9 @@ final class CoreHierarchyAnalyzer {
         }
 
         Map<Long, HierarchyLevel> levelsByIssueType = [:]
-        for (HierarchyLevel level : snapshot.hierarchy.levels) {
+        Iterator<HierarchyLevel> levels = snapshot.hierarchy.levels.iterator()
+        while (levels.hasNext()) {
+            HierarchyLevel level = levels.next()
             for (Long issueTypeId : level.issueTypeIds) {
                 if (issueTypeId == null || levelsByIssueType.containsKey(issueTypeId)) {
                     blockers.add('jira-hierarchy')
@@ -25,7 +27,9 @@ final class CoreHierarchyAnalyzer {
         }
 
         Map<Long, IssueRelationSnapshot> relationsByIssue = [:]
-        for (IssueRelationSnapshot relation : snapshot.relations) {
+        Iterator<IssueRelationSnapshot> relationCursor = snapshot.relations.iterator()
+        while (relationCursor.hasNext()) {
+            IssueRelationSnapshot relation = relationCursor.next()
             if (relationsByIssue.put(relation.issueId, relation) != null) {
                 blockers.add('jira-relations')
             }
@@ -36,7 +40,9 @@ final class CoreHierarchyAnalyzer {
 
         long topRank = snapshot.hierarchy.levels.collect { HierarchyLevel level -> level.rank }.max()
         List<Finding> findings = []
-        for (IssueRelationSnapshot relation : snapshot.relations) {
+        Iterator<IssueRelationSnapshot> relationsToAnalyze = snapshot.relations.iterator()
+        while (relationsToAnalyze.hasNext()) {
+            IssueRelationSnapshot relation = relationsToAnalyze.next()
             analyzeRelation(snapshot, relation, relationsByIssue, levelsByIssueType,
                 topRank, findings, blockers)
         }
@@ -49,9 +55,9 @@ final class CoreHierarchyAnalyzer {
             if (issueOrder != 0) {
                 return issueOrder
             }
-            int typeOrder = left.type.name() <=> right.type.name()
+            int typeOrder = left.type.name().compareTo(right.type.name())
             typeOrder != 0 ? typeOrder :
-                left.occurrenceIds.join(',') <=> right.occurrenceIds.join(',')
+                left.occurrenceIds.join(',').compareTo(right.occurrenceIds.join(','))
         }
         result(findings, blockers.unique().sort())
     }

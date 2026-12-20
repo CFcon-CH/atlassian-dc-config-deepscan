@@ -229,6 +229,7 @@ final class SpaceConfigPlatformSuite {
         exportPersistenceReadback(endpoint, fixture)
         macroUsagePreservesPartialLowerBounds(endpoint, fixture)
         macroUsageSeparatesAppAndUserOwnership(endpoint, fixture)
+        macroUsageDistinguishesNoHitsFromAnIndexFailure(endpoint, fixture)
         permissionGrantsStayScopedAndAttributed(endpoint, fixture)
         storeCapGrantAndLimitGroups(endpoint, fixture)
         templatesAndLabelsDistinguishMissingFromEmpty(endpoint, fixture)
@@ -241,6 +242,7 @@ final class SpaceConfigPlatformSuite {
         lookAndFeelReportsStoredOverrides(endpoint, fixture, 'global', null)
         lookAndFeelReportsStoredOverrides(endpoint, fixture, 'global', 'null')
         lookAndFeelReportsStoredOverrides(endpoint, fixture, 'global', '{"colours":{"topbar":"#123456"}}')
+        lookAndFeelWithoutSpaceDoesNotCallColourService(endpoint, fixture)
         sectionAcquisitionFailuresDoNotEraseStoredProperties(endpoint, fixture)
         rejectedExportsDoNotResolveWriteServices(endpoint, fixture)
         unavailableExportServicesPreventWriting(endpoint, fixture)
@@ -891,6 +893,11 @@ final class SpaceConfigPlatformSuite {
                 assert propertyField(entries, 'view.mode', 'Value').get('value') == 'grid'
                 assert propertyField(entries, 'layout.name', 'Value').get('value') == 'java.lang.String = compact'
                 assert propertyField(entries, 'item.count', 'Value').get('value') == 'longval = 3'
+                assert propertyField(entries, 'item.reviewed', 'Value').get('value').toString()
+                    .startsWith('dateval = 2026-03-01 12:30:00')
+                assert propertyField(entries, 'item.empty', 'Stored in').get('value') == 'content properties'
+                assert propertyField(entries, 'item.empty', 'Value').get('value') ==
+                    'stored, but the value is empty or could not be rendered'
             } else {
                 assert valueReads.isEmpty()
                 assert propertyField(entries, 'view.mode', 'Value').get('state') == 'redacted'
@@ -1750,6 +1757,62 @@ final class SpaceConfigPlatformSuite {
         assert ((Map<?, ?>) values.get('appMacros')).get('value') == '3'
         assert ((Map<?, ?>) values.get('userMacros')).get('value') == '2'
         assertFinished(executor)
+    }
+
+    private static void macroUsageDistinguishesNoHitsFromAnIndexFailure(CustomEndpointDelegate endpoint,
+                                                                       RestFixture fixture) {
+        Plugin primary = [getKey: { -> 'fixture.primary' }, getName: { -> 'Primary App' },
+            getModuleDescriptors: { -> Collections.emptyList() }] as Plugin
+        Plugin secondary = [getKey: { -> 'fixture.secondary' }, getName: { -> 'Secondary App' },
+            getModuleDescriptors: { -> Collections.emptyList() }] as Plugin
+        Set<MacroMetadata> catalog = [
+            MacroMetadata.builder().setMacroName('shared').setPluginKey('fixture.primary').build(),
+            MacroMetadata.builder().setMacroName('shared').setPluginKey('fixture.secondary').build(),
+            MacroMetadata.builder().setMacroName('only-elsewhere').setPluginKey('fixture.primary').build(),
+        ] as Set<MacroMetadata>
+        String field = SearchFieldMappings.SPACE_KEY.name
+        for (String outcome : ['deduplicated', 'absent', 'partial']) {
+            ReadOnly read = new ReadOnly(database(true, 'minimal.sql'))
+            Components components = services(read)
+            components.values.put(PluginAccessor, [getPlugins: { -> [primary, secondary] }] as PluginAccessor)
+            components.values.put(MacroMetadataManager, [getAllMacroMetadata: { -> catalog }] as MacroMetadataManager)
+            components.values.put(UserMacroLibrary, new UserMacroLibrary(null, null, null) {
+                @Override Map<String, UserMacroConfig> getMacros() { return Collections.emptyMap() }
+            })
+            List<String> scanned = new ArrayList<String>()
+            components.values.put(SearchManager, [scan: { List<Index> indexes, SearchQuery query, Set<String> fields,
+                                                           Consumer<Map<String, String[]>> hits ->
+                assert indexes == [Index.CONTENT] && fields == ([field] as Set<String>)
+                String name = ((MacroUsageQuery) query).macroName
+                scanned.add(name)
+                if (name == 'shared' && outcome == 'partial') throw new IllegalStateException('index shard unavailable')
+                // A hit can lack the requested stored field and must not belong to any space.
+                hits.accept(Collections.<String, String[]>emptyMap())
+                String key = name == 'shared' && outcome == 'deduplicated' ? 'DOC' : 'OTHER'
+                hits.accept([(field): [key] as String[]])
+                return 2L
+            }] as SearchManager)
+
+            Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', report: 'minimal', format: 'json'],
+                '', components), 200)
+            assert scanned.sort() == ['only-elsewhere', 'shared']
+            Map<?, ?> scan = (Map<?, ?>) report.get('macroScan')
+            Map<?, ?> values = (Map<?, ?>) report.get('minimal')
+            Map<?, ?> apps = (Map<?, ?>) values.get('apps')
+            Map<?, ?> macros = (Map<?, ?>) values.get('appMacros')
+            if (outcome == 'deduplicated') {
+                assert scan.get('state') == 'measured'
+                assert apps.get('value') == ['Primary App', 'Secondary App']
+                assert macros.get('value') == '1'
+            } else {
+                boolean partial = outcome == 'partial'
+                assert scan.get('state') == (partial ? 'partial' : 'measured')
+                assert apps == [state: partial ? 'partial' : 'absent', value: '']
+                assert macros.get('state') == (partial ? 'partial' : 'read') && macros.get('value') == '0'
+                if (partial) assert macros.get('note').toString().contains('1 macro name(s) whose scan failed')
+            }
+            assertFinished(read)
+        }
     }
 
     private static ModuleDescriptor<?> fixtureMacroDescriptor(String key, String declaredName) {
@@ -2820,6 +2883,32 @@ final class SpaceConfigPlatformSuite {
             assert override.get('state') == 'absent'
             assert override.get('value') == 'No. This space stores no colour values of its own.'
         }
+        assertFinished(read)
+    }
+
+    private static void lookAndFeelWithoutSpaceDoesNotCallColourService(CustomEndpointDelegate endpoint,
+                                                                        RestFixture fixture) {
+        ReadOnly read = new ReadOnly(database(true))
+        Components components = services(read)
+        components.values.put(SpaceService, [getKeySpaceLocator: { String key ->
+            assert key == 'DOC'
+            return { -> throw new IllegalStateException('space object unavailable after lookup') } as SpaceLocator
+        }] as SpaceService)
+        List<Space> colourReads = new ArrayList<Space>()
+        components.values.put(ColourSchemeManager, [getColourSchemeSetting: { Space target ->
+            colourReads.add(target)
+            return 'global'
+        }] as ColourSchemeManager)
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json'], '', components), 200)
+        assert report.get('space') == [key: 'DOC', name: 'Documentation & Operations', id: '11', type: 'global']
+        assert report.get('diagnostics').toString().contains('space object unavailable after lookup')
+        List<Map<?, ?>> appearance = storeChildren(storeSection(report, 'spaceLookAndFeel'))
+        for (String label : ['Colour scheme setting', 'Space colour scheme override']) {
+            Map<?, ?> item = appearance.find { Map<?, ?> candidate -> candidate.get('label') == label }
+            assert item.get('state') == 'unreadable'
+            assert item.get('diagnostics').toString().contains('The Space object was not available')
+        }
+        assert colourReads.isEmpty()
         assertFinished(read)
     }
 

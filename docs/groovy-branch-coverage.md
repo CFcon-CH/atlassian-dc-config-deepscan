@@ -1,10 +1,29 @@
-# Comparing Groovy branch measurements offline
+# Groovy line and branch measurements
 
-The current `build/coverage/groovy.xml` import is **line-only**. Zero uncovered
-conditions in Sonar does not establish Groovy branch coverage. Do not feed the
-comparison report described here to Sonar.
+`tools/coverage.sh` enables Groovy 3 `--indy` via `groovy.target.indy` for all
+coverage processes, including nested shell and platform compilers. Ordinary
+test and static-check workflows keep their own compiler settings. The full run
+publishes `build/coverage/groovy.xml` only after verifying the maintained-source
+inventory and matching all JaCoCo branch evidence. A local run without all
+platform inputs writes `groovy.partial.xml` instead; this is not a Sonar input.
 
-## Reference bytecode and probe data
+The importer reconciles covered and missed outcomes against JaCoCo by class
+and line, then maps compilation lines back to maintained sources. Shared
+conditions are counted once and hits from equivalent compilation scopes are
+united by bytecode outcome identity, not by adding or maximizing XML counts.
+The method fingerprint includes instructions, operands and control flow. The
+Groovy closure numbering, bundle package transformation and specific existing
+macro test fixture aliases are normalized before comparison. An unmatched
+outcome, changed class ID or missing source scope prevents publication.
+
+The AST fallback must not count a field with only a classfile `ConstantValue`.
+Whole references provide proof for those fields, including the absence of a
+runtime write in their declaring class. JaCoCo instruction rows from any scope
+are retained; a runtime initializer without a line number is not a folded
+constant. Compile-only product code remains measurable with zero hits when
+the corresponding platform runtime is absent (for example the capability probe).
+
+## Standalone reference bytecode comparison
 
 Compile the complete scope once into an isolated class directory, including
 classes no suite loads. Run each suite against those exact uninstrumented

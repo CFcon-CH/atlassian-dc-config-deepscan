@@ -41,16 +41,18 @@
 //   in that count and reported as not covered.
 // - A line that two endpoints share (shared/configscan) is covered when the run
 //   of either endpoint covered it.
-// - Only line coverage is reported. JaCoCo counts the branches of the bytecode
-//   Groovy emits, most of which are the compiler's own call-site and
-//   null-safety guards and have no counterpart in the source.
+// - The branch inventory counts attributed JaCoCo bytecode outcomes, not
+//   inferred source predicates. Indy removes classic dispatch scaffolding but
+//   can still emit branches for language semantics and generated guards.
 // - Test code and classes that exist only at test time are never reported.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { BuildError, ENDPOINTS, buildAll, repoRoot } from './build-config-endpoints.mjs'
 import { STRUCTURE_DOCTOR_OUTPUT, buildDoctorCoverageOrigins } from './build-structure-doctor-bundle.mjs'
+import { mapProjectBranches } from './config-branch-coverage.mjs'
 
 export const CUT_IMPORTS = [
   'import groovy.json.JsonOutput',
@@ -88,11 +90,13 @@ export const CUTS = [
  * script without a package is found by its file name. */
 export const PACKAGE_DIRS = { structuredoctor: 'jira/structuredoctor' }
 export const SCRIPT_PATHS = {
+  'branch-outcomes.groovy': 'tools/branch-outcomes.groovy',
   'dashboardFilterEditor.groovy': 'jira/dashboardFilterEditor.groovy',
   'config-overview-typecheck.groovy': 'tools/config-overview-typecheck.groovy',
   'executable-lines.groovy': 'tools/executable-lines.groovy',
   'parsecheck.groovy': 'tools/parsecheck.groovy',
   'scopecheck.groovy': 'tools/scopecheck.groovy',
+  'structure-doctor-mutation-probe.groovy': 'tools/structure-doctor-mutation-probe.groovy',
   'userMacroDeepScan.groovy': 'confluence/userMacroDeepScan.groovy',
 }
 
@@ -135,8 +139,8 @@ export function parseJacoco(xml) {
   const files = []
   for (const pkg of xml.matchAll(/<package name="([^"]*)">([\s\S]*?)<\/package>/g)) {
     const classes = [...pkg[2].matchAll(/<class name="([^"]+)" sourcefilename="([^"]+)"(?:\/>|>([\s\S]*?)<\/class>)/g)]
-    for (const source of pkg[2].matchAll(/<sourcefile name="([^"]+)">([\s\S]*?)<\/sourcefile>/g)) {
-      const lines = [...source[2].matchAll(/<line nr="(\d+)" mi="\d+" ci="(\d+)"/g)]
+    for (const source of pkg[2].matchAll(/<sourcefile name="([^"]+)"(?:>([\s\S]*?)<\/sourcefile>|\/>)/g)) {
+      const lines = [...(source[2] ?? '').matchAll(/<line nr="(\d+)" mi="\d+" ci="(\d+)"/g)]
         .map(line => ({ nr: Number(line[1]), covered: Number(line[2]) > 0 }))
       const ran = classes.filter(cls => cls[2] === source[1]).map(cls => ({ name: cls[1], ran: ranMethods(cls[3] ?? '') }))
       files.push({ pkg: pkg[1], name: source[1], lines, classes: ran })
@@ -179,14 +183,20 @@ function measured(root, built, reports) {
     const path = generated?.output ?? (dir ? `${dir}/${file.name}` : SCRIPT_PATHS[file.name] ?? file.name)
     if (!generated && (path.includes('/tests/') || !existsSync(join(root, path)))) continue
     const block = blocks.get(path) ?? { start: 1, end: Infinity }
-    const run = runs.get(path) ?? { block, lines: new Map(), classes: new Map() }
+    const run = runs.get(path) ?? { block, lines: new Map(), classes: new Map(), constants: new Map() }
     runs.set(path, run)
     for (const line of file.lines) {
       if (file.whole || (line.nr >= block.start && line.nr <= block.end)) {
         run.lines.set(line.nr, run.lines.get(line.nr) === true || line.covered)
       }
     }
-    if (file.whole) continue
+    if (file.whole) {
+      for (const [owner, names] of file.constants ?? []) {
+        if (run.constants.has(owner)) fail(`multiple constant inventories for ${path}: ${owner}`)
+        run.constants.set(owner, names)
+      }
+      continue
+    }
     for (const cls of file.classes ?? []) {
       const ran = run.classes.get(cls.name) ?? new Set()
       run.classes.set(cls.name, new Set([...ran, ...cls.ran]))
@@ -199,7 +209,8 @@ function measured(root, built, reports) {
  * with what shows it ran. */
 function parseExecutable(text) {
   const [nr, kind, owner, statics] = text.trim().split(/\s+/)
-  return { nr: Number(nr), kind, owner, statics: statics ? statics.split(',') : [] }
+  const field = kind === 'static' && statics?.startsWith('field=') ? statics.slice(6) : undefined
+  return { nr: Number(nr), kind, owner, field, statics: statics ? statics.split(',') : [] }
 }
 
 /* Coverage per maintained source file: path -> (line -> covered). */
@@ -218,7 +229,7 @@ export function merge(root, built, reports, executableLines, read) {
     }
     return texts.get(path)[nr - 1] ?? ''
   }
-  const empty = { block: { start: 0, end: -1 }, lines: new Map(), classes: new Map() }
+  const empty = { block: { start: 0, end: -1 }, lines: new Map(), classes: new Map(), constants: new Map() }
   for (const [path, file] of Object.entries(executableLines)) {
     const run = runs.get(path) ?? empty
     runs.delete(path)
@@ -226,6 +237,7 @@ export function merge(root, built, reports, executableLines, read) {
     for (const line of linesOf(read(file)).filter(text => text.trim()).map(parseExecutable)) {
       const origin = place(path, line.nr)
       if (!origin) continue
+      if (!run.lines.has(line.nr) && run.constants.get(line.owner)?.has(line.field)) continue
       named.add(line.nr)
       const compiled = line.nr >= run.block.start && line.nr <= run.block.end
       const initialiser = compiled && run.classes.has(line.owner) && initialiserRan(line, run.classes.get(line.owner))
@@ -286,16 +298,32 @@ function write(path, text) {
   writeFileSync(path, text)
 }
 
-function wholeReport(endpoint, xml) {
+function constantFields(text) {
+  const classes = new Map()
+  for (const entry of linesOf(text).filter(Boolean)) {
+    const pair = /^(\S+) (\S+)$/.exec(entry)
+    if (!pair) fail(`invalid ConstantValue evidence: ${entry}`)
+    const [, owner, name] = pair
+    const fields = classes.get(owner) ?? new Set()
+    if (fields.has(name)) fail(`duplicate ConstantValue evidence: ${entry}`)
+    fields.add(name)
+    classes.set(owner, fields)
+  }
+  return classes
+}
+
+function wholeReport(endpoint, path) {
   const known = endpoint === STRUCTURE_DOCTOR_OUTPUT || ENDPOINTS.some(entry => entry.output === endpoint) ||
     CUTS.some(entry => entry.output === endpoint && SCRIPT_PATHS[basename(endpoint)] === endpoint)
   if (!known) fail(`unknown whole endpoint: ${endpoint}`)
-  const files = parseJacoco(xml)
+  const files = parseJacoco(readFileSync(path, 'utf8'))
   const [file] = files
   if (files.length !== 1 || file.pkg !== '' || file.name !== basename(endpoint) || file.lines.length === 0) {
     fail(`expected only the measured source of ${endpoint} in its whole report`)
   }
-  return { ...file, whole: true, endpoint }
+  const constants = `${path}.constants`
+  return { ...file, whole: true, endpoint,
+    constants: existsSync(constants) ? constantFields(readFileSync(constants, 'utf8')) : new Map() }
 }
 
 function includeDoctorOrigins(root, built, reports) {
@@ -312,6 +340,56 @@ function includeDoctorOrigins(root, built, reports) {
     if (unmapped) fail(`unmapped Structure Doctor coverage line: ${unmapped.nr}`)
   }
   built.push(doctor)
+}
+
+// Branch inputs carry their originating compilation scope. Do not infer it
+// from a basename: generated endpoints and their templates share those names.
+function branchInputs(root, built, inputs, inventory) {
+  const reads = path => readFileSync(join(root, path), 'utf8')
+  const digest = value => createHash('sha256').update(value).digest('hex')
+  const measurements = []
+  for (const { mode, output, report } of inputs) {
+    const xml = readFileSync(report, 'utf8')
+    const outcomes = JSON.parse(readFileSync(`${report}.branches`, 'utf8'))
+    const targets = mode === 'modules' ? parseJacoco(xml).map(file => {
+      if (file.pkg !== 'structuredoctor') fail(`unexpected module package: ${file.pkg}`)
+      return { output: `${PACKAGE_DIRS.structuredoctor}/${file.name}`, pkg: file.pkg }
+    }) : [{ output, pkg: '' }]
+    for (const target of targets) {
+      const source = reads(target.output)
+      if (!built.some(build => build.output === target.output)) {
+        built.push({ output: target.output, text: source,
+          origins: linesOf(source).map((_, i) => ({ path: target.output, line: i + 1 })) })
+      }
+      const cut = mode === 'cut' && CUTS.find(row => row.output === target.output)
+      if (mode === 'cut' && !cut) fail(`${target.output}: unknown coverage cut`)
+      const compiled = cut ? cutText(source, cut, reads(cut.suite)) : source
+      const recorded = cut ? readFileSync(`${report}.source`, 'utf8') : source
+      measurements.push({ ...target, mode: cut ? 'cut' : 'whole', xml, outcomes,
+        sourceSha256: digest(recorded), reportSha256: digest(xml) })
+      if (compiled !== recorded) fail(`${target.output}: compiled cut source differs`)
+    }
+  }
+  if (inventory) {
+    const measured = new Set(measurements.filter(ref => ref.mode === 'whole').map(ref => ref.output))
+    for (const { output } of [...buildAll(root), { output: STRUCTURE_DOCTOR_OUTPUT }]) {
+      if (!measured.has(output)) fail(`missing whole Groovy reference: ${output}`)
+    }
+    for (const { output } of CUTS) {
+      if (!measurements.some(ref => ref.output === output && ref.mode === 'cut')) fail(`missing Groovy cut: ${output}`)
+    }
+    const declared = new Set(linesOf(inventory).filter(Boolean))
+    const mapped = new Set(built.filter(build => measured.has(build.output))
+      .flatMap(build => build.origins.filter(Boolean).map(origin => origin.path)))
+    if (!declared.size) fail('empty Groovy source inventory')
+    for (const path of declared) {
+      if (!mapped.has(path) || (path.startsWith(`${PACKAGE_DIRS.structuredoctor}/`) && !measured.has(path))) {
+        fail(`missing compiled Groovy scope: ${path}`)
+      }
+    }
+    for (const path of mapped) if (!declared.has(path)) fail(`unknown compiled Groovy scope: ${path}`)
+  }
+  return mapProjectBranches(built, measurements, reads)
 }
 
 export function run(argv, root, log = message => process.stdout.write(`${message}\n`)) {
@@ -333,9 +411,16 @@ export function run(argv, root, log = message => process.stdout.write(`${message
     const [out, ...inputs] = rest
     const statementLines = {}
     const reports = []
+    const branchReports = []
+    let inventory
     for (const input of inputs) {
       const pair = /^([^=]+)=(.+)$/.exec(input)
-      if (pair?.[1].startsWith('whole:')) reports.push(wholeReport(pair[1].slice(6), readFileSync(pair[2], 'utf8')))
+      if (pair?.[1].startsWith('whole:')) reports.push(wholeReport(pair[1].slice(6), pair[2]))
+      else if (pair?.[1].startsWith('branch:')) {
+        const [, mode, output] = pair[1].split(':')
+        if (!['whole', 'cut', 'modules'].includes(mode) || !output) fail(`invalid branch input: ${pair[1]}`)
+        branchReports.push({ mode, output, report: pair[2] })
+      } else if (pair?.[1] === 'inventory') inventory = readFileSync(pair[2], 'utf8')
       else if (pair) statementLines[pair[1]] = pair[2]
       else reports.push(...parseJacoco(readFileSync(input, 'utf8')))
     }
@@ -346,10 +431,18 @@ export function run(argv, root, log = message => process.stdout.write(`${message
     const stale = built.filter(result => readFileSync(join(root, result.output), 'utf8') !== result.text)
     if (stale.length) fail(`stale, regenerate and measure again: ${stale.map(result => result.output).join(', ')}`)
     const sources = merge(root, built, reports, statementLines, path => readFileSync(path, 'utf8'))
-    write(out, genericXml(sources))
+    const branches = branchReports.length || inventory !== undefined ? branchInputs(root, built, branchReports, inventory) : new Map()
+    for (const [path, lines] of branches) {
+      for (const [nr, { executed }] of lines) record(sources, { path, line: nr }, executed)
+    }
+    write(out, genericXml(sources, branches))
     const result = summary(sources)
     for (const file of result.files) log(`${file.covered}/${file.total} ${file.path}`)
     log(`COVERAGE ${result.covered}/${result.total} lines in ${result.files.length} files -> ${out}`)
+    const decisions = [...branches.values()].flatMap(lines => [...lines.values()])
+    const total = decisions.reduce((count, row) => count + row.total, 0)
+    const hit = decisions.reduce((count, row) => count + row.covered, 0)
+    if (decisions.length) log(`GROOVY CONDITIONS ${hit}/${total} across ${decisions.length} lines`)
     return
   }
   fail('usage: config-coverage.mjs endpoints | cut <endpoint> <out> | report <out.xml> <jacoco.xml | file=lines.txt | whole:endpoint=jacoco.xml>...')

@@ -32,6 +32,11 @@ cp="$OUT/common:$cp"
 java -cp "$cp" groovy.ui.GroovyMain "$FIXTURES/check-types.groovy" "$ENDPOINT" "$SUITE"
 java -cp "$cp" org.codehaus.groovy.tools.FileSystemCompiler -d "$OUT/endpoint" "$ENDPOINT"
 java -cp "$cp" org.codehaus.groovy.tools.FileSystemCompiler -d "$OUT/suite" "$SUITE"
+if [[ -n ${JACOCO_AGENT:-} ]]; then
+  # Compile even though no offline suite can execute the deployed OSGi probe.
+  java -cp "$cp" org.codehaus.groovy.tools.FileSystemCompiler -d "$OUT/capability-probe" \
+    tools/structure-doctor-capability-probe.groovy
+fi
 for namespace in javax jakarta; do
   mapfile -t sources < <(find "$FIXTURES/$namespace" -name '*.java' -print | sort)
   javac -classpath "$OUT/common" -d "$OUT/$namespace" "${sources[@]}"

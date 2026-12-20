@@ -139,6 +139,70 @@ verify(minimal.cell(product, base, 'lead', [state: 'failed', note: 'NPE']) == '<
 verify(minimal.cell(product, base, 'lead', [state: 'absent']) == '', 'an absent value is an empty cell')
 verify(minimal.cell(product, base, 'key', [value: 'A B']).contains('A%20B'), 'the key is encoded into the link')
 
+String startMarker = minimal.marker(product, 'start')
+String endMarker = minimal.marker(product, 'end')
+String keyColumnAnchor = overview.anchor(minimal.prefix(product) + 'col-key')
+Map damagedTables = [
+    'could not be read': null,
+    'missing, duplicated or out of order': endMarker + first.substring(0, first.length() - endMarker.length()),
+    'Unexpected content': first.replace('</th></tr>', '</th></tr><p>Loose content</p>'),
+    'has no header': startMarker + '<table><tbody></tbody></table>' + endMarker,
+    'more than one column anchor': first.replace(keyColumnAnchor, keyColumnAnchor + keyColumnAnchor),
+    'column key appears twice': first.replace('</th></tr>', '</th><th>' + keyColumnAnchor + 'Copy</th></tr>')
+]
+damagedTables.each { String message, String body ->
+    String actual = null
+    try { minimal.read(body, product) } catch (IllegalArgumentException error) { actual = error.message }
+    verify(actual?.contains(message), 'refuse a damaged minimal table: ' + message + ', got ' + actual)
+}
+verify(refused(first.replace(startMarker, '')) && refused(first.replace(endMarker, '')), 'either missing marker is unsafe')
+verify(refused(overview.anchor(minimal.prefix(product) + 'row-' + minimal.encode('APL'))), 'a dangling row anchor does not make an unmanaged table')
+String missingKey = null
+try { minimal.merge(parent, product, base, [item(' ', 'No key', 'Other')], null) }
+catch (IllegalArgumentException error) { missingKey = error.message }
+verify(missingKey == 'An item without a key cannot be written.', 'a scan item without its identity does not create a row')
+
+verify(minimal.cell(product, base, 'admins', [value: [' Jira admins ', '', null, 'Site owners']]) == 'Jira admins, Site owners',
+    'optional blank list entries do not create extra separators')
+verify(minimal.cell(product, base, 'admins', [value: [], state: 'partial']) == '', 'a partial empty list has no lower-bound marker')
+verify(minimal.cell(product, base, 'apps', [value: null]) == '', 'a missing measured value is not printed as null')
+verify(minimal.cell(product, base, 'lead', [state: 'failed', note: ' ']) == '<em>unreadable</em>', 'a blank diagnostic does not leave a colon')
+verify(minimal.cell(product, '  ', 'key', [value: 'APL']) == 'APL', 'a missing base URL preserves the key without inventing a link')
+verify(minimal.cell(product, base, 'key', [value: ' ']) == '', 'a missing key does not link to a URL without a project or space')
+
+Map page = [ok: true, id: '10', title: 'Overview', spaceKey: 'DOC', version: 7, storage: parent]
+[[ok: false, error: 'read denied'], [spaceKey: 'OTHER'], [version: null], [version: 0], [storage: null]].each { Map patch ->
+    Map result = minimal.update('10', 'DOC', { page + patch }, { before, body -> assert false : 'invalid page must not be saved' }, merger, checker)
+    verify(result.state == 'failed' && result.reason.startsWith('Overview identity, body or version could not be confirmed.'),
+        'minimal table does not write after an invalid first read: ' + patch.keySet())
+}
+Map missingRefusalDetail = minimal.update('10', 'DOC', { page }, { before, body -> [ok: false, refused: true] }, merger, checker)
+verify(missingRefusalDetail == [state: 'failed', reason: 'Overview write was refused: write refused'], 'a refusal need not carry a platform diagnostic')
+
+[[ok: false, error: 'read denied'], [id: '11'], [version: null], [storage: parent]].each { Map patch ->
+    int requests = 0
+    String submitted = null
+    Map result = minimal.update('10', 'DOC', {
+        if (++requests == 1) return page
+        page + [version: 8, storage: submitted] + patch
+    }, { Map before, String body ->
+        assert before.version == 7
+        submitted = body
+        [ok: true]
+    }, merger, checker)
+    verify(requests == 2 && result.state == 'unknown', 'minimal write remains unknown if its readback is mismatched: ' + patch.keySet())
+    if (patch.containsKey('storage')) {
+        verify(result.reason.contains('for APL'), 'a newer page without the submitted row names the missing item')
+    }
+}
+int readsAfterSave = 0
+Map readbackDown = minimal.update('10', 'DOC', {
+    if (++readsAfterSave == 1) return page
+    throw new IOException('page unavailable after save')
+}, { before, body -> [ok: true] }, merger, checker)
+verify(readbackDown == [state: 'unknown', reason: 'Minimal table verify: IOException: page unavailable after save'],
+    'a transport exception during verification is not a refusal')
+
 /* ---- Jira collectors, against stubs of the platform types they name ---------- */
 if (product == 'jira') {
     File repo = new File(System.getProperty('repoRoot', '.'))

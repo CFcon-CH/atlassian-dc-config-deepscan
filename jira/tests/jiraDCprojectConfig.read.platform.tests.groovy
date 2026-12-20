@@ -19,7 +19,14 @@ import com.atlassian.jira.entity.property.JsonEntityPropertyManager
 import com.atlassian.jira.event.type.EventType
 import com.atlassian.jira.event.type.EventTypeManager
 import com.atlassian.jira.issue.CustomFieldManager
+import com.atlassian.jira.issue.Issue
 import com.atlassian.jira.issue.IssueManager
+import com.atlassian.jira.issue.search.SearchResults
+import com.atlassian.jira.util.MessageSetImpl
+import com.atlassian.jira.web.bean.PagerFilter
+import com.atlassian.query.Query
+import com.atlassian.query.QueryImpl
+import java.sql.Timestamp
 import com.atlassian.jira.issue.customfields.CustomFieldType
 import com.atlassian.jira.issue.customfields.manager.OptionsManager
 import com.atlassian.jira.issue.customfields.option.Option
@@ -58,6 +65,7 @@ import com.atlassian.jira.notification.NotificationTypeManager
 import com.atlassian.jira.permission.PermissionSchemeManager
 import com.atlassian.jira.permission.PermissionTypeManager
 import com.atlassian.jira.permission.ProjectPermission
+import com.atlassian.jira.plugin.workflow.WorkflowNoInputPluginFactory
 import com.atlassian.jira.project.AssigneeTypes
 import com.atlassian.jira.project.Project
 import com.atlassian.jira.project.ProjectCategory
@@ -87,6 +95,7 @@ import com.atlassian.jira.workflow.DraftWorkflowScheme
 import com.atlassian.jira.workflow.JiraWorkflow
 import com.atlassian.jira.workflow.WorkflowManager
 import com.atlassian.jira.workflow.WorkflowSchemeManager
+import com.atlassian.plugin.ModuleDescriptor
 import com.atlassian.plugin.Plugin
 import com.atlassian.plugin.PluginAccessor
 import com.atlassian.plugin.metadata.PluginMetadataManager
@@ -97,6 +106,7 @@ import com.adaptavist.hapi.jira.users.Users
 import com.onresolve.scriptrunner.runner.rest.common.CustomEndpointDelegate
 import com.opensymphony.workflow.loader.ActionDescriptor
 import com.opensymphony.workflow.loader.ConditionDescriptor
+import com.opensymphony.workflow.loader.ConditionalResultDescriptor
 import com.opensymphony.workflow.loader.ConditionsDescriptor
 import com.opensymphony.workflow.loader.DescriptorFactory
 import com.opensymphony.workflow.loader.FunctionDescriptor
@@ -354,6 +364,142 @@ final class JiraProjectExport {
         writeRefusals(rest, script)
         rebuild(rest, script, storage)
         minimal(rest, script)
+        minimalParentSearch(rest, script)
+        minimalParentRefusals(rest, script)
+        minimalTypedParent(rest, script)
+    }
+
+    private static void minimalParentSearch(RestFixture rest, CustomEndpointDelegate script) {
+        Map input = stage('pages', [spaceKey: SPACE, query: 'Team'])
+        String path = CONTENT + '/search?limit=25&cql=' +
+            URLEncoder.encode('type=page and space="DOC" and title~"Team*"', 'UTF-8')
+        ExportWire wire = new ExportWire(rest, script)
+        wire.target()
+        wire.get(path, [results: [[title: 'No page ID'], [id: '22'], [id: '20', title: 'Team overview']]])
+        Map reply = wire.send(input)
+        assert reply.get('pages') == [[id: '20', title: 'Team overview']] && reply.get('truncated') == false
+
+        wire = new ExportWire(rest, script)
+        wire.target()
+        List<Map> full = (1..25).collect { int id -> (Map) [id: id.toString(), title: String.format(Locale.ROOT, 'Team %02d', id)] }
+        wire.get(path, [results: full.reverse()])
+        reply = wire.send(input)
+        assert reply.get('pages') == full && reply.get('truncated') == true
+    }
+
+    private static void minimalParentRefusals(RestFixture rest, CustomEndpointDelegate script) {
+        List<Map> pages = [[statusCode: 404, message: 'Deleted'], [type: 'page', title: 'No identity'],
+            [id: '20', title: 'No space expansion'], page('20', 'Other overview', 1, ORIGINAL, 'OTHER')]
+        List<String> messages = ['could not be read', 'There is no Confluence page', 'location cannot be confirmed', 'not in "DOC"']
+        for (int index = 0; index < pages.size(); index++) {
+            ExportWire wire = new ExportWire(rest, script)
+            wire.target()
+            wire.get(PARENT, pages[index])
+            refused(wire.send(stage('minimal', [spaceKey: SPACE, parentPageId: '20', keys: ['DEV']]), 400), 'minimal', messages[index])
+        }
+    }
+
+    private static void minimalTypedParent(RestFixture rest, CustomEndpointDelegate script) {
+        Map input = stage('minimal', [spaceKey: SPACE, parentTitle: 'Team overview', keys: ['DEV']])
+        List<Map> lookupReplies = [[statusCode: 503, message: 'Title index offline'],
+            [results: [[type: 'page', title: 'Team overview']]], [results: []], [results: []]]
+        List<String> errors = ['nothing was created', 'gave no id', 'cannot create here', 'returned no page id']
+        for (int index = 0; index < lookupReplies.size(); index++) {
+            ExportWire wire = new ExportWire(rest, script)
+            wire.target()
+            minimalDeliveryProject(wire.jira)
+            wire.get(PARENT_LOOKUP, lookupReplies[index])
+            if (index >= 2) {
+                expectMinimalParentCreate(wire, index == 2 ? [statusCode: 403, message: 'cannot create here'] : [type: 'page'])
+            }
+            refused(wire.send(input, 500), 'parent', errors[index])
+        }
+
+        for (boolean created : [false, true]) {
+            ExportWire wire = new ExportWire(rest, script)
+            wire.target()
+            Project project = minimalDeliveryProject(wire.jira)
+            wire.get(PARENT_LOOKUP, [results: created ? [] : [[id: '20', title: 'Team overview']]])
+            if (created) expectMinimalParentCreate(wire, [id: '20', type: 'page'])
+            wire.jira.expect('ProjectManager.getProjectObjects', [], [project])
+            // The active list is valid; an outage on the archived list cannot prove that an old project is gone.
+            wire.jira.expect('ProjectManager.getArchivedProjects', [], created ? [] : new IllegalStateException('Archive index offline'))
+            if (created) {
+                wire.jira.expect('Project.getKey', [], 'DEV')
+                wire.jira.expect('Project.getKey', [], 'DEV')
+            }
+            wire.jira.expect('Worker.getComponent', [ApplicationProperties], wire.jira.proxy(ApplicationProperties))
+            wire.jira.expect('ApplicationProperties.getJiraBaseUrl', [], 'https://jira.example.invalid/jira')
+            if (created) {
+                wire.get(overview('20'), page('20', 'Team overview'))
+                Map<String, String> saved = [:]
+                expectOverviewSave(wire, saved, 'Development &amp; Delivery')
+                Map reply = wire.send(input)
+                assert reply.get('parentAction') == 'created' && reply.get('written') == true
+                assert reply.get('parentPageId') == '20' && reply.get('keys') == ['DEV']
+                assert reply.get('warnings') == []
+                minimalArchiveReadback(rest, script, saved.get('overview'))
+            } else {
+                wire.get(overview('20'), [statusCode: 503, message: 'Storage offline'])
+                Map reply = wire.send(input)
+                assert reply.get('parentAction') == 'found' && reply.get('written') == false
+                assert reply.get('ok') == false && reply.get('error').toString().contains('Storage offline')
+                assert reply.get('warnings') == ['The project list could not be read completely, so no row was marked as no longer existing.']
+            }
+        }
+    }
+
+    private static void minimalArchiveReadback(RestFixture rest, CustomEndpointDelegate script, String previous) {
+        Map input = stage('minimal', [spaceKey: SPACE, parentPageId: '20', keys: ['NEXT']])
+        for (boolean archived : [true, false]) {
+            ExportWire wire = new ExportWire(rest, script)
+            wire.target()
+            wire.get(PARENT, page('20', 'Team overview'))
+            Project active = minimalDeliveryProject(wire.jira, 'NEXT', 'Next release')
+            Project retired = wire.jira.proxy(Project)
+            wire.jira.expect('ProjectManager.getProjectObjects', [], [active])
+            wire.jira.expect('ProjectManager.getArchivedProjects', [], archived ? [retired] : [])
+            wire.jira.expect('Project.getKey', [], 'NEXT')
+            wire.jira.expect('Project.getKey', [], 'NEXT')
+            if (archived) {
+                wire.jira.expect('Project.getKey', [], 'DEV')
+                wire.jira.expect('Project.getKey', [], 'DEV')
+            }
+            wire.jira.expect('Worker.getComponent', [ApplicationProperties], wire.jira.proxy(ApplicationProperties))
+            wire.jira.expect('ApplicationProperties.getJiraBaseUrl', [], 'https://jira.example.invalid/jira')
+            wire.get(overview('20'), page('20', 'Team overview', 2, previous))
+            Map<String, String> saved = [:]
+            wire.put(CONTENT + '/20', { Map body ->
+                assert body.get('version') == [number: 3, minorEdit: true]
+                String storage = storageOf(body)
+                assert storage.contains('Development &amp; Delivery') && storage.contains('Next release')
+                assert storage.contains('NO LONGER EXISTS') == !archived
+                saved.put('overview', storage)
+            }, [id: '20'])
+            wire.readBack(overview('20'), { -> JsonOutput.toJson(page('20', 'Team overview', 3, saved.get('overview'))) })
+            Map reply = wire.send(input)
+            assert reply.get('written') == true && reply.get('keys') == ['NEXT'] && reply.get('warnings') == []
+        }
+    }
+
+    private static Project minimalDeliveryProject(JiraProjectRead jira, String key = 'DEV', String name = 'Development & Delivery') {
+        minimalJira(jira)
+        Project project = jira.proxy(Project)
+        jira.expect('ProjectManager.getProjectObjByKeyIgnoreCase', [key], project)
+        jira.expect('Project.getKey', [], key)
+        jira.expect('Project.getName', [], name)
+        jira.expect('Project.getProjectLead', [], null)
+        jira.expect('Project.getProjectCategoryObject', [], null)
+        jira.expect('Project.getKey', [], key)
+        return project
+    }
+
+    private static void expectMinimalParentCreate(ExportWire wire, Map response) {
+        wire.post(CONTENT, { Map body ->
+            assert body.get('type') == 'page' && body.get('title') == 'Team overview'
+            assert body.get('space') == [key: SPACE] && !body.containsKey('ancestors')
+            assert !storageOf(body).isEmpty()
+        }, response)
     }
 
     private static Map stage(String action, Map fields = [:]) {
@@ -778,6 +924,9 @@ final class ProjectConfigPlatformSuite {
         assertMinimalProject(rest, script)
         assertMinimalRepresentations(rest, script)
         assertMinimalSharedInventory(rest, script)
+        assertMinimalLatestUpdate(rest, script)
+        assertMinimalAppDiagnostics(rest, script)
+        assertMinimalProjectLookup(rest, script)
         assertVersionFiltering(rest, script)
         assertNoAppProperties(rest, script)
         assertFullReportRepresentations(rest, script)
@@ -919,14 +1068,17 @@ final class ProjectConfigPlatformSuite {
         jira.expect('Worker.getComponent', [SearchService], null)
         jira.expect('Worker.getComponent', [JiraAuthenticationContext], jira.proxy(JiraAuthenticationContext))
         jira.expect('JiraAuthenticationContext.getLoggedInUser', [], null)
-        expectMinimalInstalledApps(jira)
+        ModuleDescriptor audit = getters(ModuleDescriptor, [getModuleClass: WorkflowNoInputPluginFactory])
+        expectMinimalInstalledApps(jira, minimalPlugin('com.example.audit', 'Audit Tools', [audit]))
 
         Project first = getters(Project, [getKey: 'ALPHA', getName: 'Alpha', getProjectLead: null, getProjectCategoryObject: null])
         Project last = getters(Project, [getKey: 'ZULU', getName: 'Zulu', getProjectLead: null, getProjectCategoryObject: null])
         jira.expect('ProjectManager.getProjectObjects', [], [last, first])
         FieldScreenLayoutItem custom = getters(FieldScreenLayoutItem, [getFieldId: 'customfield_401'])
         FieldScreenLayoutItem system = getters(FieldScreenLayoutItem, [getFieldId: 'customfield_402'])
-        FieldScreenTab tab = getters(FieldScreenTab, [getFieldScreenLayoutItems: [custom, system, custom]])
+        FieldScreenLayoutItem stale = getters(FieldScreenLayoutItem, [getFieldId: 'customfield_499'])
+        FieldScreenLayoutItem summary = getters(FieldScreenLayoutItem, [getFieldId: 'summary'])
+        FieldScreenTab tab = getters(FieldScreenTab, [getFieldScreenLayoutItems: [custom, system, custom, stale, summary]])
         FieldScreen screen = getters(FieldScreen, [getTabs: [tab]])
         FieldScreenScheme screens = getters(FieldScreenScheme, [getFieldScreenSchemeItems: [getters(FieldScreenSchemeItem, [getFieldScreen: screen])]])
         IssueTypeScreenScheme screenScheme = getters(IssueTypeScreenScheme, [getId: 77L,
@@ -935,7 +1087,7 @@ final class ProjectConfigPlatformSuite {
         WorkflowSchemeManager workflowSchemes = jira.proxy(WorkflowSchemeManager)
         WorkflowManager workflows = jira.proxy(WorkflowManager)
         AssignableWorkflowScheme scheme = getters(AssignableWorkflowScheme,
-            [getMappings: [task: 'Publish', story: 'Publish'], getActualDefaultWorkflow: 'Publish'])
+            [getMappings: [task: 'Publish', story: 'Publish', legacy: 'Retired'], getActualDefaultWorkflow: 'Publish'])
         for (Project project : [first, last]) {
             jira.expect('Worker.getComponent', [IssueTypeScreenSchemeManager], screenManager)
             jira.expect('IssueTypeScreenSchemeManager.getIssueTypeScreenScheme', [project], screenScheme)
@@ -943,18 +1095,14 @@ final class ProjectConfigPlatformSuite {
                 jira.expect('Worker.getComponent', [CustomFieldManager], jira.proxy(CustomFieldManager))
                 jira.expect('CustomFieldManager.getCustomFieldObject', ['customfield_401'], minimalField('org.example.delivery:selector'))
                 jira.expect('CustomFieldManager.getCustomFieldObject', ['customfield_402'], minimalField('com.example.system:selector'))
+                jira.expect('CustomFieldManager.getCustomFieldObject', ['customfield_499'], null)
             }
             jira.expect('Worker.getComponent', [WorkflowSchemeManager], workflowSchemes)
             jira.expect('WorkflowSchemeManager.getWorkflowSchemeObj', [project], scheme)
             jira.expect('Worker.getComponent', [WorkflowManager], workflows)
             if (project.is(first)) {
-                DescriptorFactory factory = DescriptorFactory.getFactory()
-                ActionDescriptor action = factory.createActionDescriptor()
-                FunctionDescriptor listener = function(factory, 'Publisher')
-                listener.getArgs().put('full.module.key', 'org.example.deliveryPublish')
-                action.getPostFunctions().add(listener)
-                JiraWorkflow workflow = getters(JiraWorkflow, [getAllActions: [action], getDescriptor: factory.createWorkflowDescriptor()])
-                jira.expect('WorkflowManager.getWorkflow', ['Publish'], workflow)
+                jira.expect('WorkflowManager.getWorkflow', ['Publish'], minimalWorkflowInventory())
+                jira.expect('WorkflowManager.getWorkflow', ['Retired'], null)
             }
         }
 
@@ -966,26 +1114,175 @@ final class ProjectConfigPlatformSuite {
         for (Map row : rows) {
             Map minimal = (Map) row.get('minimal')
             assert minimal.get('appFields') == [value: '1']
-            assert minimal.get('workflowExtensions') == [value: '1']
-            assert minimal.get('apps') == [value: ['Delivery Tools'], state: 'read', note: null]
+            assert minimal.get('workflowExtensions') == [value: '4']
+            assert minimal.get('apps') == [value: ['Audit Tools', 'Delivery Tools'], state: 'read', note: null]
         }
     }
 
-    private static void expectMinimalInstalledApps(JiraProjectRead jira) {
+    private static JiraWorkflow minimalWorkflowInventory() {
+        DescriptorFactory factory = DescriptorFactory.getFactory()
+        ActionDescriptor action = factory.createActionDescriptor()
+        FunctionDescriptor publish = function(factory, 'Publisher')
+        publish.getArgs().put('full.module.key', 'org.example.deliveryPublish')
+        action.getPostFunctions().add(publish)
+        ConditionDescriptor rule = factory.createConditionDescriptor()
+        rule.setType('class')
+        rule.getArgs().put('full.module.key', 'org.example.deliveryReview')
+        ConditionsDescriptor nested = factory.createConditionsDescriptor()
+        nested.setType('AND')
+        nested.setConditions([rule])
+        ConditionsDescriptor root = factory.createConditionsDescriptor()
+        root.setType('OR')
+        ConditionDescriptor builtIn = factory.createConditionDescriptor()
+        builtIn.setType('class')
+        builtIn.getArgs().put('class.name', 'com.atlassian.jira.workflow.condition.AllowOnlyAssignee')
+        root.setConditions([nested, builtIn])
+        RestrictionDescriptor restriction = new RestrictionDescriptor()
+        restriction.setConditionsDescriptor(root)
+        action.setRestriction(restriction)
+        action.setUnconditionalResult(factory.createResultDescriptor())
+        ConditionalResultDescriptor branch = factory.createConditionalResultDescriptor()
+        branch.setStep(42)
+        branch.getPostFunctions().add(function(factory, WorkflowNoInputPluginFactory.name))
+        action.getConditionalResults().add(branch)
+        StepDescriptor step = factory.createStepDescriptor()
+        step.setId(42)
+        step.setName('Published')
+        FunctionDescriptor onEntry = function(factory, 'AfterPublish')
+        onEntry.getArgs().put('full.module.key', 'org.example.deliveryAfterPublish')
+        step.getPreFunctions().add(onEntry)
+        WorkflowDescriptor descriptor = factory.createWorkflowDescriptor()
+        descriptor.addStep(step)
+        return getters(JiraWorkflow, [getAllActions: [action], getDescriptor: descriptor])
+    }
+
+    private static void assertMinimalLatestUpdate(RestFixture rest, CustomEndpointDelegate script) {
+        String jql = 'project = "DEV" ORDER BY updated DESC'
+        for (String scenario : ['updated', 'empty', 'invalid']) {
+            JiraProjectRead jira = new JiraProjectRead()
+            jira.readHeader(false)
+            SearchService search = jira.proxy(SearchService)
+            ApplicationUser user = getters(ApplicationUser, [getDisplayName: 'Export administrator'])
+            jira.expect('Worker.getComponent', [ProjectRoleManager], null)
+            jira.expect('Worker.getComponent', [IssueManager], null)
+            jira.expect('Worker.getComponent', [SearchService], search)
+            jira.expect('Worker.getComponent', [JiraAuthenticationContext], jira.proxy(JiraAuthenticationContext))
+            jira.expect('JiraAuthenticationContext.getLoggedInUser', [], user)
+            jira.expect('Worker.getComponent', [PluginMetadataManager], null)
+            jira.expect('Worker.getComponent', [PluginAccessor], null)
+            ProjectCategory category = getters(ProjectCategory, [getName: 'Delivery'])
+            Project project = getters(Project, [getKey: 'DEV', getName: 'Development', getProjectLead: null,
+                getProjectCategoryObject: category])
+            jira.expect('ProjectManager.getProjectObjByKeyIgnoreCase', ['DEV'], project)
+            MessageSetImpl messages = new MessageSetImpl()
+            Query query = scenario == 'invalid' ? null : new QueryImpl(null, jql)
+            if (query == null) messages.addErrorMessage('Project is not visible to this user')
+            jira.expect('SearchService.parseQuery', [user, jql], new SearchService.ParseResult(query, messages))
+            if (query != null) {
+                List<Issue> issues = scenario == 'updated' ? [getters(Issue, [getUpdated: Timestamp.valueOf('2025-02-17 12:00:00')])] : []
+                jira.expectMatching('SearchService.searchOverrideSecurity', { List<?> actual ->
+                    actual.size() == 3 && actual[0].is(user) && actual[1].is(query) &&
+                        actual[2] instanceof PagerFilter && ((PagerFilter) actual[2]).getMax() == 1
+                }, new SearchResults<Issue>(issues, 0, 1, issues.size()))
+            }
+            Map row = minimalJson(rest, script, jira)
+            assert row.get('category') == [value: 'Delivery']
+            Map expected = scenario == 'updated' ? [value: '17.02.2025'] : scenario == 'empty' ? [state: 'absent'] :
+                [state: 'failed', note: 'The search for the latest update could not be parsed.']
+            assert row.get('lastUpdate') == expected
+        }
+    }
+
+    private static void assertMinimalAppDiagnostics(RestFixture rest, CustomEndpointDelegate script) {
+        for (boolean screenOffline : [false, true]) {
+            JiraProjectRead jira = new JiraProjectRead()
+            jira.readHeader(false)
+            ProjectRoleManager roles = jira.proxy(ProjectRoleManager)
+            ProjectRole administrators = getters(ProjectRole, [getId: 18L, getName: 'Administrators'])
+            jira.expect('Worker.getComponent', [ProjectRoleManager], roles)
+            jira.expect('ProjectRoleManager.getProjectRole', ['Administrators'], screenOffline ? null : administrators)
+            jira.expect('Worker.getComponent', [IssueManager], null)
+            jira.expect('Worker.getComponent', [SearchService], null)
+            jira.expect('Worker.getComponent', [JiraAuthenticationContext], jira.proxy(JiraAuthenticationContext))
+            jira.expect('JiraAuthenticationContext.getLoggedInUser', [], null)
+            expectMinimalInstalledApps(jira)
+            Project project = getters(Project, [getKey: 'DEV', getName: 'Development', getProjectLead: null, getProjectCategoryObject: null])
+            jira.expect('ProjectManager.getProjectObjByKeyIgnoreCase', ['DEV'], project)
+            if (!screenOffline) {
+                jira.expect('ProjectRoleManager.getProjectRoleActors', [administrators, project],
+                    getters(ProjectRoleActors, [getRoleActors: Collections.emptySet()]))
+            }
+            jira.expect('Worker.getComponent', [IssueTypeScreenSchemeManager], jira.proxy(IssueTypeScreenSchemeManager))
+            jira.expect('IssueTypeScreenSchemeManager.getIssueTypeScreenScheme', [project],
+                screenOffline ? new IllegalStateException('Screen store unavailable') : null)
+            jira.expect('Worker.getComponent', [WorkflowSchemeManager], jira.proxy(WorkflowSchemeManager))
+            jira.expect('WorkflowSchemeManager.getWorkflowSchemeObj', [project], null)
+            jira.expect('Worker.getComponent', [WorkflowManager], jira.proxy(WorkflowManager))
+            Map row = minimalJson(rest, script, jira)
+            assert row.get('workflowExtensions') == [value: '0']
+            if (screenOffline) {
+                assert row.get('apps') == [value: [], state: 'partial', note: 'a part of the app scan failed']
+                assert row.get('appFields') == [state: 'failed', note: 'IllegalStateException: Screen store unavailable']
+                assert row.get('admins') == [state: 'failed', note: 'This instance has no project role named Administrators.']
+            } else {
+                assert row.get('apps') == [state: 'absent']
+                assert row.get('appFields') == [value: '0']
+                assert row.get('admins') == [state: 'absent']
+            }
+        }
+    }
+
+    private static void assertMinimalProjectLookup(RestFixture rest, CustomEndpointDelegate script) {
+        for (boolean single : [true, false]) {
+            JiraProjectRead jira = new JiraProjectRead()
+            jira.readHeader(false)
+            jira.expect('Worker.getComponent', [ProjectRoleManager], null)
+            jira.expect('Worker.getComponent', [IssueManager], null)
+            jira.expect('Worker.getComponent', [SearchService], null)
+            jira.expect('Worker.getComponent', [JiraAuthenticationContext], jira.proxy(JiraAuthenticationContext))
+            jira.expect('JiraAuthenticationContext.getLoggedInUser', [], null)
+            jira.expect('Worker.getComponent', [PluginMetadataManager], null)
+            jira.expect('Worker.getComponent', [PluginAccessor], null)
+            Map query = [report: 'minimal', format: 'json']
+            if (single) {
+                query.put('project', 'GONE')
+                jira.expect('ProjectManager.getProjectObjByKeyIgnoreCase', ['GONE'], null)
+            } else {
+                jira.expect('ProjectManager.getProjectObjects', [], new IllegalStateException('Project index unavailable'))
+            }
+            RestFixture.Reply reply = send(rest, script, jira, query)
+            assert reply.status() == (single ? 404 : 500)
+            Map body = (Map) new JsonSlurper().parseText(reply.entity().toString())
+            assert body.get('ok') == false && !body.containsKey('rows')
+            assert body.get('error') == (single ? 'No project with key GONE was found, or it could not be read.' :
+                'The project list could not be read: IllegalStateException: Project index unavailable. This is a failed read, not an empty instance.')
+        }
+    }
+
+    private static Map minimalJson(RestFixture rest, CustomEndpointDelegate script, JiraProjectRead jira) {
+        RestFixture.Reply reply = send(rest, script, jira, [project: 'DEV', report: 'minimal', format: 'json'])
+        assert reply.status() == 200
+        return (Map) ((Map) new JsonSlurper().parseText(reply.entity().toString())).get('minimal')
+    }
+
+    private static void expectMinimalInstalledApps(JiraProjectRead jira, Plugin extra = null) {
         PluginMetadataManager metadata = jira.proxy(PluginMetadataManager)
         Plugin base = minimalPlugin('org.example', 'Base Tools')
         Plugin delivery = minimalPlugin('org.example.delivery', 'Delivery Tools')
         Plugin system = minimalPlugin('com.example.system', 'System tools')
+        List<Plugin> installed = [base, delivery, system]
+        if (extra != null) installed.add(extra)
         jira.expect('Worker.getComponent', [PluginMetadataManager], metadata)
         jira.expect('Worker.getComponent', [PluginAccessor], jira.proxy(PluginAccessor))
-        jira.expect('PluginAccessor.getPlugins', [], [base, delivery, system])
+        jira.expect('PluginAccessor.getPlugins', [], installed)
         jira.expect('PluginMetadataManager.isSystemProvided', [base], false)
         jira.expect('PluginMetadataManager.isSystemProvided', [delivery], false)
         jira.expect('PluginMetadataManager.isSystemProvided', [system], true)
+        if (extra != null) jira.expect('PluginMetadataManager.isSystemProvided', [extra], false)
     }
 
-    private static Plugin minimalPlugin(String key, String name) {
-        return getters(Plugin, [getKey: key, getName: name, getModuleDescriptors: Collections.emptyList()])
+    private static Plugin minimalPlugin(String key, String name, List<ModuleDescriptor> descriptors = []) {
+        return getters(Plugin, [getKey: key, getName: name, getModuleDescriptors: descriptors])
     }
 
     private static CustomField minimalField(String typeKey) {

@@ -172,6 +172,8 @@ final class SpaceConfigPlatformSuite {
         unavailableIsNotMissing(endpoint, fixture)
         readableCatalogDistinguishesMissingAndPresent(endpoint, fixture)
         estatePreservesReadableColumns(endpoint, fixture)
+        estateKeepsStoredColumnsAndJournalDiagnostics(endpoint, fixture)
+        estateOmitsCappedColumnsRatherThanShowingZero(endpoint, fixture)
         postInventoryDoesNotEnterWritePath(endpoint, fixture)
         postInventoryDistinguishesInfrastructureFailures(endpoint, fixture)
         minimalReportDistinguishesAbsentAndUnmeasured(endpoint, fixture)
@@ -260,6 +262,63 @@ final class SpaceConfigPlatformSuite {
         assert html.contains('column could not be read.')
         assert !html.contains('The estate could not be read.')
         assertFinished(executor)
+    }
+
+    private static void estateKeepsStoredColumnsAndJournalDiagnostics(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        ReadOnly executor = new ReadOnly(database(true, 'estate.sql', 'minimal.sql', 'properties.sql'))
+        Components components = services(executor)
+        List<String> journalReads = new ArrayList<String>()
+        PluginSettings journal = [get: { String key ->
+            journalReads.add(key)
+            if (key == 'cfcon.cfgexport.confluence.ARCH') return 'unreadable stored text'
+            assert key == 'cfcon.cfgexport.confluence.DOC'
+            return '{"product":"confluence","key":"DOC","exportedAt":"2026-12-20T00:00:00Z",' +
+                '"spaceKey":"DOC","title":"Saved snapshot","parentTitle":"Reports & Notes"}'
+        }, put: { String ignored, Object value -> throw new AssertionError('Estate read attempted to write the journal') }] as PluginSettings
+        components.values.put(PluginSettingsFactory, [createGlobalSettings: { -> journal }] as PluginSettingsFactory)
+        RestFixture.Reply reply = sendRequest(endpoint, fixture, 'GET', [:], '', components)
+        assert reply.status() == 200
+        String html = (String) reply.entity()
+        assert html.contains('id="estateTable"')
+        assert html.contains('ARCH: the stored value is not valid JSON.')
+        assert journalReads == ['cfcon.cfgexport.confluence.ARCH', 'cfcon.cfgexport.confluence.DOC']
+        String archived = estateRow(html, 'ARCH')
+        String documented = estateRow(html, 'DOC')
+        assert !archived.contains('is-logged')
+        assert archived.contains('<td class="col-categories num" data-sort="0">0</td>')
+        assert archived.contains('<td class="col-stylesheet num" data-sort="0"><span class="muted">no</span>')
+        assert documented.contains('class="is-logged"')
+        assert documented.contains('exported 2026-12-20 to DOC / Reports &amp; Notes')
+        assert documented.contains('<td class="col-appconfig" data-sort="2">plugin settings, Bandana</td>')
+        assert documented.contains('<td class="col-categories num" data-sort="2">2</td>')
+        assert documented.contains('<td class="col-stylesheet num" data-sort="1"><span class="muted">yes</span>')
+        assertFinished(executor)
+    }
+
+    private static void estateOmitsCappedColumnsRatherThanShowingZero(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        ReadOnly executor = new ReadOnly(database(true, 'estate.sql', 'minimal.sql', 'properties.sql', 'estate-side-cap.sql'))
+        RestFixture.Reply reply = sendRequest(endpoint, fixture, 'GET', [:], '', services(executor))
+        assert reply.status() == 200
+        String html = (String) reply.entity()
+        assert html.contains('More than 20000 spaces carry categories')
+        assert html.contains('More than 20000 custom stylesheets are stored')
+        for (String key : ['ARCH', 'DOC']) {
+            String row = estateRow(html, key)
+            for (String column : ['categories', 'stylesheet']) {
+                assert row.contains('class="col-' + column + ' num" data-sort="-1"><span class="state state-unreadable">')
+            }
+        }
+        assert estateRow(html, 'DOC').contains('<td class="col-appconfig" data-sort="2">plugin settings, Bandana</td>')
+        assertFinished(executor)
+    }
+
+    private static String estateRow(String html, String key) {
+        int position = html.indexOf('data-key="' + key + '"')
+        assert position >= 0
+        int start = html.lastIndexOf('<tr', position)
+        int end = html.indexOf('</tr>', position)
+        assert start >= 0 && end > start
+        return html.substring(start, end)
     }
 
     private static void postInventoryDoesNotEnterWritePath(CustomEndpointDelegate endpoint, RestFixture fixture) {

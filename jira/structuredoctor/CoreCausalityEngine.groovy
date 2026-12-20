@@ -16,7 +16,10 @@ final class CoreCausalityEngine {
             throw new IllegalArgumentException('findingId is required')
         }
         Map<CausalEdgeType, CausalEdge> byType = new LinkedHashMap<>()
-        for (CausalEdge edge : context.edges ?: []) {
+        Iterable<CausalEdge> edgesSource = context.edges ?: []
+        Iterator<CausalEdge> edges = edgesSource.iterator()
+        while (edges.hasNext()) {
+            CausalEdge edge = edges.next()
             validate(edge)
             if (byType.put(edge.type, edge) != null) {
                 throw new IllegalArgumentException('duplicate causal edge type: ' + edge.type)
@@ -27,7 +30,9 @@ final class CoreCausalityEngine {
         List<String> presentEvidence = []
         List<String> missingEvidence = []
         boolean allPresent = true
-        for (CausalEdgeType type : CHAIN) {
+        Iterator<CausalEdgeType> chain = CHAIN.iterator()
+        while (chain.hasNext()) {
+            CausalEdgeType type = chain.next()
             CausalEdge edge = byType.get(type)
             if (edge == null || !edge.present) {
                 allPresent = false

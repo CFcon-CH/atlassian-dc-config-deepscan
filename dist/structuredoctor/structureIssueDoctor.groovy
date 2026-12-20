@@ -40,7 +40,7 @@
  * INPUT jira/structuredoctor/LiveJiraGateway.groovy
  * INPUT jira/structuredoctor/LiveRepairInfrastructure.groovy
  * INPUT jira/structuredoctor/LiveStructureGateway.groovy
- * INPUT_SHA256 8312c325aa72d616d6ad4336a5514d9e44755b16c85c58987ebb0d4edaa097e0
+ * INPUT_SHA256 dcc98f3c7f4b63d6cfc705b80ed23255d8c250ac889115fff5e1d37da229894e
  */
 
 import com.almworks.jira.structure.api.StructureComponents
@@ -119,7 +119,9 @@ final class CoreAutomationAnalyzer {
         }
         List<AutomationFinding> findings = []
         Map<String, List<AutomationRuleSnapshot>> writers = writerIndex(analyzableRules)
-        for (Map.Entry<String, List<AutomationRuleSnapshot>> entry : writers.entrySet()) {
+        Iterator<Map.Entry<String, List<AutomationRuleSnapshot>>> writerEntries = writers.entrySet().iterator()
+        while (writerEntries.hasNext()) {
+            Map.Entry<String, List<AutomationRuleSnapshot>> entry = writerEntries.next()
             List<AutomationRuleSnapshot> overlapping = overlappingWriters(entry.value)
             if (overlapping.size() > 1) {
                 findings.add(finding(AutomationConflictType.MULTIPLE_WRITERS,
@@ -139,7 +141,7 @@ final class CoreAutomationAnalyzer {
         addHierarchyFindings(analyzableRules, context, findings, blockers)
         addStructureConsumerFindings(analyzableRules, context, findings)
         findings.sort { AutomationFinding left, AutomationFinding right ->
-            int typeOrder = left.type.name() <=> right.type.name()
+            int typeOrder = left.type.name().compareTo(right.type.name())
             typeOrder != 0 ? typeOrder : left.target <=> right.target
         }
         new AutomationAnalysis(
@@ -153,8 +155,13 @@ final class CoreAutomationAnalyzer {
 
     private static void addClearFindings(List<AutomationRuleSnapshot> rules,
                                          List<AutomationFinding> findings) {
-        for (AutomationRuleSnapshot rule : rules) {
-            for (String target : rule.clears ?: []) {
+        Iterator<AutomationRuleSnapshot> rulesCursor = rules.iterator()
+        while (rulesCursor.hasNext()) {
+            AutomationRuleSnapshot rule = rulesCursor.next()
+            Iterable<String> clearTargetsSource = rule.clears ?: []
+            Iterator<String> clearTargets = clearTargetsSource.iterator()
+            while (clearTargets.hasNext()) {
+                String target = clearTargets.next()
                 findings.add(finding(AutomationConflictType.CLEAR_ON_EMPTY,
                     [rule], target, 'Rule can clear a hierarchy-related target'))
             }
@@ -164,7 +171,9 @@ final class CoreAutomationAnalyzer {
     private static void addChainFindings(List<AutomationRuleSnapshot> rules,
                                          List<AutomationFinding> findings) {
         Set<String> targets = rules.collectMany { AutomationRuleSnapshot rule -> rule.writes ?: [] } as Set<String>
-        for (String target : targets) {
+        Iterator<String> targetCursor = targets.iterator()
+        while (targetCursor.hasNext()) {
+            String target = targetCursor.next()
             List<AutomationRuleSnapshot> writers = rules.findAll {
                 AutomationRuleSnapshot rule -> (rule.writes ?: []).contains(target)
             }
@@ -192,7 +201,9 @@ final class CoreAutomationAnalyzer {
             HierarchyLevel level -> level.issueTypeIds ?: []
         } as Set<Long>
         Set<String> targets = (context.hierarchyTargets ?: []) as Set<String>
-        for (AutomationRuleSnapshot rule : rules) {
+        Iterator<AutomationRuleSnapshot> rulesCursor = rules.iterator()
+        while (rulesCursor.hasNext()) {
+            AutomationRuleSnapshot rule = rulesCursor.next()
             if (!Collections.disjoint(rule.writes ?: [], targets) &&
                 (rule.issueTypeIds ?: []).any { Long id -> !knownTypes.contains(id) }) {
                 findings.add(finding(AutomationConflictType.INVALID_TARGET_LEVEL,
@@ -206,8 +217,13 @@ final class CoreAutomationAnalyzer {
                                                      AutomationAnalysisContext context,
                                                      List<AutomationFinding> findings) {
         Set<String> consumed = (context?.structureConsumedValues ?: []) as Set<String>
-        for (AutomationRuleSnapshot rule : rules) {
-            for (String target : (rule.writes ?: []).findAll { String value -> consumed.contains(value) }) {
+        Iterator<AutomationRuleSnapshot> rulesCursor = rules.iterator()
+        while (rulesCursor.hasNext()) {
+            AutomationRuleSnapshot rule = rulesCursor.next()
+            Iterable<String> consumedTargetsSource = (rule.writes ?: []).findAll { String value -> consumed.contains(value) }
+            Iterator<String> consumedTargets = consumedTargetsSource.iterator()
+            while (consumedTargets.hasNext()) {
+                String target = consumedTargets.next()
                 findings.add(finding(AutomationConflictType.STRUCTURE_CONSUMED_WRITE,
                     [rule], target, 'Rule writes a value consumed by the selected Structure'))
             }
@@ -217,8 +233,13 @@ final class CoreAutomationAnalyzer {
     private static Map<String, List<AutomationRuleSnapshot>> writerIndex(
         List<AutomationRuleSnapshot> rules) {
         Map<String, List<AutomationRuleSnapshot>> values = new LinkedHashMap<>()
-        for (AutomationRuleSnapshot rule : rules) {
-            for (String target : rule.writes ?: []) {
+        Iterator<AutomationRuleSnapshot> rulesCursor = rules.iterator()
+        while (rulesCursor.hasNext()) {
+            AutomationRuleSnapshot rule = rulesCursor.next()
+            Iterable<String> writeTargetsSource = rule.writes ?: []
+            Iterator<String> writeTargets = writeTargetsSource.iterator()
+            while (writeTargets.hasNext()) {
+                String target = writeTargets.next()
                 values.computeIfAbsent(target) { String ignored -> [] }.add(rule)
             }
         }
@@ -625,7 +646,9 @@ final class CoreCanonical {
         }
         if (value instanceof Map) {
             Map<String, Object> normalized = new TreeMap<String, Object>()
-            for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+            Iterator<Map.Entry<?, ?>> entries = ((Map<?, ?>) value).entrySet().iterator()
+            while (entries.hasNext()) {
+                Map.Entry<?, ?> entry = entries.next()
                 String key = String.valueOf(entry.key)
                 if (normalized.containsKey(key)) {
                     throw new IllegalArgumentException('canonical map key collision: ' + key)
@@ -723,7 +746,10 @@ final class CoreCausalityEngine {
             throw new IllegalArgumentException('findingId is required')
         }
         Map<CausalEdgeType, CausalEdge> byType = new LinkedHashMap<>()
-        for (CausalEdge edge : context.edges ?: []) {
+        Iterable<CausalEdge> edgesSource = context.edges ?: []
+        Iterator<CausalEdge> edges = edgesSource.iterator()
+        while (edges.hasNext()) {
+            CausalEdge edge = edges.next()
             validate(edge)
             if (byType.put(edge.type, edge) != null) {
                 throw new IllegalArgumentException('duplicate causal edge type: ' + edge.type)
@@ -734,7 +760,9 @@ final class CoreCausalityEngine {
         List<String> presentEvidence = []
         List<String> missingEvidence = []
         boolean allPresent = true
-        for (CausalEdgeType type : CHAIN) {
+        Iterator<CausalEdgeType> chain = CHAIN.iterator()
+        while (chain.hasNext()) {
+            CausalEdgeType type = chain.next()
             CausalEdge edge = byType.get(type)
             if (edge == null || !edge.present) {
                 allPresent = false
@@ -884,7 +912,9 @@ final class CoreDuplicateAnalyzer {
 
         List<DuplicateGroup> groups = []
         List<Finding> findings = []
-        for (Map.Entry<Long, List<OccurrenceSnapshot>> entry : byIssue.entrySet()) {
+        Iterator<Map.Entry<Long, List<OccurrenceSnapshot>>> issueEntries = byIssue.entrySet().iterator()
+        while (issueEntries.hasNext()) {
+            Map.Entry<Long, List<OccurrenceSnapshot>> entry = issueEntries.next()
             if (entry.value.size() < 2) {
                 continue
             }
@@ -945,7 +975,9 @@ final class CoreDuplicateAnalyzer {
         List<DuplicateOccurrence> choices = []
         Set<String> occurrenceIds = [] as Set<String>
         int ordinal = 0
-        for (OccurrenceSnapshot occurrence : occurrences) {
+        Iterator<OccurrenceSnapshot> occurrenceCursor = occurrences.iterator()
+        while (occurrenceCursor.hasNext()) {
+            OccurrenceSnapshot occurrence = occurrenceCursor.next()
             ordinal++
             if (blank(occurrence.occurrenceId) || !occurrenceIds.add(occurrence.occurrenceId)) {
                 blockers.add('physical-occurrence-identity')
@@ -1154,7 +1186,10 @@ final class CoreDuplicateSupport {
 
     static Map<Long, IssueRelationSnapshot> relationIndex(List<IssueRelationSnapshot> relations) {
         Map<Long, IssueRelationSnapshot> values = [:]
-        for (IssueRelationSnapshot relation : relations ?: []) {
+        Iterable<IssueRelationSnapshot> relationCursorSource = relations ?: []
+        Iterator<IssueRelationSnapshot> relationCursor = relationCursorSource.iterator()
+        while (relationCursor.hasNext()) {
+            IssueRelationSnapshot relation = relationCursor.next()
             values.put(relation.issueId, relation)
         }
         values
@@ -1162,8 +1197,14 @@ final class CoreDuplicateSupport {
 
     static Map<Long, HierarchyLevel> hierarchyIndex(HierarchySnapshot hierarchy) {
         Map<Long, HierarchyLevel> values = [:]
-        for (HierarchyLevel level : hierarchy?.levels ?: []) {
-            for (Long issueTypeId : level.issueTypeIds ?: []) {
+        Iterable<HierarchyLevel> levelsSource = hierarchy?.levels ?: []
+        Iterator<HierarchyLevel> levels = levelsSource.iterator()
+        while (levels.hasNext()) {
+            HierarchyLevel level = levels.next()
+            Iterable<Long> issueTypesSource = level.issueTypeIds ?: []
+            Iterator<Long> issueTypes = issueTypesSource.iterator()
+            while (issueTypes.hasNext()) {
+                Long issueTypeId = issueTypes.next()
                 values.put(issueTypeId, level)
             }
         }
@@ -1172,8 +1213,14 @@ final class CoreDuplicateSupport {
 
     static boolean validHierarchyMapping(HierarchySnapshot hierarchy) {
         Set<Long> assigned = [] as Set<Long>
-        for (HierarchyLevel level : hierarchy?.levels ?: []) {
-            for (Long issueTypeId : level.issueTypeIds ?: []) {
+        Iterable<HierarchyLevel> levelsSource = hierarchy?.levels ?: []
+        Iterator<HierarchyLevel> levels = levelsSource.iterator()
+        while (levels.hasNext()) {
+            HierarchyLevel level = levels.next()
+            Iterable<Long> issueTypesSource = level.issueTypeIds ?: []
+            Iterator<Long> issueTypes = issueTypesSource.iterator()
+            while (issueTypes.hasNext()) {
+                Long issueTypeId = issueTypes.next()
                 if (issueTypeId == null || !assigned.add(issueTypeId)) {
                     return false
                 }
@@ -1184,7 +1231,10 @@ final class CoreDuplicateSupport {
 
     static Map<String, GeneratorSnapshot> generatorIndex(List<GeneratorSnapshot> generators) {
         Map<String, GeneratorSnapshot> values = [:]
-        for (GeneratorSnapshot generator : generators ?: []) {
+        Iterable<GeneratorSnapshot> generatorCursorSource = generators ?: []
+        Iterator<GeneratorSnapshot> generatorCursor = generatorCursorSource.iterator()
+        while (generatorCursor.hasNext()) {
+            GeneratorSnapshot generator = generatorCursor.next()
             values.put(String.valueOf(generator.generatorId), generator)
         }
         values
@@ -1216,7 +1266,9 @@ final class CoreHierarchyAnalyzer {
         }
 
         Map<Long, HierarchyLevel> levelsByIssueType = [:]
-        for (HierarchyLevel level : snapshot.hierarchy.levels) {
+        Iterator<HierarchyLevel> levels = snapshot.hierarchy.levels.iterator()
+        while (levels.hasNext()) {
+            HierarchyLevel level = levels.next()
             for (Long issueTypeId : level.issueTypeIds) {
                 if (issueTypeId == null || levelsByIssueType.containsKey(issueTypeId)) {
                     blockers.add('jira-hierarchy')
@@ -1230,7 +1282,9 @@ final class CoreHierarchyAnalyzer {
         }
 
         Map<Long, IssueRelationSnapshot> relationsByIssue = [:]
-        for (IssueRelationSnapshot relation : snapshot.relations) {
+        Iterator<IssueRelationSnapshot> relationCursor = snapshot.relations.iterator()
+        while (relationCursor.hasNext()) {
+            IssueRelationSnapshot relation = relationCursor.next()
             if (relationsByIssue.put(relation.issueId, relation) != null) {
                 blockers.add('jira-relations')
             }
@@ -1241,7 +1295,9 @@ final class CoreHierarchyAnalyzer {
 
         long topRank = snapshot.hierarchy.levels.collect { HierarchyLevel level -> level.rank }.max()
         List<Finding> findings = []
-        for (IssueRelationSnapshot relation : snapshot.relations) {
+        Iterator<IssueRelationSnapshot> relationsToAnalyze = snapshot.relations.iterator()
+        while (relationsToAnalyze.hasNext()) {
+            IssueRelationSnapshot relation = relationsToAnalyze.next()
             analyzeRelation(snapshot, relation, relationsByIssue, levelsByIssueType,
                 topRank, findings, blockers)
         }
@@ -1254,9 +1310,9 @@ final class CoreHierarchyAnalyzer {
             if (issueOrder != 0) {
                 return issueOrder
             }
-            int typeOrder = left.type.name() <=> right.type.name()
+            int typeOrder = left.type.name().compareTo(right.type.name())
             typeOrder != 0 ? typeOrder :
-                left.occurrenceIds.join(',') <=> right.occurrenceIds.join(',')
+                left.occurrenceIds.join(',').compareTo(right.occurrenceIds.join(','))
         }
         result(findings, blockers.unique().sort())
     }
@@ -1411,7 +1467,9 @@ final class CoreImpactSimulator {
         List<String> removed = before.keySet().findAll { String id -> !after.containsKey(id) } as List<String>
         List<String> moved = []
         List<String> unchanged = []
-        for (String id : before.keySet().findAll { String value -> after.containsKey(value) }) {
+        Iterator<String> commonIds = (before.keySet().findAll { String value -> after.containsKey(value) }).iterator()
+        while (commonIds.hasNext()) {
+            String id = commonIds.next()
             if (signature(before.get(id)) == signature(after.get(id))) {
                 unchanged.add(id)
             } else {
@@ -1430,7 +1488,10 @@ final class CoreImpactSimulator {
     private static void checkFingerprints(SimulationRequest request,
                                           List<String> blockers) {
         Map<String, String> current = request.currentFingerprints ?: [:]
-        for (EvidenceRequirement requirement : request.repairPackage.requirements ?: []) {
+        Iterable<EvidenceRequirement> requirementsSource = request.repairPackage.requirements ?: []
+        Iterator<EvidenceRequirement> requirements = requirementsSource.iterator()
+        while (requirements.hasNext()) {
+            EvidenceRequirement requirement = requirements.next()
             if (requirement.required && current.get(requirement.source) != requirement.fingerprint) {
                 blockers.add('stale-dependency:' + requirement.source)
             }
@@ -1446,7 +1507,9 @@ final class CoreImpactSimulator {
             return [:]
         }
         Map<String, OccurrenceSnapshot> values = new LinkedHashMap<>()
-        for (OccurrenceSnapshot occurrence : occurrences) {
+        Iterator<OccurrenceSnapshot> occurrenceCursor = occurrences.iterator()
+        while (occurrenceCursor.hasNext()) {
+            OccurrenceSnapshot occurrence = occurrenceCursor.next()
             if (occurrence.occurrenceId == null ||
                 values.put(occurrence.occurrenceId, occurrence) != null) {
                 blockers.add('invalid-' + side + '-occurrence-identity')
@@ -1461,7 +1524,10 @@ final class CoreImpactSimulator {
         Map<String, Finding> beforeFindings = (request.beforeFindings ?: []).collectEntries {
             Finding finding -> [(finding.id): finding]
         } as Map<String, Finding>
-        for (String groupId : request.repairPackage.findingGroupIds ?: []) {
+        Iterable<String> groupIdsSource = request.repairPackage.findingGroupIds ?: []
+        Iterator<String> groupIds = groupIdsSource.iterator()
+        while (groupIds.hasNext()) {
+            String groupId = groupIds.next()
             Finding finding = beforeFindings.get(groupId)
             if (finding?.type != FindingType.DUPLICATE) {
                 continue
@@ -1479,7 +1545,10 @@ final class CoreImpactSimulator {
                                            List<String> removed,
                                            List<String> blockers) {
         Set<String> selected = (request.selectedPermanentRowIds ?: []) as Set<String>
-        for (String rowId : request.repairPackage.permanentRowIds ?: []) {
+        Iterable<String> permanentRowsSource = request.repairPackage.permanentRowIds ?: []
+        Iterator<String> permanentRows = permanentRowsSource.iterator()
+        while (permanentRows.hasNext()) {
+            String rowId = permanentRows.next()
             if (removed.contains(rowId) && !selected.contains(rowId)) {
                 blockers.add('permanent-row-not-selected:' + rowId)
             }
@@ -1492,12 +1561,16 @@ final class CoreImpactSimulator {
         Set<String> afterIds = (request.afterFindings ?: [])*.id as Set<String>
         Set<String> selected = (request.selectedFindingIds ?: []) as Set<String>
         Set<String> approvedNew = (request.approvedNewFindingIds ?: []) as Set<String>
-        for (String findingId : afterIds - beforeIds) {
+        Iterator<String> addedIds = (afterIds - beforeIds).iterator()
+        while (addedIds.hasNext()) {
+            String findingId = addedIds.next()
             if (!approvedNew.contains(findingId)) {
                 blockers.add('new-unapproved-finding:' + findingId)
             }
         }
-        for (String findingId : beforeIds - afterIds) {
+        Iterator<String> removedIds = (beforeIds - afterIds).iterator()
+        while (removedIds.hasNext()) {
+            String findingId = removedIds.next()
             if (!selected.contains(findingId)) {
                 blockers.add('unselected-finding-changed:' + findingId)
             }
@@ -1786,7 +1859,9 @@ final class CoreProposalPlanner {
             ProposalCandidate candidate ->
                 !(candidate.findingGroupIds as Set<String>).intersect(selected).isEmpty()
         }
-        for (String groupId : selected) {
+        Iterator<String> selectedGroups = selected.iterator()
+        while (selectedGroups.hasNext()) {
+            String groupId = selectedGroups.next()
             if (!relevant.any { ProposalCandidate candidate ->
                 candidate.findingGroupIds.contains(groupId)
             }) {
@@ -1830,7 +1905,9 @@ final class CoreProposalPlanner {
         if (selected.size() != (selection.findingGroupIds ?: []).size()) {
             blockers.add('duplicate-finding-selection')
         }
-        for (String groupId : selected) {
+        Iterator<String> selectedGroups = selected.iterator()
+        while (selectedGroups.hasNext()) {
+            String groupId = selectedGroups.next()
             DuplicateGroup group = groups.get(groupId)
             if (group == null) {
                 blockers.add('unknown-finding-group:' + groupId)
@@ -1844,7 +1921,10 @@ final class CoreProposalPlanner {
                 blockers.add('invalid-retain-occurrence:' + groupId)
             }
         }
-        for (String groupId : selection.retainOccurrenceByGroup?.keySet() ?: []) {
+        Iterable<String> retainedGroupsSource = selection.retainOccurrenceByGroup?.keySet() ?: []
+        Iterator<String> retainedGroups = retainedGroupsSource.iterator()
+        while (retainedGroups.hasNext()) {
+            String groupId = retainedGroups.next()
             if (!selected.contains(groupId)) {
                 blockers.add('unexpected-retain-selection:' + groupId)
             }
@@ -1902,7 +1982,10 @@ final class CoreProposalPlanner {
         } else {
             blockers.add('dependency-fingerprint:jira-hierarchy')
         }
-        for (Long generatorId : candidate.generatorIds ?: []) {
+        Iterable<Long> generatorIdsSource = candidate.generatorIds ?: []
+        Iterator<Long> generatorIds = generatorIdsSource.iterator()
+        while (generatorIds.hasNext()) {
+            Long generatorId = generatorIds.next()
             GeneratorSnapshot generator = snapshot.generators.find {
                 GeneratorSnapshot item -> item.generatorId == generatorId
             }
@@ -1913,7 +1996,10 @@ final class CoreProposalPlanner {
                 blockers.add('dependency-fingerprint:generator:' + generatorId)
             }
         }
-        for (Long issueId : candidate.affectedIssueIds ?: []) {
+        Iterable<Long> issueIdsSource = candidate.affectedIssueIds ?: []
+        Iterator<Long> issueIds = issueIdsSource.iterator()
+        while (issueIds.hasNext()) {
+            Long issueId = issueIds.next()
             IssueRelationSnapshot relation = snapshot.relations.find {
                 IssueRelationSnapshot item -> item.issueId == issueId
             }
@@ -1926,7 +2012,10 @@ final class CoreProposalPlanner {
                 blockers.add('dependency-fingerprint:jira-issue:' + issueId)
             }
         }
-        for (EvidenceRequirement requirement : candidate.requirements ?: []) {
+        Iterable<EvidenceRequirement> requirementsSource = candidate.requirements ?: []
+        Iterator<EvidenceRequirement> requirements = requirementsSource.iterator()
+        while (requirements.hasNext()) {
+            EvidenceRequirement requirement = requirements.next()
             addRequirement(values, requirement, blockers)
         }
         values.values() as List<EvidenceRequirement>
@@ -2582,14 +2671,18 @@ final class CoreSupport {
         }
         if (value instanceof Map) {
             Map<String, Object> safeMap = new LinkedHashMap<String, Object>()
-            for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+            Iterator<Map.Entry<?, ?>> entries = ((Map<?, ?>) value).entrySet().iterator()
+            while (entries.hasNext()) {
+                Map.Entry<?, ?> entry = entries.next()
                 safeMap.put(String.valueOf(entry.key), jsonSafe(entry.value))
             }
             return safeMap
         }
         if (value instanceof Iterable) {
             List<Object> safeItems = []
-            for (Object nested : (Iterable<?>) value) {
+            Iterator<?> items = ((Iterable<?>) value).iterator()
+            while (items.hasNext()) {
+                Object nested = items.next()
                 safeItems.add(jsonSafe(nested))
             }
             return safeItems
@@ -5149,10 +5242,6 @@ Closure<Object> rejectJsonPost = {
         { -> httpRequest?.getContentType() } as Supplier<String>, body))
 }
 
-Closure<String> html = { Object value ->
-    CoreSupport.html(value)
-}
-
 Closure<Map<String, Object>> errorDetails = { ErrorCollection errors ->
     if (errors == null) return [messages: [], fields: [:]]
     List<String> messages = []
@@ -5699,161 +5788,6 @@ Closure<InspectionResult> inspectStructure = { Long structureId, String rawIssue
         generators: generators
     ]
     new InspectionResult(status: 200, payload: payload)
-}
-
-Closure<String> renderPage = {
-        List<Structure> structures, Map<String, Object> analysis,
-        Long selectedStructureId, String enteredIssueKey ->
-    String options = structures.collect { Structure structure ->
-        boolean selected = selectedStructureId != null && structure.getId() == selectedStructureId
-        ("<option value=\"${html.call(structure.getId())}\"${selected ? ' selected' : ''}>" +
-            "${html.call(structure.getName())} (#${html.call(structure.getId())})</option>").toString()
-    }.join('\n')
-
-    String result = ''
-    if (analysis != null) {
-        if (Boolean.FALSE == analysis.get('ok')) {
-            result = "<section class=\"card error\"><h2>Analysis failed</h2><pre>" +
-                "${html.call(JsonOutput.prettyPrint(JsonOutput.toJson(analysis)))}</pre></section>"
-        } else {
-            Map<String, Object> issueData = (Map<String, Object>) analysis.get('issue')
-            Map<String, Object> structureData = (Map<String, Object>) analysis.get('structure')
-            Map<String, Object> fieldsData = (Map<String, Object>) analysis.get('fields')
-            Map<String, Object> sourceData = (Map<String, Object>) fieldsData.get('source')
-            Map<String, Object> parentData = (Map<String, Object>) fieldsData.get('parentLink')
-            Map<String, Object> evidenceData = (Map<String, Object>) analysis.get('structureEvidence')
-            Map<String, Object> duplicateData = (Map<String, Object>) analysis.get('duplicates')
-            Map<String, Object> fixData = (Map<String, Object>) analysis.get('fix')
-            List<Map<String, Object>> findingsData =
-                (List<Map<String, Object>>) (analysis.get('diagnosis') ?: [])
-
-            String findings = findingsData.collect { Map<String, Object> finding ->
-                ("<li class=\"${html.call(finding.get('severity'))}\"><strong>" +
-                    "${html.call(finding.get('code'))}</strong><br>${html.call(finding.get('message'))}</li>").toString()
-            }.join('\n')
-            String fixButton = Boolean.TRUE == fixData.get('available') ? """
-                <button id="fixButton" type="button">Set Parent Link to ${html.call(fixData.get('to'))}</button>
-                <span id="fixStatus"></span>
-                <script>
-                document.getElementById('fixButton').addEventListener('click', async function () {
-                  const button = this;
-                  const status = document.getElementById('fixStatus');
-                  if (!window.confirm('Set Parent Link of ${html.call(issueData.get('key'))} to ${html.call(fixData.get('to'))}?')) return;
-                  button.disabled = true;
-                  status.textContent = ' Applying fix ...';
-                  try {
-                    const url = window.location.pathname.replace(/structureIssueDoctor\$/, 'structureIssueDoctorFix');
-                    const response = await fetch(url, {
-                      method: 'POST',
-                      credentials: 'same-origin',
-                      headers: {'Content-Type': 'application/json'},
-                      body: ${JsonOutput.toJson(JsonOutput.toJson([structureId: structureData.get('id'), issueKey: issueData.get('key'), confirm: FIX_CONFIRMATION]))}
-                    });
-                    const data = await response.json();
-                    if (!response.ok || !data.ok) throw new Error(data.message || data.error || 'Fix failed');
-                    status.textContent = ' Fix completed. Refreshing analysis ...';
-                    window.setTimeout(() => window.location.reload(), 800);
-                  } catch (error) {
-                    status.textContent = ' ' + error.message;
-                    button.disabled = false;
-                  }
-                });
-                </script>
-            """.toString() : "<p><strong>No automatic fix is available.</strong> " +
-                "${html.call(((List<?>) (fixData.get('blockers') ?: [])).join(' '))}</p>"
-
-            List<Map<String, Object>> generatorData =
-                (List<Map<String, Object>>) (analysis.get('generators') ?: [])
-            String generatorRows = generatorData.collect { Map<String, Object> generator ->
-                Map<String, Object> issueMatch = (Map<String, Object>) generator.get('issueMatch')
-                String match = issueMatch == null ? '' : Boolean.TRUE == issueMatch.get('valid') ?
-                    String.valueOf(issueMatch.get('matches')) : 'Error'
-                ("<tr><td>${html.call(generator.get('id'))}</td><td>${html.call(generator.get('kind'))}</td>" +
-                    "<td><code>${html.call(generator.get('moduleKey'))}</code></td><td>${html.call(match)}</td></tr>").toString()
-            }.join('\n')
-
-            String duplicateSection = ''
-            if (duplicateData != null && Boolean.TRUE == duplicateData.get('detected')) {
-                List<Map<String, Object>> duplicateReasonData =
-                    (List<Map<String, Object>>) (duplicateData.get('reasons') ?: [])
-                List<Map<String, Object>> occurrenceData =
-                    (List<Map<String, Object>>) (duplicateData.get('occurrences') ?: [])
-                String duplicateReasonItems = duplicateReasonData.collect { Map<String, Object> reason ->
-                    ("<li><strong>${html.call(reason.get('code'))}</strong><br>" +
-                        "${html.call(reason.get('message'))}</li>").toString()
-                }.join('\n')
-                String occurrenceRows = occurrenceData.collect { Map<String, Object> occurrence ->
-                    ("<tr><td>${html.call(occurrence.get('rowId'))}</td>" +
-                        "<td>${html.call(occurrence.get('depth'))}</td>" +
-                        "<td>${html.call(occurrence.get('parentLabel'))}</td>" +
-                        "<td>${html.call(occurrence.get('sourceLabel'))}</td></tr>").toString()
-                }.join('\n')
-                duplicateSection = """
-                    <section class="card duplicate">
-                      <h3>Duplicate analysis</h3>
-                      <p><strong>${html.call(duplicateData.get('summary'))}</strong></p>
-                      <ul class="findings">${duplicateReasonItems}</ul>
-                      <table>
-                        <thead><tr><th>Row ID</th><th>Depth</th><th>Immediate parent</th><th>Source</th></tr></thead>
-                        <tbody>${occurrenceRows}</tbody>
-                      </table>
-                      <p><strong>Recommended action:</strong> ${html.call(duplicateData.get('recommendedAction'))}</p>
-                      <p class="note">Duplicate removal is not offered automatically because occurrences under different parents can represent intentional hierarchy relationships.</p>
-                    </section>
-                """.toString()
-            }
-
-            List<?> sourceValues = (List<?>) (sourceData.get('value') ?: ['(empty)'])
-            List<?> parentValues = (List<?>) (parentData.get('value') ?: ['(empty)'])
-
-            result = """
-                <section class="card">
-                  <h2>${html.call(issueData.get('key'))} in ${html.call(structureData.get('name'))}</h2>
-                  <dl>
-                    <dt>In structure</dt><dd>${Boolean.TRUE == issueData.get('present') ? 'YES' : 'NO'}</dd>
-                    <dt>Occurrences</dt><dd>${html.call(issueData.get('occurrences'))}</dd>
-                    <dt>${html.call(SOURCE_FIELD_NAME)}</dt><dd>${html.call(sourceValues.join(', '))}</dd>
-                    <dt>${html.call(parentData.get('name'))}</dt><dd>${html.call(parentValues.join(', '))}</dd>
-                    <dt>Advanced Roadmaps extender</dt><dd>${Boolean.TRUE == evidenceData.get('advancedRoadmapsChildrenExtender') ? 'YES' : 'NO'}</dd>
-                  </dl>
-                  <h3>Diagnosis</h3>
-                  <ul class="findings">${findings}</ul>
-                  <div class="fix">${fixButton}</div>
-                </section>
-                ${duplicateSection}
-                <details class="card"><summary>Generators and technical details</summary>
-                  <table><thead><tr><th>ID</th><th>Type</th><th>Module Key</th><th>Issue matches JQL</th></tr></thead>
-                  <tbody>${generatorRows}</tbody></table>
-                  <pre>${html.call(JsonOutput.prettyPrint(JsonOutput.toJson(analysis)))}</pre>
-                </details>
-            """.toString()
-        }
-    }
-
-    return """<!doctype html>
-    <html lang="en"><head><meta charset="utf-8"><title>Structure Issue Doctor</title>
-    <style>
-      body{font:14px Arial,sans-serif;color:#172b4d;background:#f4f5f7;margin:0;padding:28px}
-      main{max-width:1100px;margin:auto}.card{background:white;border:1px solid #dfe1e6;border-radius:6px;padding:20px;margin:0 0 18px}
-      h1{margin-top:0}label{display:block;font-weight:600;margin:12px 0 5px}select,input{box-sizing:border-box;width:100%;max-width:650px;padding:9px;border:1px solid #7a869a;border-radius:3px}
-      button{margin-top:16px;background:#0052cc;color:white;border:0;border-radius:3px;padding:10px 14px;font-weight:600;cursor:pointer}button:disabled{opacity:.55}
-      dl{display:grid;grid-template-columns:220px 1fr;gap:7px}dt{font-weight:600}dd{margin:0}.findings{padding-left:22px}.findings li{margin:9px 0}.error{color:#ae2a19}.warning{color:#7f5f01}.ok{color:#216e4e}
-      table{border-collapse:collapse;width:100%;margin-top:14px}th,td{border:1px solid #dfe1e6;padding:7px;text-align:left}pre{white-space:pre-wrap;word-break:break-word;background:#f4f5f7;padding:12px;max-height:420px;overflow:auto}
-      summary{cursor:pointer;font-weight:600}.note{color:#44546f}.fix{border-top:1px solid #dfe1e6;margin-top:16px;padding-top:4px}
-    </style></head><body><main>
-      <section class="card">
-        <h1>Structure Issue Doctor</h1>
-        <p class="note">Select a structure, enter an issue key, and run the analysis. Changes are only made through an explicitly offered fix.</p>
-        <form method="get">
-          <label for="structureId">Structure</label>
-          <select id="structureId" name="structureId" required><option value="">Select a structure</option>${options}</select>
-          <label for="issueKey">Issue key</label>
-          <input id="issueKey" name="issueKey" value="${html.call(enteredIssueKey)}" placeholder="ABC-123" required pattern="[A-Za-z][A-Za-z0-9_]*-[0-9]+">
-          <button type="submit">Analyze</button>
-        </form>
-      </section>
-      ${result}
-    </main></body></html>""".toString()
 }
 
 LiveStructureGateway doctorStructureGateway = new LiveStructureGateway({

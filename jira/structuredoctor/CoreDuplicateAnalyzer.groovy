@@ -31,7 +31,9 @@ final class CoreDuplicateAnalyzer {
 
         List<DuplicateGroup> groups = []
         List<Finding> findings = []
-        for (Map.Entry<Long, List<OccurrenceSnapshot>> entry : byIssue.entrySet()) {
+        Iterator<Map.Entry<Long, List<OccurrenceSnapshot>>> issueEntries = byIssue.entrySet().iterator()
+        while (issueEntries.hasNext()) {
+            Map.Entry<Long, List<OccurrenceSnapshot>> entry = issueEntries.next()
             if (entry.value.size() < 2) {
                 continue
             }
@@ -92,7 +94,9 @@ final class CoreDuplicateAnalyzer {
         List<DuplicateOccurrence> choices = []
         Set<String> occurrenceIds = [] as Set<String>
         int ordinal = 0
-        for (OccurrenceSnapshot occurrence : occurrences) {
+        Iterator<OccurrenceSnapshot> occurrenceCursor = occurrences.iterator()
+        while (occurrenceCursor.hasNext()) {
+            OccurrenceSnapshot occurrence = occurrenceCursor.next()
             ordinal++
             if (blank(occurrence.occurrenceId) || !occurrenceIds.add(occurrence.occurrenceId)) {
                 blockers.add('physical-occurrence-identity')

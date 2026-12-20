@@ -44,7 +44,10 @@ final class CoreDuplicateSupport {
 
     static Map<Long, IssueRelationSnapshot> relationIndex(List<IssueRelationSnapshot> relations) {
         Map<Long, IssueRelationSnapshot> values = [:]
-        for (IssueRelationSnapshot relation : relations ?: []) {
+        Iterable<IssueRelationSnapshot> relationCursorSource = relations ?: []
+        Iterator<IssueRelationSnapshot> relationCursor = relationCursorSource.iterator()
+        while (relationCursor.hasNext()) {
+            IssueRelationSnapshot relation = relationCursor.next()
             values.put(relation.issueId, relation)
         }
         values
@@ -52,8 +55,14 @@ final class CoreDuplicateSupport {
 
     static Map<Long, HierarchyLevel> hierarchyIndex(HierarchySnapshot hierarchy) {
         Map<Long, HierarchyLevel> values = [:]
-        for (HierarchyLevel level : hierarchy?.levels ?: []) {
-            for (Long issueTypeId : level.issueTypeIds ?: []) {
+        Iterable<HierarchyLevel> levelsSource = hierarchy?.levels ?: []
+        Iterator<HierarchyLevel> levels = levelsSource.iterator()
+        while (levels.hasNext()) {
+            HierarchyLevel level = levels.next()
+            Iterable<Long> issueTypesSource = level.issueTypeIds ?: []
+            Iterator<Long> issueTypes = issueTypesSource.iterator()
+            while (issueTypes.hasNext()) {
+                Long issueTypeId = issueTypes.next()
                 values.put(issueTypeId, level)
             }
         }
@@ -62,8 +71,14 @@ final class CoreDuplicateSupport {
 
     static boolean validHierarchyMapping(HierarchySnapshot hierarchy) {
         Set<Long> assigned = [] as Set<Long>
-        for (HierarchyLevel level : hierarchy?.levels ?: []) {
-            for (Long issueTypeId : level.issueTypeIds ?: []) {
+        Iterable<HierarchyLevel> levelsSource = hierarchy?.levels ?: []
+        Iterator<HierarchyLevel> levels = levelsSource.iterator()
+        while (levels.hasNext()) {
+            HierarchyLevel level = levels.next()
+            Iterable<Long> issueTypesSource = level.issueTypeIds ?: []
+            Iterator<Long> issueTypes = issueTypesSource.iterator()
+            while (issueTypes.hasNext()) {
+                Long issueTypeId = issueTypes.next()
                 if (issueTypeId == null || !assigned.add(issueTypeId)) {
                     return false
                 }
@@ -74,7 +89,10 @@ final class CoreDuplicateSupport {
 
     static Map<String, GeneratorSnapshot> generatorIndex(List<GeneratorSnapshot> generators) {
         Map<String, GeneratorSnapshot> values = [:]
-        for (GeneratorSnapshot generator : generators ?: []) {
+        Iterable<GeneratorSnapshot> generatorCursorSource = generators ?: []
+        Iterator<GeneratorSnapshot> generatorCursor = generatorCursorSource.iterator()
+        while (generatorCursor.hasNext()) {
+            GeneratorSnapshot generator = generatorCursor.next()
             values.put(String.valueOf(generator.generatorId), generator)
         }
         values

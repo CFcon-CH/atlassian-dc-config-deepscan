@@ -55,7 +55,9 @@ final class CoreCanonical {
         }
         if (value instanceof Map) {
             Map<String, Object> normalized = new TreeMap<String, Object>()
-            for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+            Iterator<Map.Entry<?, ?>> entries = ((Map<?, ?>) value).entrySet().iterator()
+            while (entries.hasNext()) {
+                Map.Entry<?, ?> entry = entries.next()
                 String key = String.valueOf(entry.key)
                 if (normalized.containsKey(key)) {
                     throw new IllegalArgumentException('canonical map key collision: ' + key)

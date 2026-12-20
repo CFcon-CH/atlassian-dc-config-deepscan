@@ -121,6 +121,26 @@ check("scope.mentionsLibraryVisible", Uma.SCOPE_CAVEAT.contains("library-visible
 check("scope.mentionsHidden", Uma.SCOPE_CAVEAT.contains("hidden"), true)
 check("scope.definesReadComplete", Uma.SCOPE_CAVEAT.contains("read error"), true)
 
+// Missing macro fields are not positive evidence of anything in the template.
+check('missing analysis has no signal', Uma.signalsOf(null), [])
+check('unavailable parameter count defaults to zero', Uma.intOf(null, 'parameterCount'), 0)
+check('unavailable description stays empty', Uma.strOf(null, 'description'), '')
+check('unavailable header has no fields', Uma.mapOf(null, 'documentedHeader'), [:])
+check('unavailable analysis is not marked analyzed', Uma.boolOf(null, 'analyzed'), false)
+check('a sparse list keeps its positional separator', Uma.joined([categories: ['admin', null, 'report']], 'categories', ', '),
+    'admin, , report')
+check('a missing template has no matches', Uma.matchGroup(Pattern.compile('(report)'), null, 1), [] as Set)
+check('unmatched optional and blank captures are not evidence',
+    Uma.matchGroup(Pattern.compile('(?m)^tag(?:=(.*))?$'), 'tag\ntag= \ntag=report\ntag=report', 1), ['report'] as Set)
+check('a missing template cannot contain a signal', Uma.contains(null, 'getPage'), false)
+check('a missing template has no lines', Uma.countLines(null), 0)
+check('an empty template has no lines', Uma.countLines(''), 0)
+check('an absent comment block has no metadata', Uma.commentMetadata(null), [:])
+check('an unnamed macro cannot match an explicit name filter', Uma.matchesNameFilter('report', null), false)
+check('an absent value is handled before HTML escaping', Uma.esc(null), '')
+check('one Velocity comment line is reported in the singular',
+    Uma.functionCell([name: 'report', analysis: [analyzed: true, commentLines: 1]]).contains('1 comment line excluded'), true)
+
 /* ---- the comment split --------------------------------------------------
  * The regression that motivates this block: a real macro carried the Atlassian
  * best-practice header including "## Source: https://community.atlassian.com/...".
@@ -686,6 +706,16 @@ Map noAnalysis = [name: "raw", macroKey: "raw", parameters: [], categories: []] 
 String mdNoAnalysis = Uma.toMarkdown([noAnalysis], true, [], [:])
 check("md.noAnalysis", mdNoAnalysis.contains("not analysed"), true)
 check("md.templateNotRequested", mdNoAnalysis.contains("Template not requested"), true)
+Map missingTemplate = new LinkedHashMap(noAnalysis)
+missingTemplate.put('template', null)
+String mdMissingTemplate = Uma.toMarkdown([missingTemplate], true, [], null)
+check('md.requestedButMissingTemplate', mdMissingTemplate.contains('No template recorded.'), true)
+check('md.missingTemplateWasStillRequested', mdMissingTemplate.contains('Template not requested'), false)
+check('md.noCompletenessEvidenceIsNotAZeroCount', mdMissingTemplate.contains('UNKNOWN for this export'), true)
+
+String htmlNoActions = Uma.toHtml([noAnalysis], true, [], null, null, '')
+check('html.emptyCompletenessUrlIsNotAnAction', htmlNoActions.contains('>Check completeness</a>'), false)
+check('html.missingExportOptionsDoNotBecomeLiteralText', htmlNoActions.contains('<div id="exportOptions"></div>'), true)
 
 String mdIncomplete = Uma.toMarkdown([], false, ["getMacros() failed"], [:])
 check("md.incomplete", mdIncomplete.contains("Warning: incomplete read"), true)

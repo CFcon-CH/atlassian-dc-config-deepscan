@@ -29,6 +29,8 @@ import com.atlassian.confluence.search.v2.query.MacroUsageQuery
 import com.atlassian.confluence.search.v2.query.TextFieldQuery
 import com.atlassian.confluence.search.v2.query.WildcardTextFieldQuery
 import com.atlassian.confluence.spaces.Space
+import com.atlassian.confluence.renderer.UserMacroConfig
+import com.atlassian.confluence.renderer.UserMacroLibrary
 import com.atlassian.confluence.themes.BaseColourScheme
 import com.atlassian.confluence.themes.ColourSchemeManager
 import com.atlassian.confluence.themes.ThemeManager
@@ -186,6 +188,7 @@ final class SpaceConfigPlatformSuite {
         detailExportReadsBackNewParentBeforeWritingChild(endpoint, fixture, false)
         rebuildRejectsWrongSpaceOrUnreadableChildren(endpoint, fixture)
         macroUsagePreservesPartialLowerBounds(endpoint, fixture)
+        macroUsageSeparatesAppAndUserOwnership(endpoint, fixture)
         permissionGrantsStayScopedAndAttributed(endpoint, fixture)
         templatesStaySeparatedByOwnership(endpoint, fixture)
         lookAndFeelReportsStoredOverrides(endpoint, fixture, true)
@@ -1010,6 +1013,49 @@ final class SpaceConfigPlatformSuite {
         Map<?, ?> names = (Map<?, ?>) values.get('appMacros')
         assert apps.get('state') == 'partial' && apps.get('value') == ['Catalogue App']
         assert names.get('state') == 'partial' && names.get('value') == '1'
+        assertFinished(executor)
+    }
+
+    private static void macroUsageSeparatesAppAndUserOwnership(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        ReadOnly executor = new ReadOnly(database(true, 'minimal.sql'))
+        Components components = services(executor)
+        Plugin unnamed = [getKey: { -> 'fixture.catalog' }, getName: { -> ' ' },
+            getModuleDescriptors: { -> Collections.emptyList() }] as Plugin
+        components.values.put(PluginAccessor, [getPlugins: { -> [unnamed] }] as PluginAccessor)
+        Set<MacroMetadata> catalog = [
+            MacroMetadata.builder().setMacroName('shared-name').setPluginKey('fixture.catalog').build(),
+            MacroMetadata.builder().setMacroName('foreign-only').setPluginKey('fixture.catalog').build(),
+        ] as Set<MacroMetadata>
+        components.values.put(MacroMetadataManager, [getAllMacroMetadata: { -> catalog }] as MacroMetadataManager)
+        UserMacroConfig sharedName = new UserMacroConfig()
+        sharedName.setName('shared-name')
+        UserMacroConfig unnamedMacro = new UserMacroConfig()
+        components.values.put(UserMacroLibrary, new UserMacroLibrary(null, null, null) {
+            @Override Map<String, UserMacroConfig> getMacros() {
+                return ['shared-entry': sharedName, 'stored-name': unnamedMacro] as Map<String, UserMacroConfig>
+            }
+        })
+
+        String field = SearchFieldMappings.SPACE_KEY.name
+        List<String> scanned = new ArrayList<String>()
+        components.values.put(SearchManager, [scan: { List<Index> indexes, SearchQuery query, Set<String> fields,
+                                                       Consumer<Map<String, String[]>> hits ->
+            assert indexes == [Index.CONTENT] && fields == ([field] as Set<String>)
+            String name = ((MacroUsageQuery) query).macroName
+            scanned.add(name)
+            String key = name == 'foreign-only' ? 'OTHER' : 'DOC'
+            hits.accept([(field): [key] as String[]])
+            hits.accept([(field): [key] as String[]])
+            return 2L
+        }] as SearchManager)
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', report: 'minimal', format: 'json'],
+            '', components), 200)
+        assert scanned.sort() == ['foreign-only', 'shared-name', 'stored-name']
+        assert ((Map<?, ?>) report.get('macroScan')).get('state') == 'measured'
+        Map<?, ?> values = (Map<?, ?>) report.get('minimal')
+        assert ((Map<?, ?>) values.get('apps')).get('value') == ['fixture.catalog']
+        assert ((Map<?, ?>) values.get('appMacros')).get('value') == '1'
+        assert ((Map<?, ?>) values.get('userMacros')).get('value') == '2'
         assertFinished(executor)
     }
 

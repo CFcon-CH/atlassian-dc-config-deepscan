@@ -244,6 +244,24 @@ check("level without level id", links.issueSecurityLevel(10001, null), null)
 check("project page without key", links.projectSummary(null), null)
 check("issue type without id", links.projectIssueType("SCRUM", null), null)
 
+// An exported report can carry a scheme/configuration label without a readable
+// identifier. It must omit the unusable link, not turn the list page into an edit link.
+check("screen scheme without id", links.screenScheme(null), null)
+check("issue type screen scheme without id", links.issueTypeScreenScheme(null), null)
+check("field layout scheme without id", links.fieldConfigurationScheme(null), null)
+check("custom field without id", links.customField(null), null)
+check("context without field id", links.customFieldContext(null, 10100), null)
+check("permission scheme without id", links.permissionScheme(null), null)
+check("notification scheme without id", links.notificationScheme(null), null)
+check("issue security scheme without id", links.issueSecurityScheme(null), null)
+check("security level without scheme id", links.issueSecurityLevel(null, 10200), null)
+check("workflow scheme without id", links.workflowScheme(null), null)
+check("workflow without name", links.workflow(null, false), null)
+check("customer portal settings without project key", links.serviceDeskPortalSettings(null), null)
+check("queue list without project key", links.serviceDeskQueues(null), null)
+check("queue without project key", links.serviceDeskQueue(null, 22), null)
+check("queue without id", links.serviceDeskQueue('SCRUM', null), null)
+
 /* The screen exists and is evidenced; only the parameter that would preselect one
  * scheme on it is not. So the list is linked and the gap is stated, rather than a
  * parameter being invented or the whole link being dropped. */

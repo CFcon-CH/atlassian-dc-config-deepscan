@@ -29,6 +29,7 @@ import com.atlassian.jira.web.bean.PagerFilter
 import com.atlassian.query.Query
 import com.atlassian.query.QueryImpl
 import java.sql.Timestamp
+import org.codehaus.groovy.runtime.InvokerHelper
 import com.atlassian.jira.issue.customfields.CustomFieldType
 import com.atlassian.jira.issue.customfields.manager.OptionsManager
 import com.atlassian.jira.issue.customfields.option.Option
@@ -193,10 +194,10 @@ final class ExportWire extends ComponentLocator {
         untyped([link(TARGET, 'Documentation', factory, true)])
     }
 
-    static ApplicationLink link(String id, Object name, Object factory, boolean primary = false,
+    static ApplicationLink link(Object id, Object name, Object factory, boolean primary = false,
                                 Object display = DISPLAY, Object rpc = DISPLAY,
                                 ApplicationType type = new FixtureConfluenceType()) {
-        Map<String, Object> answers = [getId: new ApplicationId(id), getName: name,
+        Map<String, Object> answers = [getId: id instanceof String ? new ApplicationId((String) id) : id, getName: name,
             createAuthenticatedRequestFactory: factory, getDisplayUrl: display, getRpcUrl: rpc,
             isPrimary: primary, getType: type] as Map<String, Object>
         InvocationHandler handler = { Object proxy, Method method, Object[] args ->
@@ -244,6 +245,12 @@ final class ExportWire extends ComponentLocator {
         }
         Object result = response instanceof Map || response instanceof List ? JsonOutput.toJson(response) : response
         requests.expect('Request.execute', [], result)
+    }
+
+    Map listChildren(String parent) {
+        Map result = (Map) endpoint.invokeMethod('confluenceChildPages', [factory, parent] as Object[])
+        requests.assertSettled()
+        return result
     }
 
     Map send(Map payload, int status = 200) {
@@ -324,7 +331,9 @@ final class JiraProjectRead implements InvocationHandler {
         }
         pending.removeFirst()
         if (next.result instanceof Throwable) throw (Throwable) next.result
-        if (operation == 'Request.execute' && next.result instanceof Closure) return ((Closure) next.result).call()
+        if ((operation == 'Request.execute' || operation == 'PluginSettings.get') && next.result instanceof Closure) {
+            return ((Closure) next.result).call()
+        }
         return next.result
     }
 
@@ -361,6 +370,8 @@ final class JiraProjectExport {
     private static final String ORIGINAL = '<p>Keep the introduction &amp; notes.</p>'
 
     static void run(RestFixture rest, CustomEndpointDelegate script) {
+        linkWhenMetadataIsMissing(script)
+        assertChildListingIsBounded(rest, script)
         links(rest, script)
         spaces(rest, script)
         pages(rest, script)
@@ -371,6 +382,42 @@ final class JiraProjectExport {
         minimalParentSearch(rest, script)
         minimalParentRefusals(rest, script)
         minimalTypedParent(rest, script)
+    }
+
+    private static void linkWhenMetadataIsMissing(CustomEndpointDelegate script) {
+        // Optional links are omitted when a page ID or target URL was not measured.
+        ApplicationLink connected = ExportWire.link(TARGET, 'Documentation', null)
+        for (List<Object> args : [[null, '21'], [connected, null], [connected, ' ']]) {
+            assert script.invokeMethod('confluencePageUrl', args.toArray()) == null
+        }
+        ApplicationLink unavailable = ExportWire.link(TARGET, 'Disconnected', null, false, null,
+            new IllegalStateException('RPC URL unavailable'))
+        assert script.invokeMethod('confluencePageUrl', [unavailable, '21'] as Object[]) == null
+        ApplicationLink missing = ExportWire.link(TARGET, 'Incomplete', null, false, null, null)
+        assert script.invokeMethod('confluencePageUrl', [missing, '21'] as Object[]) == null
+        ApplicationLink rpcOnly = ExportWire.link(TARGET, 'Display URL unavailable', null, false,
+            new IllegalStateException('Display URL unavailable'), URI.create('https://rpc.example.invalid/confluence/'))
+        assert script.invokeMethod('confluencePageUrl', [rpcOnly, '21'] as Object[]) ==
+            'https://rpc.example.invalid/confluence/pages/viewpage.action?pageId=21'
+        assert script.invokeMethod('confluencePageUrl', [connected, '21'] as Object[]) ==
+            'https://docs.example.invalid/wiki/pages/viewpage.action?pageId=21'
+    }
+
+    private static void assertChildListingIsBounded(RestFixture rest, CustomEndpointDelegate script) {
+        ExportWire wire = new ExportWire(rest, script)
+        for (int offset = 0; offset < 20; offset++) {
+            wire.get(CHILDREN + offset, [results: [[id: '21', title: 'Stable child']], _links: [next: '/next']])
+        }
+        Map result = wire.listChildren('20')
+        assert result.get('ok') == true && result.get('truncated') == true
+        assert result.get('children') == [[id: '21', title: 'Stable child']]
+        wire = new ExportWire(rest, script)
+        wire.get(CHILDREN + '0', [results: [], _links: [next: '/stale-next']])
+        result = wire.listChildren('20')
+        assert result.get('ok') == true && result.get('truncated') == false && result.get('children') == []
+        Map refused = (Map) script.invokeMethod('confluenceCall', [null, MethodType.GET, CHILDREN + '0', null] as Object[])
+        assert refused.get('ok') == false && refused.get('json') == null
+        assert refused.get('error').toString().contains('did not hand out an authenticated request factory')
     }
 
     private static void minimalParentSearch(RestFixture rest, CustomEndpointDelegate script) {
@@ -537,6 +584,17 @@ final class JiraProjectExport {
         wire.untyped(Collections.emptyList())
         refused(wire.send(stage('links'), 500), 'link', 'Seen: 0 application link(s), type(s): none')
         wire = new ExportWire(rest, script)
+        wire.untyped([ExportWire.link(new IllegalStateException('identity is not available'), 'Disconnected', null)])
+        refused(wire.send(stage('links'), 500), 'link', 'no readable id')
+        wire = new ExportWire(rest, script)
+        wire.untyped([ExportWire.link(TARGET, ' ', wire.factory, false, null),
+            ExportWire.link(ExportWire.OTHER, 'Archive', null)])
+        reply = wire.send(stage('links'))
+        rows = (List<Map>) reply.get('links')
+        assert rows.collect { Map row -> row.get('name') } == ['Archive', 'Confluence']
+        assert rows.every { Map row -> row.get('primary') == false }
+        assert rows.last().get('displayUrl') == null
+        wire = new ExportWire(rest, script)
         wire.brokenListing()
         refused(wire.send(stage('links'), 500), 'link', 'could not be listed')
         for (Object failure : [null, new IllegalStateException('locator unavailable')]) {
@@ -580,6 +638,13 @@ final class JiraProjectExport {
         wire.target()
         wire.get(SPACES + '0', [results: []])
         refused(wire.send(stage('spaces'), 500), 'spaces', 'returned no space this user may see')
+
+        wire = new ExportWire(rest, script)
+        wire.target()
+        wire.get(SPACES + '0', [results: [[name: 'Missing key'], [key: SPACE, name: 'Documentation']], _links: [next: '/next']])
+        wire.get(SPACES + '2', [results: [], _links: [next: '/stale-next']])
+        result = wire.send(stage('spaces'))
+        assert result.get('spaces') == [[key: SPACE, name: 'Documentation']] && result.get('truncated') == false
 
         List<Object> responses = [' ', '<html>not JSON</html>', [], [statusCode: 403, message: 'Denied'],
             new ResponseException('HTTP 401'), new ResponseException('offline')]
@@ -693,7 +758,71 @@ final class JiraProjectExport {
         assert result.get('pageUrl') == 'https://docs.example.invalid/wiki/pages/viewpage.action?pageId=21'
         assert ((List) result.get('warnings')).any { Object warning -> warning.toString().contains('version number') }
         assert ((Map) result.get('overview')).get('state') == 'failed'
+        assertExportLogWrites(rest, script)
+        assertRepeatDetailWrite(rest, script, saved.get('detail'))
         return saved.get('detail')
+    }
+
+    private static void assertRepeatDetailWrite(RestFixture rest, CustomEndpointDelegate script, String existingStorage) {
+        for (boolean alreadyFiled : [true, false]) {
+            ExportWire wire = new ExportWire(rest, script)
+            wire.target()
+            String priorParent = alreadyFiled ? '20' : '19'
+            wire.get(DETAIL_LOOKUP, [results: [page('21', 'Project export', 6, existingStorage) + [ancestors: [[id: priorParent]]]]])
+            wire.get(PARENT_LOOKUP, [results: [[id: '20', title: 'Team overview']]])
+            wire.put(CONTENT + '/21', { Map body ->
+                assertDetailBody(body)
+                assert ((Map) body.get('version')).get('number') == 7
+                if (alreadyFiled) assert !body.containsKey('ancestors')
+                else assert body.get('ancestors') == [[id: '20']]
+            }, [id: '21'])
+            wire.get(DETAIL_VERIFY, [id: '21', ancestors: [[id: '20']], version: [number: 7]])
+            wire.get(overview('20'), [statusCode: 503, message: 'cannot read overview'])
+            expectMissingLog(wire)
+            Map reply = wire.send(detail([parentTitle: 'Team overview']))
+            assert reply.get('written') == true && reply.get('action') == 'updated' && reply.get('parentAction') == 'found'
+            assert reply.get('pageVersion') == 7 && reply.get('parentApplied') == 'true'
+            assert ((Map) reply.get('overview')).get('state') == 'failed'
+        }
+    }
+
+    private static void assertExportLogWrites(RestFixture rest, CustomEndpointDelegate script) {
+        for (String scenario : ['actor', 'no actor', 'identity unavailable']) {
+            ExportWire wire = new ExportWire(rest, script)
+            wire.target()
+            wire.get(DETAIL_LOOKUP, [results: []])
+            wire.post(CONTENT, { Map body -> assertDetailBody(body) }, [id: '21', version: [number: 3]])
+            wire.get(DETAIL_VERIFY, [statusCode: 503, message: 'readback unavailable'])
+            wire.jira.expect('Worker.getOSGiComponentInstanceOfType', [PluginSettingsFactory], wire.jira.proxy(PluginSettingsFactory))
+            wire.jira.expect('PluginSettingsFactory.createGlobalSettings', [], wire.jira.proxy(PluginSettings))
+            wire.jira.expect('Worker.getComponent', [JiraAuthenticationContext], wire.jira.proxy(JiraAuthenticationContext))
+            Object user = scenario == 'actor' ? wire.jira.proxy(ApplicationUser) :
+                scenario == 'no actor' ? null : new IllegalStateException('identity unavailable')
+            wire.jira.expect('JiraAuthenticationContext.getLoggedInUser', [], user)
+            if (scenario == 'actor') wire.jira.expect('ApplicationUser.getName', [], 'publisher')
+            if (scenario != 'identity unavailable') {
+                List<String> persisted = []
+                wire.jira.expectMatching('PluginSettings.put', { List<?> args ->
+                    assert args.size() == 2 && args.first() == 'cfcon.cfgexport.jira.DEV'
+                    Map entry = (Map) new JsonSlurper().parseText(args.last().toString())
+                    assert entry.get('key') == 'DEV' && entry.get('pageId') == '21' && entry.get('spaceKey') == SPACE
+                    assert entry.get('title') == 'Project export' && entry.get('target') == 'Documentation'
+                    assert entry.get('by') == (scenario == 'actor' ? 'publisher' : null)
+                    persisted.add(args.last().toString())
+                    return true
+                }, null)
+                wire.jira.expect('PluginSettings.get', ['cfcon.cfgexport.jira.DEV'], { -> persisted.first() })
+            }
+            Map reply = wire.send(detail())
+            assert reply.get('written') == true && reply.get('pageId') == '21' && reply.get('pageVersion') == 3
+            assert reply.get('parentPageUrl') == null
+            Map log = (Map) reply.get('exportLog')
+            if (scenario == 'identity unavailable') {
+                assert log == [state: 'failed', reason: 'The export log could not be written: IllegalStateException']
+            } else {
+                assert log.get('state') == 'recorded': log
+            }
+        }
     }
 
     private static void expectMissingLog(ExportWire wire) {
@@ -742,6 +871,46 @@ final class JiraProjectExport {
         wire.get(DETAIL_LOOKUP, [results: []])
         wire.post(CONTENT, { Map body -> assertDetailBody(body) }, [statusCode: 403, message: 'Denied write'])
         refused(wire.send(detail(), 500), 'write', 'Denied write')
+
+        for (String unavailable : ['registry', 'no link', 'wrong target', 'missing parent', 'unconfirmed write']) {
+            wire = new ExportWire(rest, script)
+            Map input = detail()
+            String stage = 'link'
+            String error
+            int status = 500
+            switch (unavailable) {
+                case 'registry':
+                    wire.brokenListing()
+                    error = 'could not be listed'
+                    break
+                case 'no link':
+                    wire.untyped(Collections.emptyList())
+                    error = 'Seen: 0 application link(s)'
+                    break
+                case 'wrong target':
+                    wire.target()
+                    input.put('applicationLinkId', ExportWire.OTHER)
+                    error = 'not among this instance'
+                    break
+                case 'missing parent':
+                    wire.target()
+                    input.put('parentPageId', '20')
+                    wire.get(PARENT, [statusCode: 404, message: 'No such page'])
+                    stage = 'validate'
+                    error = 'No such page'
+                    status = 400
+                    break
+                default:
+                    wire.target()
+                    wire.get(DETAIL_LOOKUP, [results: []])
+                    wire.post(CONTENT, { Map body -> assertDetailBody(body) }, [type: 'page', title: 'Project export'])
+                    stage = 'write'
+                    error = 'returned no page ID'
+            }
+            Map reply = wire.send(input, status)
+            refused(reply, stage, error)
+            assert reply.get('written') == false
+        }
     }
 
     private static void rebuild(RestFixture rest, CustomEndpointDelegate script, String detailStorage) {
@@ -794,6 +963,31 @@ final class JiraProjectExport {
         wire.target()
         wire.get(overview('20'), [id: '20', type: 'page'])
         refused(wire.send(stage('exported', [spaceKey: SPACE, parentPageId: '20']), 500), 'exported', 'failed read')
+        for (Map remote : [page('20', 'Overview') + [type: 'blogpost'], page('20', 'Overview', 1, null)]) {
+            wire = new ExportWire(rest, script)
+            wire.target()
+            wire.get(overview('20'), remote)
+            refused(wire.send(stage('exported', [spaceKey: SPACE, parentPageId: '20']), 500), 'exported', 'failed read')
+        }
+
+        wire = new ExportWire(rest, script)
+        wire.target()
+        wire.get(PARENT, [statusCode: 404, message: 'Overview deleted'])
+        refused(wire.send(stage('rebuild-overview', [spaceKey: SPACE, parentPageId: '20']), 400), 'validate', 'Overview deleted')
+        wire = new ExportWire(rest, script)
+        wire.target()
+        wire.get(PARENT, page('20', 'Team overview', 1, ORIGINAL, 'OTHER'))
+        refused(wire.send(stage('rebuild-overview', [spaceKey: SPACE, parentPageId: '20']), 400), 'validate', 'not in "DOC"')
+
+        wire = new ExportWire(rest, script)
+        wire.target()
+        wire.get(overview('20'), page('20', 'Team overview', 1, '<p>Intro only.</p>'))
+        reply = wire.send(stage('exported', [spaceKey: SPACE, parentPageId: '20']))
+        assert reply.get('exports') == [] && reply.get('minimalKeys') == []
+        wire = new ExportWire(rest, script)
+        wire.target()
+        wire.get(overview('20'), page('20', 'Misidentified overview', 1, detailStorage))
+        refused(wire.send(stage('exported', [spaceKey: SPACE, parentPageId: '20']), 409), 'exported', 'cannot be used as its own overview')
     }
 
     private static void minimal(RestFixture rest, CustomEndpointDelegate script) {
@@ -862,7 +1056,7 @@ final class JiraProjectExport {
 
 @TypeChecked
 final class ProjectConfigPlatformSuite {
-    private enum CustomerFormState { POPULATED, MISSING_SERVICE, MISSING_METADATA, EMPTY }
+    private enum CustomerFormState { POPULATED, MISSING_SERVICE, MISSING_METADATA, EMPTY, OPTIONAL_FIELD }
 
     static void main(String[] args) {
         String profile = args[0]
@@ -928,13 +1122,18 @@ final class ProjectConfigPlatformSuite {
         assertMinimalProject(rest, script)
         assertMinimalRepresentations(rest, script)
         assertMinimalSharedInventory(rest, script)
+        assertAppOwnershipUsesLongestKey(script)
         assertMinimalLatestUpdate(rest, script)
         assertMinimalAppDiagnostics(rest, script)
+        assertMinimalMissingDependencies(rest, script)
         assertMinimalProjectLookup(rest, script)
         assertVersionFiltering(rest, script)
         assertInventoryBoundaries(rest, script)
         assertPickerExportHistory(rest, script)
         assertMigratedReferenceResolution(rest, script)
+        assertCustomFieldInventoryBoundaries(rest, script)
+        assertCustomFieldRenderingDuringMigration(script)
+        assertDraftWorkflowWithoutStatuses(rest, script)
         assertNoAppProperties(rest, script)
         assertFullReportRepresentations(rest, script)
         assertPreviousExport(rest, script, false)
@@ -954,6 +1153,7 @@ final class ProjectConfigPlatformSuite {
                 assertServiceDeskPortal(rest, script, jsm, true, true)
                 assertServiceDeskPortal(rest, script, jsm, true, false, CustomerFormState.MISSING_METADATA)
                 assertServiceDeskPortal(rest, script, jsm, true, false, CustomerFormState.EMPTY)
+                assertServiceDeskPortal(rest, script, jsm, true, false, CustomerFormState.OPTIONAL_FIELD)
             }
         }
         println "ProjectConfig GET and POST platform contracts passed: ${profile}"
@@ -1126,6 +1326,13 @@ final class ProjectConfigPlatformSuite {
         }
     }
 
+    private static void assertAppOwnershipUsesLongestKey(CustomEndpointDelegate script) {
+        Set<String> installed = new LinkedHashSet<String>(['org.example.delivery', 'org.example', 'other.vendor'])
+        assert script.invokeMethod('minimalOwner', ['org.example.delivery:selector', installed, ':'] as Object[]) == 'org.example.delivery'
+        assert script.invokeMethod('minimalOwner', ['org.example.deliveryPublish', installed, ''] as Object[]) == 'org.example.delivery'
+        assert script.invokeMethod('minimalOwner', ['org.example.delivery2:selector', installed, ':'] as Object[]) == null
+    }
+
     private static JiraWorkflow minimalWorkflowInventory() {
         DescriptorFactory factory = DescriptorFactory.getFactory()
         ActionDescriptor action = factory.createActionDescriptor()
@@ -1165,7 +1372,7 @@ final class ProjectConfigPlatformSuite {
 
     private static void assertMinimalLatestUpdate(RestFixture rest, CustomEndpointDelegate script) {
         String jql = 'project = "DEV" ORDER BY updated DESC'
-        for (String scenario : ['updated', 'empty', 'invalid']) {
+        for (String scenario : ['updated', 'empty', 'invalid', 'unavailable']) {
             JiraProjectRead jira = new JiraProjectRead()
             jira.readHeader(false)
             SearchService search = jira.proxy(SearchService)
@@ -1190,18 +1397,21 @@ final class ProjectConfigPlatformSuite {
                 jira.expectMatching('SearchService.searchOverrideSecurity', { List<?> actual ->
                     actual.size() == 3 && actual[0].is(user) && actual[1].is(query) &&
                         actual[2] instanceof PagerFilter && ((PagerFilter) actual[2]).getMax() == 1
-                }, new SearchResults<Issue>(issues, 0, 1, issues.size()))
+                }, scenario == 'unavailable' ? new IllegalStateException('Index reader closed') :
+                    new SearchResults<Issue>(issues, 0, 1, issues.size()))
             }
             Map row = minimalJson(rest, script, jira)
             assert row.get('category') == [value: 'Delivery']
             Map expected = scenario == 'updated' ? [value: '17.02.2025'] : scenario == 'empty' ? [state: 'absent'] :
-                [state: 'failed', note: 'The search for the latest update could not be parsed.']
+                [state: 'failed', note: scenario == 'invalid' ? 'The search for the latest update could not be parsed.' :
+                    'IllegalStateException: Index reader closed']
             assert row.get('lastUpdate') == expected
         }
     }
 
     private static void assertMinimalAppDiagnostics(RestFixture rest, CustomEndpointDelegate script) {
-        for (boolean screenOffline : [false, true]) {
+        for (String variant : ['empty', 'configured', 'screen offline']) {
+            boolean screenOffline = variant == 'screen offline'
             JiraProjectRead jira = new JiraProjectRead()
             jira.readHeader(false)
             ProjectRoleManager roles = jira.proxy(ProjectRoleManager)
@@ -1216,8 +1426,14 @@ final class ProjectConfigPlatformSuite {
             Project project = getters(Project, [getKey: 'DEV', getName: 'Development', getProjectLead: null, getProjectCategoryObject: null])
             jira.expect('ProjectManager.getProjectObjByKeyIgnoreCase', ['DEV'], project)
             if (!screenOffline) {
+                Set<RoleActor> actors = new LinkedHashSet<RoleActor>()
+                if (variant == 'configured') {
+                    for (String name : ['Release leads', 'build-admin', 'Release leads']) {
+                        actors.add(getters(RoleActor, [getDescriptor: name]))
+                    }
+                }
                 jira.expect('ProjectRoleManager.getProjectRoleActors', [administrators, project],
-                    getters(ProjectRoleActors, [getRoleActors: Collections.emptySet()]))
+                    getters(ProjectRoleActors, [getRoleActors: actors]))
             }
             jira.expect('Worker.getComponent', [IssueTypeScreenSchemeManager], jira.proxy(IssueTypeScreenSchemeManager))
             jira.expect('IssueTypeScreenSchemeManager.getIssueTypeScreenScheme', [project],
@@ -1234,7 +1450,48 @@ final class ProjectConfigPlatformSuite {
             } else {
                 assert row.get('apps') == [state: 'absent']
                 assert row.get('appFields') == [value: '0']
-                assert row.get('admins') == [state: 'absent']
+                assert row.get('admins') == (variant == 'configured' ? [value: ['build-admin', 'Release leads']] : [state: 'absent'])
+            }
+        }
+    }
+
+    private static void assertMinimalMissingDependencies(RestFixture rest, CustomEndpointDelegate script) {
+        for (boolean catalogOffline : [true, false]) {
+            JiraProjectRead jira = new JiraProjectRead()
+            jira.readHeader(false)
+            ProjectRoleManager roles = jira.proxy(ProjectRoleManager)
+            jira.expect('Worker.getComponent', [ProjectRoleManager], catalogOffline ? roles :
+                new IllegalStateException('Role service unavailable'))
+            if (catalogOffline) {
+                jira.expect('ProjectRoleManager.getProjectRole', ['Administrators'], new IllegalStateException('Role directory offline'))
+            }
+            jira.expect('Worker.getComponent', [IssueManager], new IllegalStateException('Issue manager offline'))
+            jira.expect('Worker.getComponent', [SearchService], new IllegalStateException('Search offline'))
+            jira.expect('Worker.getComponent', [JiraAuthenticationContext], jira.proxy(JiraAuthenticationContext))
+            jira.expect('JiraAuthenticationContext.getLoggedInUser', [], null)
+            jira.expect('Worker.getComponent', [PluginMetadataManager], new IllegalStateException('Metadata unavailable'))
+            jira.expect('Worker.getComponent', [PluginAccessor], catalogOffline ? new IllegalStateException('Catalog offline') : jira.proxy(PluginAccessor))
+            if (!catalogOffline) jira.expect('PluginAccessor.getPlugins', [], Collections.emptyList())
+            Project project = getters(Project, [getKey: 'DEV', getName: 'Development', getProjectLead: null, getProjectCategoryObject: null])
+            jira.expect('ProjectManager.getProjectObjByKeyIgnoreCase', ['DEV'], project)
+            if (!catalogOffline) {
+                jira.expect('Worker.getComponent', [IssueTypeScreenSchemeManager], jira.proxy(IssueTypeScreenSchemeManager))
+                jira.expect('IssueTypeScreenSchemeManager.getIssueTypeScreenScheme', [project], null)
+                jira.expect('Worker.getComponent', [WorkflowSchemeManager], jira.proxy(WorkflowSchemeManager))
+                jira.expect('WorkflowSchemeManager.getWorkflowSchemeObj', [project], new IllegalStateException('Workflow store offline'))
+            }
+            Map row = minimalJson(rest, script, jira)
+            assert row.get('lastUpdate') == [state: 'failed', note: 'SearchService is not available in this instance.']
+            assert row.get('admins') == [state: 'failed', note: catalogOffline ?
+                'The project role Administrators could not be read: IllegalStateException: Role directory offline' :
+                'ProjectRoleManager is not available in this instance.']
+            if (catalogOffline) {
+                Map marker = [state: 'notMeasured', note: 'the installed apps could not be read (IllegalStateException: Catalog offline)']
+                assert row.get('apps') == marker && row.get('appFields') == marker && row.get('workflowExtensions') == marker
+            } else {
+                assert row.get('appFields') == [value: '0']
+                assert row.get('workflowExtensions') == [state: 'failed', note: 'IllegalStateException: Workflow store offline']
+                assert row.get('apps') == [value: [], state: 'partial', note: 'a part of the app scan failed']
             }
         }
     }
@@ -1417,6 +1674,7 @@ final class ProjectConfigPlatformSuite {
         String api = 'com.atlassian.servicedesk.api.'
         Class deskService = jsm.loadClass(api + 'ServiceDeskService')
         Class portalService = jsm.loadClass(api + 'portal.PortalService')
+        boolean optionalField = form == CustomerFormState.OPTIONAL_FIELD
         assert deskService.classLoader.is(jsm)
         Plugin plugin = getters(Plugin, [getClassLoader: jsm])
         ApplicationUser user = getters(ApplicationUser, [getKey: 'agent'])
@@ -1427,9 +1685,9 @@ final class ProjectConfigPlatformSuite {
             fixture.expect('Worker.getOSGiComponentInstanceOfType', [portalService], fixture.proxy(portalService))
             fixture.expect('PortalService.getPortalForProject', [user, project],
                 empty ? null : getters(jsm.loadClass(api + 'portal.Portal'),
-                    [getId: 18, getName: 'Help & Support', getDescription: 'For our customers']))
+                    [getId: 18, getName: 'Help & Support', getDescription: optionalField ? '' : 'For our customers']))
             expectJsmRequestTypes(fixture, jsm, plugin, user, empty, form)
-            expectJsmQueues(fixture, jsm, plugin, user, empty)
+            expectJsmQueues(fixture, jsm, plugin, user, empty, optionalField)
             expectSla(fixture, jsm, plugin, user, jsmDesk, hasMetrics, empty)
         }).get('serviceDesk')
         assert desk.get('id') == '17'
@@ -1445,11 +1703,19 @@ final class ProjectConfigPlatformSuite {
         }
         Map portal = sections.first()
         assert portal.get('id') == '18' && portal.get('value') == 'Help & Support'
-        assert ((List<Map>) portal.get('children')).first().get('value') == 'For our customers'
+        Map description = ((List<Map>) portal.get('children')).first()
+        assert description.get('value') == (optionalField ? 'No description' : 'For our customers')
         assertRequestTypes(sections[1], form)
         if (hasMetrics) assertSlaMetrics(sections[3])
         else assert sections[3].get('state') == 'unreadable'
         Map queues = sections[2]
+        if (optionalField) {
+            assert queues.get('state') == 'read'
+            Map queue = ((List<Map>) queues.get('children')).first()
+            assert ((List<Map>) queue.get('children')).collect { Map node -> node.get('value') } ==
+                ['project = DEV', 'No column is configured']
+            return
+        }
         assert queues.get('state') == 'truncated'
         assert ((List<String>) queues.get('notes')).any { String note -> note.contains('More than 100 queues') }
         Map queue = ((List<Map>) queues.get('children')).first()
@@ -1481,15 +1747,16 @@ final class ProjectConfigPlatformSuite {
             'visible to customers: no']
     }
 
-    private static void expectJsmQueues(JiraProjectRead fixture, URLClassLoader jsm, Plugin plugin, ApplicationUser user, boolean empty) {
+    private static void expectJsmQueues(JiraProjectRead fixture, URLClassLoader jsm, Plugin plugin, ApplicationUser user,
+                                        boolean empty, boolean noColumns) {
         String api = 'com.atlassian.servicedesk.api.'
         Class service = jsm.loadClass(api + 'queue.QueueService')
         Object builder = fixture.proxy(jsm.loadClass(api + 'queue.QueueQuery$Builder'))
         Object query = getters(jsm.loadClass(api + 'queue.QueueQuery'), [serviceDeskId: 17])
         Object queue = getters(jsm.loadClass(api + 'queue.Queue'), [getId: 22, getName: 'Waiting for support',
-            getJql: 'project = DEV', getFields: ['key', 'summary']])
+            getJql: 'project = DEV', getFields: noColumns ? Collections.emptyList() : ['key', 'summary']])
         Object response = getters(jsm.loadClass(api + 'util.paging.PagedResponse'),
-            [getResults: empty ? Collections.emptyList() : [queue], hasNextPage: !empty])
+            [getResults: empty ? Collections.emptyList() : [queue], hasNextPage: !empty && !noColumns])
         expectJsmPlugin(fixture, plugin)
         fixture.expect('Worker.getOSGiComponentInstanceOfType', [service], fixture.proxy(service))
         fixture.expect('QueueService.newQueueQueryBuilder', [], builder)
@@ -1508,8 +1775,10 @@ final class ProjectConfigPlatformSuite {
         Object query = getters(jsm.loadClass(pkg + 'RequestTypeQuery'), [serviceDesk: Optional.of(17)])
         Object group = getters(jsm.loadClass(pkg + 'RequestTypeGroup'), [getName: 'Access'])
         Object restricted = jsm.loadClass(pkg + 'RequestTypeRestrictionStatus').getField('RESTRICTED').get(null)
-        Object type = getters(jsm.loadClass(pkg + 'RequestType'), [getId: 23, getName: 'New access', getDescription: 'Join a team',
-            getHelpText: null, getIssueTypeId: 301L, getGroups: [group], getRestrictionStatus: restricted])
+        boolean optionalField = form == CustomerFormState.OPTIONAL_FIELD
+        Object type = getters(jsm.loadClass(pkg + 'RequestType'), [getId: 23, getName: 'New access',
+            getDescription: optionalField ? '' : 'Join a team', getHelpText: optionalField ? 'Ask your team lead first' : null,
+            getIssueTypeId: 301L, getGroups: optionalField ? Collections.emptyList() : [group], getRestrictionStatus: restricted])
         Class paged = jsm.loadClass('com.atlassian.servicedesk.api.util.paging.PagedResponse')
         Object response = getters(paged, [getResults: empty ? Collections.emptyList() : [type], hasNextPage: false])
         expectJsmPlugin(fixture, plugin)
@@ -1534,8 +1803,10 @@ final class ProjectConfigPlatformSuite {
         Object query = getters(jsm.loadClass(pkg + 'RequestTypeFieldQuery'), [serviceDesk: 17, requestType: 23])
         Object fieldId = jsm.loadClass(pkg + 'FieldId').getMethod('withId', String).invoke(null, 'customfield_25000')
         Object option = getters(jsm.loadClass(pkg + 'RequestTypeFieldValue'), [label: 'Production'])
-        Object field = getters(jsm.loadClass(pkg + 'RequestTypeField'), [fieldId: fieldId, name: 'Environment',
-            required: true, description: 'Target system', validValues: [option]])
+        boolean optionalField = form == CustomerFormState.OPTIONAL_FIELD
+        Object field = getters(jsm.loadClass(pkg + 'RequestTypeField'), [fieldId: fieldId, name: optionalField ? 'Notes' : 'Environment',
+            required: !optionalField, description: optionalField ? '' : 'Target system',
+            validValues: optionalField ? Collections.emptyList() : [option]])
         Object meta = form == CustomerFormState.MISSING_METADATA ? null :
             getters(jsm.loadClass(pkg + 'CustomerRequestCreateMeta'), [canRaiseOnBehalfOf: false,
                 canAddRequestParticipants: true, requestTypeFields: form == CustomerFormState.EMPTY ? [] : [field]])
@@ -1562,11 +1833,19 @@ final class ProjectConfigPlatformSuite {
         List<Map> children = (List<Map>) type.get('children')
         assert children.collect { Map node -> node.get('label') } == ['Description', 'Help text', 'Raises issue type',
             'Portal groups', 'Visibility', 'Fields on the customer form']
-        assert children[0].get('value') == 'Join a team'
-        assert children[1].get('state') == 'absent'
         assert children[2].get('id') == '301' && children[2].get('value') == 'Issue type 301'
-        assert children[3].get('value') == 'Access' && children[4].get('value') == 'RESTRICTED'
+        assert children[4].get('value') == 'RESTRICTED'
         Map customerForm = children[5]
+        if (form == CustomerFormState.OPTIONAL_FIELD) {
+            assert children[0].get('state') == 'absent' && children[0].get('value') == 'No description'
+            assert children[1].get('value') == 'Ask your team lead first'
+            assert children[3].get('state') == 'absent' && children[3].get('value') == 'In no portal group'
+            Map optional = ((List<Map>) customerForm.get('children')).first()
+            assert optional.get('label') == 'Notes' && optional.get('value') == 'optional'
+            return
+        }
+        assert children[0].get('value') == 'Join a team' && children[1].get('state') == 'absent'
+        assert children[3].get('value') == 'Access'
         if (form == CustomerFormState.MISSING_SERVICE || form == CustomerFormState.MISSING_METADATA) {
             assert customerForm.get('state') == 'unreadable' && !customerForm.containsKey('children')
             String reason = ((List<String>) customerForm.get('diagnostics')).first()
@@ -1701,7 +1980,8 @@ final class ProjectConfigPlatformSuite {
 
     private static JiraProjectRead fullProjectFixture(String projectType, Closure serviceDesk, Closure issueSecurity,
                                                        boolean hasFormConfiguration, List<String> propertyKeys = null,
-                                                       boolean importedReferences = false) {
+                                                       boolean importedReferences = false, Closure fieldInventory = null,
+                                                       Closure workflowInventory = null) {
         JiraProjectRead fixture = new JiraProjectRead()
         fixture.readHeader(false)
         ProjectTypeKey type = projectType == null ? null : new ProjectTypeKey(projectType)
@@ -1743,9 +2023,11 @@ final class ProjectConfigPlatformSuite {
             expectScreens(fixture, project, hasFormConfiguration)
             expectFieldLayouts(fixture, project, typeManager, issueTypes, hasFormConfiguration)
         }
-        expectCustomFields(fixture, project, task, hasFormConfiguration)
+        if (fieldInventory == null) expectCustomFields(fixture, project, task, hasFormConfiguration)
+        else fieldInventory.call(fixture, project)
         expectPriorities(fixture, project, hasFormConfiguration, importedReferences)
-        expectWorkflow(fixture, project, typeManager, task, hasFormConfiguration)
+        if (workflowInventory == null) expectWorkflow(fixture, project, typeManager, task, hasFormConfiguration)
+        else workflowInventory.call(fixture, project)
         if (importedReferences) expectImportedGrants(fixture, project)
         else {
             expectPermissions(fixture, project, hasFormConfiguration)
@@ -2301,6 +2583,103 @@ final class ProjectConfigPlatformSuite {
         fixture.expect('OptionsManager.getOptions', [restricted], new IllegalStateException('options unavailable'))
     }
 
+    private static void assertCustomFieldInventoryBoundaries(RestFixture rest, CustomEndpointDelegate script) {
+        JiraProjectRead fixture = fullProjectFixture('software', null, null, true, null, false,
+            { JiraProjectRead jira, Project project ->
+                expectFieldInventory(jira, [getters(CustomField, [getName: 'Shared label',
+                    getConfigurationSchemes: [getters(FieldConfigScheme, [isGlobal: false, isAllProjects: true])]])])
+            })
+        List<Map> groups = nodesOfKind(detailSections(rest, script, fixture, false).customFields, 'customFieldGroup')
+        assert groups.first().get('state') == 'absent'
+        assert groups.last().get('value').toString().startsWith('1 custom field, not listed here')
+
+        fixture = fullProjectFixture('software', null, null, true, null, false, ProjectConfigPlatformSuite.&expectDegradedContexts)
+        Map fields = detailSections(rest, script, fixture, false).customFields
+        groups = nodesOfKind(fields, 'customFieldGroup')
+        assert groups.last().get('state') == 'absent'
+        List<Map> owned = nodesOfKind(groups.first(), 'customField')
+        assert owned.collect { Map node -> node.get('id') } == ['customfield_901', 'customfield_902']
+        List<Map> contexts = nodesOfKind(owned.last(), 'customFieldContext')
+        assert contexts.collect { Map node -> node.get('id') } == ['501', '502']
+        Map scope = nodesOfKind(contexts.first(), 'contextScope').first()
+        assert scope.get('state') == 'truncated' && scope.get('value') == '51 projects'
+        List<Map> projects = nodesOfKind(scope, 'contextProject')
+        assert projects.size() == 50 && projects.first().get('value') == 'Development - this project'
+        assert projects.last().get('id') == '149'
+        assertChild(contexts.first(), 'contextConfig', 'absent', 'The context carries no configuration.')
+        assert nodesOfKind(contexts.last(), 'contextIssueTypes').first().get('value') == 'no issue type'
+        assert nodesOfKind(contexts.last(), 'contextScope').first().get('state') == 'absent'
+        assertChild(nodesOfKind(contexts.last(), 'contextConfig').first(), 'contextOptions', 'unreadable',
+            'OptionsManager is not available, so options could not be read.')
+        assert owned.first().get('value') == 'customfield_901'
+        Map imported = nodesOfKind(owned.first(), 'customFieldContext').first()
+        assert nodesOfKind(imported, 'contextScope').first().get('state') == 'absent'
+        assertChild(imported, 'contextConfig', 'absent', 'The context carries no configuration.')
+    }
+
+    private static void assertCustomFieldRenderingDuringMigration(CustomEndpointDelegate script) {
+        ClassLoader classes = script.getClass().getClassLoader()
+        Project project = getters(Project, [getId: 54L, getKey: 'DEV'])
+        Object links = InvokerHelper.invokeConstructorOf(classes.loadClass('Dl'), ['https://jira.example.invalid'] as Object[])
+        Object scan = InvokerHelper.invokeConstructorOf(classes.loadClass('Scan'), [project, links, null] as Object[])
+        CustomFieldType type = getters(CustomFieldType, [getName: 'Approvers'])
+        FieldConfigScheme elsewhere = getters(FieldConfigScheme, [isGlobal: false, isAllProjects: false,
+            getAssociatedProjectIds: [55L]])
+        for (boolean detached : [true, false]) {
+            CustomField field = getters(CustomField, [getName: 'Approvers', getId: 'customfield_910', getIdAsLong: 910L,
+                getDescription: null, getCustomFieldType: type, getCustomFieldSearcher: null,
+                getConfigurationSchemes: detached ? Collections.emptyList() : [elsewhere]])
+            Object result = InvokerHelper.invokeMethod(scan, 'customFieldNode', [field, null] as Object[])
+            Map node = (Map) InvokerHelper.invokeMethod(result, 'toMap', null)
+            assert node.get('value') == 'Approvers'
+            assertChild(node, 'customFieldContext', 'absent', detached ? 'The field has no context, so it applies nowhere.' :
+                'No context of this field names this project, although the field is reported as in scope. Check the context configuration.')
+        }
+
+        FieldConfig defaults = getters(FieldConfig, [getId: 51L, getName: 'Default approver', getDescription: null])
+        JiraProjectRead jira = new JiraProjectRead()
+        CustomField approver = getters(CustomField, [getCustomFieldType: jira.proxy(CustomFieldType)])
+        ApplicationUser owner = getters(ApplicationUser, [getDisplayName: 'Release owner'])
+        jira.expect('CustomFieldType.getDefaultValue', [defaults], owner)
+        Object result = InvokerHelper.invokeMethod(scan, 'fieldConfigNode', [approver, defaults, null] as Object[])
+        Map config = (Map) InvokerHelper.invokeMethod(result, 'toMap', null)
+        assert nodesOfKind(config, 'contextDefault').first().get('value') == 'Release owner'
+        jira.assertSettled()
+    }
+
+    private static void expectFieldInventory(JiraProjectRead jira, List<CustomField> fields) {
+        jira.expect('Worker.getComponent', [CustomFieldManager], jira.proxy(CustomFieldManager))
+        jira.expect('Worker.getComponent', [OptionsManager], null)
+        jira.expect('CustomFieldManager.getCustomFieldObjects', [54L, ['task', 'story', 'orphan', 'failed']], fields)
+    }
+
+    private static void expectDegradedContexts(JiraProjectRead jira, Project project) {
+        List<Project> projects = [project]
+        for (long id = 101L; id <= 150L; id++) {
+            projects.add(getters(Project, [getId: id, getKey: 'OPS' + id, getName: 'Operations ' + id]))
+        }
+        FieldConfigScheme large = getters(FieldConfigScheme, [getId: 501L, getName: 'Regional rollout', getDescription: null,
+            isGlobal: false, isAllProjects: false, isAllIssueTypes: true, getAssociatedProjectIds: [54L],
+            getAssociatedProjectObjects: projects, getConfigs: Collections.emptyMap()])
+        FieldConfig config = getters(FieldConfig, [getId: 201L, getName: 'Recovered', getDescription: null])
+        FieldConfigScheme stale = getters(FieldConfigScheme, [getId: 502L, getName: 'Migrated association', getDescription: null,
+            isGlobal: false, isAllProjects: false, isAllIssueTypes: false, getAssociatedIssueTypes: Collections.emptyList(),
+            getAssociatedProjectIds: new IllegalStateException('association unavailable'),
+            getAssociatedProjectObjects: Collections.emptyList(), getConfigs: [task: config]])
+        CustomFieldType type = jira.proxy(CustomFieldType)
+        CustomField regional = getters(CustomField, [getName: 'Regional delivery', getId: 'customfield_902', getIdAsLong: 902L,
+            getDescription: null, getCustomFieldType: type, getCustomFieldSearcher: null, getConfigurationSchemes: [large, stale]])
+        CustomField imported = getters(CustomField, [getName: 'Imported field', getId: 'customfield_901', getIdAsLong: 901L,
+            getDescription: null, getCustomFieldType: null, getCustomFieldSearcher: null,
+            getConfigurationSchemes: [getters(FieldConfigScheme, [getId: 503L, getName: 'Legacy association', getDescription: null,
+                isGlobal: false, isAllProjects: false, isAllIssueTypes: true,
+                getAssociatedProjectIds: new IllegalStateException('association unavailable'),
+                getAssociatedProjectObjects: Collections.emptyList(), getConfigs: Collections.emptyMap()])]])
+        expectFieldInventory(jira, [regional, imported])
+        jira.expect('CustomFieldType.getName', [], 'Delivery selector')
+        jira.expect('CustomFieldType.getDefaultValue', [config], null)
+    }
+
     private static void assertCustomFields(Map section) {
         List<Map> groups = (List<Map>) section.get('children')
         assert groups.size() == 2
@@ -2614,6 +2993,41 @@ final class ProjectConfigPlatformSuite {
         fixture.expect('JiraWorkflow.getLinkedStatus', [step], status)
         if (configured) expectRetainedWorkflow(fixture, factory)
         else fixture.expect('WorkflowManager.getWorkflow', ['Old flow'], null)
+    }
+
+    private static void assertDraftWorkflowWithoutStatuses(RestFixture rest, CustomEndpointDelegate script) {
+        JiraProjectRead fixture = fullProjectFixture('software', null, null, true, null, false, null,
+            { JiraProjectRead jira, Project project ->
+                AssignableWorkflowScheme scheme = getters(AssignableWorkflowScheme, [getName: 'Migration', getId: 63L,
+                    getDescription: null, getMappings: [task: 'Unlinked workflow'], getActualDefaultWorkflow: 'Jira Workflow'])
+                jira.expect('Worker.getComponent', [WorkflowSchemeManager], jira.proxy(WorkflowSchemeManager))
+                jira.expect('Worker.getComponent', [WorkflowManager], jira.proxy(WorkflowManager))
+                jira.expect('WorkflowSchemeManager.getWorkflowSchemeObj', [project], scheme)
+                jira.expect('WorkflowSchemeManager.hasDraft', [scheme], true)
+                jira.expect('WorkflowSchemeManager.getDraftForParent', [scheme], getters(DraftWorkflowScheme,
+                    [getId: 64L, getLastModifiedUser: null, getLastModifiedDate: null]))
+                jira.expect('WorkflowManager.getWorkflow', ['Jira Workflow'], jira.proxy(JiraWorkflow))
+                expectUnlinkedWorkflow(jira, true)
+                jira.expect('WorkflowManager.getWorkflow', ['Unlinked workflow'], jira.proxy(JiraWorkflow))
+                expectUnlinkedWorkflow(jira, new IllegalStateException('workflow flags unavailable'))
+            })
+        Map scheme = detailSections(rest, script, fixture, false).workflowScheme
+        Map draft = nodesOfKind(scheme, 'workflowSchemeDraft').first()
+        assert draft.get('id') == '64' && draft.get('value') == 'last changed by an unknown user'
+        List<Map> layers = nodesOfKind(scheme, 'workflowLayer')
+        assert layers.collect { Map layer -> layer.get('label') } == ['Layer: default (every other issue type)', 'Layer: issue type Task']
+        assert !layers.last().containsKey('notes')
+        List<Map> workflows = layers.collect { Map layer -> nodesOfKind(layer, 'workflow').first() }
+        assert workflows.collect { Map node -> node.get('value') } == ['active, system', 'active, system state not readable']
+        for (Map workflow : workflows) assertChild(workflow, 'workflowStatus', 'absent', 'The workflow has no linked status.')
+    }
+
+    private static void expectUnlinkedWorkflow(JiraProjectRead jira, Object system) {
+        jira.expect('JiraWorkflow.isActive', [], true)
+        jira.expect('JiraWorkflow.isSystemWorkflow', [], system)
+        jira.expect('JiraWorkflow.hasDraftWorkflow', [], false)
+        jira.expect('JiraWorkflow.getDescription', [], null)
+        jira.expect('JiraWorkflow.getLinkedStatusObjects', [], Collections.emptyList())
     }
 
     private static void expectRetainedWorkflow(JiraProjectRead fixture, DescriptorFactory factory) {

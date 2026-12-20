@@ -313,7 +313,7 @@ class Probe {
 
     /* ---- the same space, read the other way -------------------------------- */
 
-    static Map apiForSpace(Object settingsFactory, BandanaManager bandanaManager, String spaceKey) {
+    static Map apiForSpace(Object settingsFactory, BandanaManager bandanaManager, String bandanaFailure, String spaceKey) {
         Map<String, Object> out = [space: spaceKey]
         if (settingsFactory == null) {
             out.put("pluginSettingsWhy", "ExtendedPluginSettingsFactory not acquired")
@@ -329,6 +329,10 @@ class Probe {
                 out.put("pluginSettingsWhy", why(error))
             }
         }
+        if (bandanaFailure != null) {
+            out.put("bandanaWhy", bandanaFailure)
+            return out
+        }
         try {
             List<String> keys = new ArrayList<String>()
             for (String each : bandanaManager.getKeys(new ConfluenceBandanaContext(spaceKey))) {
@@ -341,7 +345,7 @@ class Probe {
         return out
     }
 
-    static Map run(BandanaManager bandanaManager, List<String> spaceKeys) {
+    static Map run(BandanaManager bandanaManager, String bandanaFailure, List<String> spaceKeys) {
         Map result = [version: VERSION, spacesProbed: spaceKeys]
 
         Object settingsFactory
@@ -375,7 +379,7 @@ class Probe {
 
         List<Map> viaApi = new ArrayList<Map>()
         for (String key : spaceKeys) {
-            viaApi.add(apiForSpace(settingsFactory, bandanaManager, key))
+            viaApi.add(apiForSpace(settingsFactory, bandanaManager, bandanaFailure, key))
         }
         result.put("viaApi", viaApi)
 
@@ -410,7 +414,13 @@ class Probe {
 
 spaceConfigProbe(httpMethod: "GET", groups: ["confluence-administrators"]) { queryParams, body ->
     Class responseClass = Probe.resolveResponseClass()
-    BandanaManager bandanaManager = ComponentLocator.getComponent(BandanaManager.class)
+    BandanaManager bandanaManager = null
+    String bandanaFailure = null
+    try {
+        bandanaManager = ComponentLocator.getComponent(BandanaManager.class)
+    } catch (Throwable error) {
+        bandanaFailure = "BandanaManager lookup failed (" + error.getClass().getSimpleName() + ")"
+    }
 
     String requested = Probe.param(queryParams, "spaces", "DEV,ENG,HR")
     List<String> spaceKeys = new ArrayList<String>()
@@ -421,7 +431,7 @@ spaceConfigProbe(httpMethod: "GET", groups: ["confluence-administrators"]) { que
         }
     }
 
-    Map result = Probe.run(bandanaManager, spaceKeys)
+    Map result = Probe.run(bandanaManager, bandanaFailure, spaceKeys)
     return Probe.ok(responseClass, JsonOutput.prettyPrint(JsonOutput.toJson(result)),
                     "application/json; charset=UTF-8")
 }

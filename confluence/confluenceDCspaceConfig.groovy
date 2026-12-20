@@ -232,6 +232,7 @@ import com.atlassian.confluence.spaces.Space
 import com.atlassian.confluence.user.AuthenticatedUserThreadLocal
 
 import com.atlassian.sal.api.component.ComponentLocator
+import com.atlassian.sal.api.pluginsettings.PluginSettingsFactory
 import com.onresolve.scriptrunner.runner.rest.common.CustomEndpointDelegate
 
 import groovy.json.JsonOutput
@@ -240,6 +241,7 @@ import groovy.transform.BaseScript
 
 import org.codehaus.groovy.runtime.InvokerHelper
 
+import java.lang.reflect.UndeclaredThrowableException
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
@@ -3514,12 +3516,17 @@ class Db {
      * every statement by eye. */
     static Object withConnection(Object executorFactory, Closure body) {
         Class callbackType = Class.forName(CONNECTION_CALLBACK)
-        Object executor = Pc.duckAll(executorFactory, "createReadOnly", new Object[0])
+        Object executor = InvokerHelper.invokeMethod(executorFactory, "createReadOnly", new Object[0])
         if (executor == null) {
             throw new IllegalStateException("createReadOnly() returned no executor")
         }
         Object callback = SalReadOnly.callback(callbackType, "spaceConfig-callback", body)
-        return Pc.duckAll(executor, "execute", [callback] as Object[])
+        try {
+            return InvokerHelper.invokeMethod(executor, "execute", [callback] as Object[])
+        } catch (UndeclaredThrowableException error) {
+            // SAL's callback proxy wraps checked exceptions not declared by the interface.
+            throw error.getUndeclaredThrowable()
+        }
     }
 
     /* ---- the shape check ------------------------------------------------ */
@@ -4291,11 +4298,7 @@ class Scan {
         } catch (Throwable error) {
             colourFailure = "ColourSchemeManager could not be obtained: " + Db.why(error)
         }
-        /* Both colour reads take the Space, so a missing Space object is a failed
-         * read of the colour scheme and not a space that overrides nothing.
-         * Without this the reflective call would go out with no argument at all,
-         * miss the method, come back null, and the section would report an
-         * absence it never measured. */
+        /* Without the Space the mode lookup cannot distinguish absence from a failed read. */
         if (colourFailure == null && space == null) {
             colourFailure = "The Space object was not available, so the colour scheme of this " +
                 "space was not read."
@@ -4328,15 +4331,16 @@ class Scan {
             override.failed(colourFailure)
         } else {
             guard(override) {
-                /* The isolated read is the space's OWN values, without the global
-                 * scheme merged into it. The merged read would answer "what
-                 * colour is this" and would make every space look like it
-                 * overrides the global scheme. */
-                Object isolated = Pc.duck(colours, "getSpaceColourSchemeIsolated", spaceKey)
-                override.val(isolated == null
-                    ? "No. This space inherits the global colour scheme."
+                /* Confluence 10.2.15 returns a default even from the isolated read.
+                 * Check the same scoped setting the manager reads and writes, not
+                 * the effective colours or the independently selected mode. */
+                PluginSettingsFactory factory = ComponentLocator.getComponent(PluginSettingsFactory.class)
+                Object stored = factory.createSettingsForKey(spaceKey).get("atlassian.confluence.colour.scheme")
+                boolean absent = "null".equals(Objects.toString(stored, "null"))
+                override.val(absent
+                    ? "No. This space stores no colour values of its own."
                     : "Yes. This space stores colour values of its own.")
-                if (isolated == null) {
+                if (absent) {
                     override.state = Pc.ABSENT
                 }
             }

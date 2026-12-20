@@ -433,7 +433,9 @@ class Uma {
         if (comments == null) {
             return header
         }
-        for (String line : comments.split("\r\n|\r|\n", -1)) {
+        String[] commentRows = comments.split("\r\n|\r|\n", -1)
+        for (int lineIndex = 0; lineIndex < commentRows.length; lineIndex++) {
+            String line = commentRows[lineIndex]
             String text = line.trim()
             if (text.isEmpty()) {
                 continue
@@ -801,7 +803,9 @@ class Uma {
             List<String> keys = new ArrayList<String>()
             Object enumerated = getKeys.invoke(manager, context)
             if (enumerated instanceof Iterable) {
-                for (Object key : (Iterable) enumerated) {
+                Iterator<Object> bandanaEntryCursor = ((Iterable) enumerated).iterator()
+                while (bandanaEntryCursor.hasNext()) {
+                    Object key = bandanaEntryCursor.next()
                     if (key != null) {
                         keys.add(key.toString())
                     }
@@ -996,7 +1000,9 @@ class Uma {
         if (body == null || body.trim().isEmpty()) {
             return form
         }
-        for (String pair : body.split("&")) {
+        String[] formPairs = body.split("&")
+        for (int pairIndex = 0; pairIndex < formPairs.length; pairIndex++) {
+            String pair = formPairs[pairIndex]
             if (pair.trim().isEmpty()) {
                 continue
             }
@@ -2604,7 +2610,9 @@ Closure report = { queryParams, body ->
     if (configs == null) {
         configs = new LinkedHashMap<String, UserMacroConfig>()
         try {
-            for (String macroName : library.getMacroNames()) {
+            Iterator<String> libraryNameCursor = library.getMacroNames().iterator()
+            while (libraryNameCursor.hasNext()) {
+                String macroName = libraryNameCursor.next()
                 try {
                     UserMacroConfig single = library.getMacro(macroName)
                     if (single != null) {
@@ -2672,7 +2680,9 @@ Closure report = { queryParams, body ->
         try {
             List<MacroParameter> declared = config.getParameters()
             if (declared != null) {
-                for (MacroParameter parameter : declared) {
+                Iterator<MacroParameter> declaredParameterCursor = declared.iterator()
+                while (declaredParameterCursor.hasNext()) {
+                    MacroParameter parameter = declaredParameterCursor.next()
                     if (parameter != null) {
                         parameters.add(Uma.describeParameter(parameter))
                     }

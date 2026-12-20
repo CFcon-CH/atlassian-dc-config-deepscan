@@ -4137,7 +4137,9 @@ class Scan {
             try {
                 ExtendedPluginSettings settings = settingsFactory.createSettingsForKey(spaceKey)
                 int read = 0
-                for (String key : settings.getKeys()) {
+                Iterator<String> settingKeyCursor = settings.getKeys().iterator()
+                while (settingKeyCursor.hasNext()) {
+                    String key = settingKeyCursor.next()
                     if (read >= PROPERTY_CAP) {
                         capped = true
                         break
@@ -4208,7 +4210,9 @@ class Scan {
     /* The first value column that carries anything. A content property row holds
      * its value in one of three typed columns and the others are null. */
     private static String firstPresent(Map<String, String> row) {
-        for (String column : ["stringval", "longval", "dateval"]) {
+        Iterator<String> propertyColumnCursor = ["stringval", "longval", "dateval"].iterator()
+        while (propertyColumnCursor.hasNext()) {
+            String column = propertyColumnCursor.next()
             String value = Pc.text(row.get(column))
             if (value != null) {
                 return column + " = " + value
@@ -4414,7 +4418,9 @@ class Scan {
         try {
             Object descriptors = themes.getAvailableThemeDescriptors()
             if (descriptors instanceof Iterable) {
-                for (Object descriptor : (Iterable) descriptors) {
+                Iterator<Object> themeDescriptorCursor = ((Iterable) descriptors).iterator()
+                while (themeDescriptorCursor.hasNext()) {
+                    Object descriptor = themeDescriptorCursor.next()
                     String complete = Pc.firstText(descriptor, ["getCompleteKey"])
                     if (complete != null && complete.equals(key)) {
                         String name = Pc.firstText(descriptor, ["getName", "getKey"])
@@ -5127,7 +5133,9 @@ class MinimalScan {
                 gaps.add("the macro catalogue gave no list")
                 return byPlugin
             }
-            for (Object entry : (Collection) all) {
+            Iterator<Object> catalogEntryCursor = ((Collection) all).iterator()
+            while (catalogEntryCursor.hasNext()) {
+                Object entry = catalogEntryCursor.next()
                 String name = null
                 String plugin = null
                 try {
@@ -5196,7 +5204,9 @@ class MinimalScan {
             }
             Map<String, Set<String>> catalogNames = catalog(gaps)
             Object plugins = invoke(accessor, "getPlugins", new Object[0])
-            for (Object plugin : (Collection) plugins) {
+            Iterator<Object> installedPluginCursor = ((Collection) plugins).iterator()
+            while (installedPluginCursor.hasNext()) {
+                Object plugin = installedPluginCursor.next()
                 String key = text(invoke(plugin, "getKey", new Object[0]))
                 Object system = null
                 try {
@@ -5219,7 +5229,9 @@ class MinimalScan {
                     descriptors = null
                 }
                 if (descriptors instanceof Collection && sourceType != null) {
-                    for (Object descriptor : (Collection) descriptors) {
+                    Iterator<Object> pluginDescriptorCursor = ((Collection) descriptors).iterator()
+                    while (pluginDescriptorCursor.hasNext()) {
+                        Object descriptor = pluginDescriptorCursor.next()
                         if (!sourceType.isInstance(descriptor)) {
                             continue
                         }
@@ -5338,7 +5350,9 @@ class MinimalScan {
         Iterator<String> userNameCursor = userNames.iterator()
         while (userNameCursor.hasNext()) {
             String name = userNameCursor.next()
-            for (String space : (spacesOf.get(name) ?: new HashSet<String>())) {
+            Iterator<String> macroSpaceCursor = (spacesOf.get(name) ?: new HashSet<String>()).iterator()
+            while (macroSpaceCursor.hasNext()) {
+                String space = macroSpaceCursor.next()
                 addSet(userMacros, space, name)
             }
         }
@@ -5439,7 +5453,9 @@ class MinimalScan {
             return null
         }
         Set<String> keys = new HashSet<String>()
-        for (Map<String, String> row : (List<Map<String, String>>) spaces.get("rows")) {
+        Iterator<Map<String, String>> existingSpaceRowCursor = ((List<Map<String, String>>) spaces.get("rows")).iterator()
+        while (existingSpaceRowCursor.hasNext()) {
+            Map<String, String> row = existingSpaceRowCursor.next()
             if (Pc.text(row.get("spacekey")) != null) {
                 keys.add(row.get("spacekey"))
             }
@@ -6648,7 +6664,9 @@ spaceConfig(
                 List<Map<String, Object>> rebuildPages = new ArrayList<Map<String, Object>>()
                 List<Map<String, Object>> parsedPages = new ArrayList<Map<String, Object>>()
                 List<Map<String, Object>> rebuildEntries = new ArrayList<Map<String, Object>>()
-                for (Page child : childPages) {
+                Iterator<Page> rebuildChildCursor = childPages.iterator()
+                while (rebuildChildCursor.hasNext()) {
+                    Page child = rebuildChildCursor.next()
                     Map<String, Object> childOutcome = [pageId: null, title: null, result: "unread", reason: null] as Map<String, Object>
                     rebuildPages.add(childOutcome)
                     try {
@@ -7000,7 +7018,9 @@ spaceConfig(
                     List<String> ancestorIds = null
                     if (storedAncestors != null) {
                         ancestorIds = new ArrayList<String>()
-                        for (Page ancestor : storedAncestors) {
+                        Iterator<Page> storedAncestorCursor = storedAncestors.iterator()
+                        while (storedAncestorCursor.hasNext()) {
+                            Page ancestor = storedAncestorCursor.next()
                             ancestorIds.add(ancestor == null ? null : ancestor.getIdAsString())
                         }
                     }

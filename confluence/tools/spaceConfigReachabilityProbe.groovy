@@ -210,7 +210,9 @@ class Probe {
             try {
                 Object settings = duck(settingsFactory, "createSettingsForKey", [spaceKey] as Object[])
                 List<String> keys = new ArrayList<String>()
-                for (Object each : (Iterable) duck(settings, "getKeys", new Object[0])) {
+                Iterator<Object> extendedKeyCursor = ((Iterable) duck(settings, "getKeys", new Object[0])).iterator()
+                while (extendedKeyCursor.hasNext()) {
+                    Object each = extendedKeyCursor.next()
                     keys.add(String.valueOf(each))
                 }
                 out.put("pluginSettingsKeys", keys)
@@ -224,7 +226,9 @@ class Probe {
         }
         try {
             List<String> keys = new ArrayList<String>()
-            for (String each : bandanaManager.getKeys(new ConfluenceBandanaContext(spaceKey))) {
+            Iterator<String> bandanaKeyCursor = bandanaManager.getKeys(new ConfluenceBandanaContext(spaceKey)).iterator()
+            while (bandanaKeyCursor.hasNext()) {
+                String each = bandanaKeyCursor.next()
                 keys.add(each)
             }
             out.put("bandanaKeys", keys)
@@ -317,7 +321,9 @@ spaceConfigProbe(httpMethod: "GET", groups: ["confluence-administrators"]) { que
 
     String requested = Probe.param(queryParams, "spaces", "DEV,ENG,HR")
     List<String> spaceKeys = new ArrayList<String>()
-    for (String piece : requested.split(",")) {
+    String[] requestedPieces = requested.split(",")
+    for (int pieceIndex = 0; pieceIndex < requestedPieces.length; pieceIndex++) {
+        String piece = requestedPieces[pieceIndex]
         String trimmed = piece.trim()
         if (!trimmed.isEmpty() && spaceKeys.size() < 10) {
             spaceKeys.add(trimmed)

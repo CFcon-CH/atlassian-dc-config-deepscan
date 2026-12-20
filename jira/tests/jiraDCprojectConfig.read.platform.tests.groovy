@@ -35,6 +35,7 @@ import com.atlassian.jira.issue.fields.screen.issuetype.IssueTypeScreenSchemeEnt
 import com.atlassian.jira.issue.fields.screen.issuetype.IssueTypeScreenSchemeManager
 import com.atlassian.jira.issue.issuetype.IssueType
 import com.atlassian.jira.issue.operation.IssueOperations
+import com.atlassian.jira.issue.operation.ScreenableIssueOperation
 import com.atlassian.jira.issue.priority.Priority
 import com.atlassian.jira.issue.security.IssueSecurityLevel
 import com.atlassian.jira.issue.security.IssueSecurityLevelManager
@@ -1261,8 +1262,17 @@ final class ProjectConfigPlatformSuite {
             getFieldScreen: screen])
         FieldScreenSchemeItem create = getters(FieldScreenSchemeItem, [getIssueOperation: IssueOperations.CREATE_ISSUE_OPERATION,
             getFieldScreen: null])
-        FieldScreenScheme screens = getters(FieldScreenScheme, [getId: 43L, getName: 'Delivery screens', getDescription: null,
-            getFieldScreenSchemeItems: [edit, create, fallback]])
+        FieldScreenSchemeItem view = getters(FieldScreenSchemeItem, [getIssueOperation: IssueOperations.VIEW_ISSUE_OPERATION,
+            getFieldScreen: screen])
+        ScreenableIssueOperation appOperation = getters(ScreenableIssueOperation, [getId: 820L])
+        FieldScreenSchemeItem app = getters(FieldScreenSchemeItem, [getIssueOperation: appOperation,
+            getIssueOperationName: 'Review from app', getFieldScreen: screen])
+        ScreenableIssueOperation unknownOperation = getters(ScreenableIssueOperation, [getId: null])
+        FieldScreenSchemeItem unknown = getters(FieldScreenSchemeItem, [getIssueOperation: unknownOperation,
+            getIssueOperationName: null, getFieldScreen: null])
+        FieldScreenScheme screens = getters(FieldScreenScheme, [getId: 43L, getName: 'Delivery screens',
+            getDescription: 'Screens shared by delivery issue types',
+            getFieldScreenSchemeItems: [unknown, app, edit, view, create, fallback]])
         IssueType incident = getters(IssueType, [getName: 'Incident'])
         IssueType legacy = getters(IssueType, [getName: 'Legacy'])
         List<IssueTypeScreenSchemeEntity> entries = [
@@ -1279,12 +1289,15 @@ final class ProjectConfigPlatformSuite {
         assert section.get('value') == '1 screen scheme, 1 screen, 3 issue type entries. Multiple issue types'
         List<Map> entries = (List<Map>) section.get('children')
         assert entries.collect { Map row -> row.get('kind') } == ['screenScheme', 'issueTypeScreenSchemeEntry']
+        assert entries.first().get('value') == 'Screens shared by delivery issue types'
         assert entries[1].get('value') == 'Legacy'
         List<Map> operations = (List<Map>) entries.first().get('children')
         assert operations.collect { Map row -> row.get('label') } == ['Used by issue types', 'Operation: Default (every other operation)',
-            'Operation: Create', 'Operation: Edit']
+            'Operation: Create', 'Operation: Edit', 'Operation: View', 'Operation: Review from app', 'Operation: operation null']
         assert operations[0].get('value') == 'Default (every other issue type), Incident'
         assert operations[2].get('state') == 'absent'
+        assert ((List<Map>) operations[5].get('children')).first().get('id') == '44'
+        assert operations.last().get('state') == 'absent'
         Map screen = ((List<Map>) operations[1].get('children')).first()
         assert screen.get('id') == '44' && screen.get('value') == 'Common form'
         Map tab = ((List<Map>) screen.get('children')).first()

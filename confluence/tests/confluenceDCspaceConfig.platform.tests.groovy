@@ -182,6 +182,8 @@ final class SpaceConfigPlatformSuite {
         propertyValuesRespectAttributionAndRedaction(endpoint, fixture)
         cappedPropertyReadsKeepRealRows(endpoint, fixture)
         csvKeepsPartialReadsExplicit(endpoint, fixture)
+        minimalExportDistinguishesUnreadCatalogueFromAbsentSelection(endpoint, fixture)
+        minimalExportRejectsUnverifiedOverview(endpoint, fixture)
         minimalExportSavesOnlyItsOverview(endpoint, fixture)
         minimalExportCreatesOrRejectsOverview(endpoint, fixture, true)
         minimalExportCreatesOrRejectsOverview(endpoint, fixture, false)
@@ -598,6 +600,67 @@ final class SpaceConfigPlatformSuite {
         RestFixture.Reply missing = sendRequest(endpoint, fixture, 'GET', parameters, '', services(empty))
         assert json(missing, 404).get('error').toString().contains('No space with key DOC exists')
         assertFinished(empty)
+    }
+
+    private static void minimalExportDistinguishesUnreadCatalogueFromAbsentSelection(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        String request = '{"action":"minimal","spaceKey":"DOC","parentPageId":"42","keys":["NOT-FOUND"]}'
+        for (boolean readable : [false, true]) {
+            Components components = new Components()
+            ReadOnly read = readable ? new ReadOnly(database(true, 'minimal.sql')) : null
+            InventoryExecutor failed = new InventoryExecutor(InventoryFault.NO_CONNECTION)
+            components.values.put(TransactionalExecutorFactory, readable ? read : failed)
+            components.values.put(PageManager, [:] as PageManager)
+            components.values.put(PageService, [:] as PageService)
+            components.values.put(SpaceService, [:] as SpaceService)
+            RecordingTransaction transaction = new RecordingTransaction(read)
+            components.values.put(TransactionTemplate, transaction)
+            Map<?, ?> refusal = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), readable ? 404 : 500)
+            assert refusal.get('stage') == 'minimal' && refusal.get('written') == false
+            String message = refusal.get('error').toString()
+            assert message.contains('Nothing is written.')
+            if (readable) {
+                assert message.contains('None of the selected spaces was found: NOT-FOUND')
+                assertFinished(read)
+            } else {
+                assert message.contains('No database connection was available, so no space was read.')
+                assert !message.contains('None of the selected spaces was found')
+                assert failed.acquisitions == 1 && failed.executions == 1
+            }
+            assert !components.requested.contains(TransactionTemplate)
+            assert transaction.committed == 0 && transaction.rejected == 0
+        }
+    }
+
+    private static void minimalExportRejectsUnverifiedOverview(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        for (boolean lookupFails : [false, true]) {
+            ReadOnly read = new ReadOnly(database(true, 'minimal.sql'))
+            RecordingTransaction transaction = new RecordingTransaction(read)
+            Page foreign = page(42L, 'OTHER', 'Unrelated overview')
+            foreign.setBodyAsString('<p>Keep this unrelated overview.</p>')
+            List<Long> lookups = new ArrayList<Long>()
+            List<Page> writes = new ArrayList<Page>()
+            Components components = services(read)
+            components.values.put(TransactionTemplate, transaction)
+            components.values.put(SpaceService, [:] as SpaceService)
+            components.values.put(PageManager, [saveContentEntity: { Page updated, Object... args ->
+                writes.add(updated)
+                throw new AssertionError('An unverified overview must not be written')
+            }] as PageManager)
+            components.values.put(PageService, [getIdPageLocator: { long id ->
+                assert transaction.active && id == 42L
+                lookups.add(id)
+                if (lookupFails) throw new IllegalStateException('fixture overview lookup failed')
+                return { -> foreign } as PageLocator
+            }] as PageService)
+            String request = '{"action":"minimal","spaceKey":"DOC","parentPageId":"42","keys":["DOC"]}'
+            Map<?, ?> reply = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), lookupFails ? 500 : 400)
+            assert reply.get('stage') == 'minimal' && reply.get('written') == false
+            assert reply.get('error').toString().contains(lookupFails ? 'fixture overview lookup failed' : 'sits in space "OTHER", not in "DOC"')
+            assert lookups == [42L] && writes.isEmpty()
+            assert foreign.bodyAsString == '<p>Keep this unrelated overview.</p>'
+            assert transaction.committed == 0 && transaction.rejected == 1
+            assertFinished(read)
+        }
     }
 
     private static void minimalExportSavesOnlyItsOverview(CustomEndpointDelegate endpoint, RestFixture fixture) {

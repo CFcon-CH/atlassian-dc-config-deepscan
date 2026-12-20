@@ -76,7 +76,34 @@ void verifyRead() {
     assert anonymous.getState().name() == 'FAILED'
     assert anonymous.getReason() == 'Authenticated Jira user is required'
     assert reads.isEmpty()
-    println 'Doctor relationship read: complete, restricted, and unauthenticated cases behaved as specified'
+
+    IssueService unreadable = proxy(IssueService) { Method m, Object[] args ->
+        assert m.getName() == 'getIssue' && args.toList() == [actor, 11L]
+        reads.add(11L)
+        throw new IllegalStateException('Storage unavailable')
+    }
+    ReadResult<List<IssueRelationSnapshot>> failed = DoctorLiveAccess.readIssues(unreadable, fields, actor, [11L, 12L])
+    assert failed.getState() == ReadState.FAILED && failed.getValue() == null
+    assert failed.getReason() == 'Jira relationship read failed: IllegalStateException'
+    assert reads == [11L]
+
+    long expected = 1L
+    IssueService.IssueResult restrictedResult = new IssueService.IssueResult(null, new SimpleErrorCollection('Issue is not visible'))
+    IssueService limited = proxy(IssueService) { Method m, Object[] args ->
+        assert m.getName() == 'getIssue' && args.length == 2 && args[0].is(actor)
+        assert args[1] == expected && expected <= 100_000L
+        expected++
+        // The forest can refer to work items the current actor can no longer browse.
+        if (args[1] == 11L) return new IssueService.IssueResult(child)
+        if (args[1] == 12L) return new IssueService.IssueResult(parent)
+        return restrictedResult
+    }
+    ReadResult<List<IssueRelationSnapshot>> capped = DoctorLiveAccess.readIssues(limited, fields, actor,
+        (1L..100_001L).toList())
+    assert expected == 100_001L
+    assert capped.getState() == ReadState.INCOMPLETE && capped.getReason() == 'Jira relationship read reached the safety limit'
+    assert capped.getValue()*.issueKey == ['ABC-11', 'ABC-12']
+    println 'Doctor relationship read: complete, restricted, unauthenticated, failed and bounded reads verified'
 }
 
 @TypeChecked

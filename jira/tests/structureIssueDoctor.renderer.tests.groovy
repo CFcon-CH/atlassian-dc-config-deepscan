@@ -116,6 +116,82 @@ def activeAnalysis = new CoreAutomationAnalyzer().analyze(ReadResult.complete([
 String activeEvidence = renderer.render(catalogue, analysis.copyWith(automation: activeAnalysis,
     coverage: coverage.collect { it.copyWith(state: ReadState.COMPLETE) }), null)
 check('only enabled rules appear as active', activeEvidence.contains('1 aktive Regeln') && !activeEvidence.contains('<td>9002</td>'))
+// Preserve the distinction between a measured disagreement and missing Jira evidence.
+def duplicate = analysis.duplicates.groups[0]
+String filteredDuplicate = renderer.render(catalogue, analysis.copyWith(displayIssueId: 3L), null)
+check('focused report keeps the matching duplicate and omits unrelated hierarchy findings',
+    filteredDuplicate.contains('class="duplicate-card"') && !filteredDuplicate.contains('DEMO-4'))
+
+['jira-hierarchy', 'jira-data'].each { String missingSource ->
+    String incompleteEvidence = renderer.render(catalogue, analysis.copyWith(coverage: coverage.collect {
+        it.source == missingSource ? it.copyWith(state: ReadState.UNAVAILABLE, reason: 'source unavailable') : it
+    }), null)
+    check('missing ' + missingSource + ' suppresses the retain recommendation',
+        incompleteEvidence.contains('Direkte Hierarchiestufe: <strong>nicht gepr\u00FCft</strong>') &&
+        !incompleteEvidence.contains('class="badge">Empfehlung'))
+    if (missingSource == 'jira-data') {
+        check('missing Jira data suppresses parent agreement',
+            incompleteEvidence.contains('mit Jira-Parent: <strong>nicht gepr\u00FCft</strong>'))
+    }
+}
+
+String noParent = renderer.render(catalogue, analysis.copyWith(snapshot: snapshot.copyWith(relations: relations.collect {
+    it.issueId == 3L ? it.copyWith(nativeParentId: null) : it
+})), null)
+check('known absence of a Jira parent has a different label',
+    noParent.contains('mit Jira-Parent: <strong>kein Jira-Parent erfasst</strong>'))
+
+def withoutJiraRow = snapshot.copyWith(relations: relations.findAll { it.issueId != 3L })
+def blockedGroup = duplicate.copyWith(selectable: false, explanations: ['Missing <generator> evidence'],
+    blockers: ['jira-data'])
+String withheld = renderer.render(catalogue, analysis.copyWith(snapshot: withoutJiraRow,
+    duplicates: analysis.duplicates.copyWith(groups: [blockedGroup])), null)
+check('missing Jira record cannot claim an expected parent or verified agreement',
+    withheld.contains('Jira-Parent (Soll f\u00FCr die Structure):</strong> Nicht ermittelt') &&
+    withheld.contains('mit Jira-Parent: <strong>nicht gepr\u00FCft</strong>'))
+check('blocked group cannot be selected', (withheld =~ /class="finding"[^>]+ disabled>/).find())
+check('untranslated evidence is preserved and escaped', withheld.contains('Missing &lt;generator&gt; evidence'))
+
+// The catalog and coverage table surface what was read, not assumed defaults.
+String failedCatalog = renderer.render(ReadResult.failed('catalog read failed'), null, null)
+check('catalog failure is explicit', failedCatalog.contains('catalog read failed') &&
+    !failedCatalog.contains('value="9"'))
+def boundedAudit = new SourceCoverage(source: 'automation-audit', provider: 'LIVE', state: ReadState.COMPLETE,
+    coverage: Coverage.bounded(2L, 2L, false, null, null))
+def extension = new SourceCoverage(source: 'future <provider>', provider: 'LIVE', state: ReadState.UNAVAILABLE,
+    reason: 'not installed')
+String extraSources = renderer.render(catalogue, analysis.copyWith(coverage: [boundedAudit, extension]), null)
+check('unknown period and extension provider remain readable',
+    extraSources.contains('Zeitraum: nicht angegeben bis nicht angegeben') &&
+    extraSources.contains('future &lt;provider&gt;') && extraSources.contains('not installed'))
+
+// A known Jira ancestor can be diagnosed even when it has no Structure row.
+def ancestorIssue = relations[0].copyWith(summary: null)
+def ancestorOnly = new Finding(id: 'ancestor-only', type: FindingType.ORPHAN, issueId: ancestorIssue.issueId,
+    occurrenceIds: [], summary: 'Ancestor read from Jira', requirements: [], blockers: [])
+def ancestorEvidence = snapshot.copyWith(occurrences: snapshot.occurrences.findAll { it.issueId != ancestorIssue.issueId },
+    relations: [ancestorIssue] + relations.drop(1))
+String ancestorPage = renderer.render(catalogue, analysis.copyWith(snapshot: ancestorEvidence,
+    hierarchy: new HierarchyAnalysis(findings: [ancestorOnly], complete: true, blockers: [])), null)
+check('Jira-only ancestor is linked by key and has no Structure placement',
+    ancestorPage.contains('browse/DEMO-1') &&
+    ancestorPage.contains('kein eigenes Vorkommen in dieser Structure') &&
+    ancestorPage.contains('Keine \u00FCbergeordnete Ebene ermittelt'))
+check('missing generator definition does not erase the known creator ID',
+    new DoctorReportSupport(analysis.copyWith(snapshot: snapshot.copyWith(generators: [])))
+        .provenance('GENERATOR', '21') == 'Generator #21')
+check('future provenance is retained without inventing a generator',
+    report.provenance('Future <source>', null) == 'Future &lt;source&gt;')
+check('catalog without read evidence shows the default availability warning',
+    renderer.render(null, null, null).contains('Keine Lesedeckung'))
+
+def rulesOnly = new AutomationAnalysis(findings: [], rules: [], complete: false, blockers: ['automation-audit-coverage'])
+String ruleEvidence = renderer.render(catalogue, analysis.copyWith(automation: rulesOnly,
+    coverage: coverage.collect { it.source == 'automation-rules' ? it.copyWith(state: ReadState.COMPLETE) : it }), null)
+check('complete rules and missing audit are explained separately',
+    ruleEvidence.contains('Keine Konflikte nach den implementierten Regelpr\u00FCfungen erkannt.') &&
+    ruleEvidence.contains('Ausf\u00FChrungen nicht vollst\u00E4ndig gepr\u00FCft.'))
+
 if (System.getProperty('previewOutput')) new File(System.getProperty('previewOutput')).setText(page, 'UTF-8')
 println "Structure Doctor renderer tests: ${passed} passed, ${failures.size()} failed"
 failures.each { println 'FAIL: ' + it }

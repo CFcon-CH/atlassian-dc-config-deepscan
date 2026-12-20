@@ -746,6 +746,23 @@ check("and not one of its remarks is read", crossRead.remarks.size(), 0)
 
 String marked = "<p><em>" + Cx.MARKER + "</em></p>"
 
+check('missing status is not a current or archived space', Pc.spaceStatus(null), Pc.NA)
+check('no level labels produce no export identity', Cx.pathOf(null), '')
+check('an incomplete row uses only the supplied cells when constructing its identity',
+    Cx.identityOfRow(['<strong>Permissions</strong>'], 3, null), 'Permissions')
+check('a missing non-property value is rendered empty', Cx.valueText('spaceDetail', 'Theme', null, null, false), '')
+check('a readable property without a stored value is rendered empty',
+    Cx.valueText('spacePropertyDetail', 'Value', 'display.label', null, true), '')
+List<Map<String, Object>> rowsWithoutNode = []
+Cx.flatten(null, [], null, rowsWithoutNode)
+check('a missing report node does not invent an export row', rowsWithoutNode, [])
+
+RemarkRead emptyStoredRow = Cx.parseRemarks(marked + '<table><tbody><tr><th>Path</th><th>Remark</th></tr>' +
+    '<tr></tr><tr><td>permissions</td><td>Keep this remark</td></tr></tbody></table>')
+check('a cell-free editor row is ignored without losing the next remark', emptyStoredRow.outcome, RemarkRead.PARSED)
+ok('the next remark is still associated with its path',
+    emptyStoredRow.remarks.get('permissions').contains('Keep this remark'))
+
 RemarkRead noPage = new RemarkRead()
 ok("no existing page is not a failed read", noPage.isWriteAllowed())
 check("and it is NONE, not PARSED", noPage.outcome, RemarkRead.NONE)

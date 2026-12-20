@@ -200,6 +200,8 @@ final class SpaceConfigPlatformSuite {
         estateOmitsCappedColumnsRatherThanShowingZero(endpoint, fixture)
         postInventoryDoesNotEnterWritePath(endpoint, fixture)
         callbackSqlFailurePreservesCause()
+        storedSpaceKeysDistinguishUnreadableAndEmpty()
+        optionalPageEvidenceDoesNotInventLinks()
         postInventoryDistinguishesInfrastructureFailures(endpoint, fixture)
         poolFailurePreservesReportContracts(endpoint, fixture)
         minimalReportDistinguishesAbsentAndUnmeasured(endpoint, fixture)
@@ -1357,7 +1359,7 @@ final class SpaceConfigPlatformSuite {
     }
 
     enum InvalidDestination {
-        OTHER_SPACE_PARENT, MISSING_SPACE, UNREADABLE_SPACE, MISSING_PARENT, UNREADABLE_PARENT,
+        OTHER_SPACE_PARENT, MISSING_SPACE, UNREADABLE_SPACE, MISSING_PARENT, UNREADABLE_PARENT, OVERFLOW_PARENT,
         UNREADABLE_LOOKUP, MANUAL_PAGE, UNREADABLE_PAGE
     }
 
@@ -1401,11 +1403,12 @@ final class SpaceConfigPlatformSuite {
             components.values.put(SpaceService, spaces)
             components.values.put(PageManager, noWrites)
             components.values.put(TransactionTemplate, transaction)
-            String parent = byId ? '"parentPageId":"74",' : '"parentTitle":"New overview",'
+            String parent = failure == InvalidDestination.OVERFLOW_PARENT ? '"parentPageId":"9223372036854775808",' :
+                byId ? '"parentPageId":"74",' : '"parentTitle":"New overview",'
             String request = '{"spaceKey":"DOC","title":"Snapshot",' + parent +
                 '"space":{"key":"DOC"},"sections":[{"kind":"details","label":"Details","children":[]}]}'
             int status = failure in [InvalidDestination.OTHER_SPACE_PARENT, InvalidDestination.MISSING_PARENT,
-                InvalidDestination.MISSING_SPACE] ? 400 :
+                InvalidDestination.MISSING_SPACE, InvalidDestination.OVERFLOW_PARENT] ? 400 :
                 failure in [InvalidDestination.UNREADABLE_PARENT, InvalidDestination.UNREADABLE_SPACE] ? 500 : 409
             Map<?, ?> refusal = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), status)
             assert refusal.get('ok') == false && refusal.get('written') == false
@@ -1416,6 +1419,9 @@ final class SpaceConfigPlatformSuite {
                 String expected = failure == InvalidDestination.MISSING_PARENT ? 'There is no page with the ID 74' :
                     failure == InvalidDestination.UNREADABLE_PARENT ? 'parent read unavailable' : 'sits in space "OTHER", not in "DOC"'
                 assert refusal.get('error').toString().contains(expected)
+            } else if (failure == InvalidDestination.OVERFLOW_PARENT) {
+                assert reads == ['space'] && refusal.get('stage') == 'validate'
+                assert refusal.get('error') == 'The parent page ID "9223372036854775808" is not a number.'
             } else if (failure in [InvalidDestination.MISSING_SPACE, InvalidDestination.UNREADABLE_SPACE]) {
                 assert reads == ['space'] && refusal.get('stage') == 'validate'
                 String expected = failure == InvalidDestination.MISSING_SPACE ? 'There is no space with the key "DOC"' :
@@ -1650,6 +1656,13 @@ final class SpaceConfigPlatformSuite {
         assert transaction.rejected == 3
 
         components.failures.remove(PageService)
+        Components missingManager = new Components()
+        missingManager.values.put(PageService, pages)
+        Map<?, ?> missing = json(sendRequest(endpoint, fixture, 'POST', [:], request, missingManager), 500)
+        assert missing.get('written') == false && missing.get('stage') == 'validate'
+        assert missing.get('error').toString().contains('could not be resolved (PageManager)')
+        assert !missingManager.requested.contains(TransactionTemplate)
+
         components.values.put(PageService, [getIdPageLocator: { long id ->
             assert transaction.active && id == 53L
             return { -> null } as PageLocator
@@ -2086,6 +2099,41 @@ final class SpaceConfigPlatformSuite {
             assert names.isEmpty() && !components.requested.contains(UserMacroLibrary)
             assertFinished(read)
         }
+    }
+
+    private static void storedSpaceKeysDistinguishUnreadableAndEmpty() {
+        // This retained reconciliation helper must not interpret an incomplete
+        // catalogue as permission to mark every previously exported space gone.
+        Method keys = Class.forName('MinimalScan').getMethod('existingKeys', Connection)
+        try (Connection seeded = database(true)) {
+            assert keys.invoke(null, seeded) == (['DOC'] as Set<String>)
+        }
+        try (Connection empty = database(false)) {
+            assert keys.invoke(null, empty) == Collections.emptySet()
+        }
+        try (Connection unavailable = DriverManager.getConnection('jdbc:h2:mem:missing-space-catalogue;DATABASE_TO_LOWER=TRUE')) {
+            assert keys.invoke(null, unavailable) == null
+        }
+        // A connection can close before prepareStatement acquires a handle.
+        Connection expired = database(true)
+        expired.close()
+        Method query = Class.forName('Db').getMethod('query', Connection, String, List, List, Integer.TYPE)
+        Map<?, ?> result = (Map<?, ?>) query.invoke(null, expired, 'SELECT spacekey FROM spaces', [], ['spacekey'], 10)
+        assert ((List<?>) result.get('rows')).isEmpty() && result.get('truncated') == false
+        assert result.get('failure').toString().startsWith('The statement failed:')
+    }
+
+    private static void optionalPageEvidenceDoesNotInventLinks() {
+        Class<?> writer = Class.forName('Cw')
+        Method browseUrl = writer.getMethod('pageUrl', String, String)
+        String site = 'https://wiki.example.org/confluence/'
+        assert browseUrl.invoke(null, site, ' 42 ') == 'https://wiki.example.org/confluence/pages/viewpage.action?pageId=42'
+        assert browseUrl.invoke(null, site, (String) null) == null
+        assert browseUrl.invoke(null, site, ' ') == null
+        Method first = writer.getMethod('firstIndexValue', Map, String)
+        assert first.invoke(null, (Map) null, 'spaceKey') == null
+        assert first.invoke(null, [spaceKey: new String[0]], 'spaceKey') == null
+        assert first.invoke(null, [spaceKey: ['DOC'] as String[]], 'spaceKey') == 'DOC'
     }
 
     private static void macroBudgetSkipsUnstartedNames() {

@@ -127,6 +127,9 @@ check("spaceType: unknown is not guessed", P.spaceType(null), P.NA)
 check("cell: missing column is null, not an exception",
     P.cell(new LinkedHashMap<String, String>(), "nope"), null)
 check("cell: null row is null", P.cell(null, "spacekey"), null)
+check('a missing JAX-RS parameter map uses the route default', P.param(null, 'format', 'html'), 'html')
+check('an unavailable optional platform component has no method result',
+    P.duck(null, 'getFirst', ['format'] as Object[]), null)
 
 /* =========================================================================
  * 4. EXECUTED - Rows: readable, empty and truncated are three states

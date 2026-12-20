@@ -178,6 +178,7 @@ final class SpaceConfigPlatformSuite {
         parentPickerUsesCurrentPages(endpoint, fixture)
         parentPickerDistinguishesExactLookupAndIndexFailures(endpoint, fixture)
         propertyValuesRespectAttributionAndRedaction(endpoint, fixture)
+        cappedPropertyReadsKeepRealRows(endpoint, fixture)
         csvKeepsPartialReadsExplicit(endpoint, fixture)
         minimalExportSavesOnlyItsOverview(endpoint, fixture)
         minimalExportCreatesOrRejectsOverview(endpoint, fixture, true)
@@ -476,6 +477,43 @@ final class SpaceConfigPlatformSuite {
             }
             assertFinished(executor)
         }
+    }
+
+    private static void cappedPropertyReadsKeepRealRows(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        ReadOnly executor = new ReadOnly(database(true, 'properties.sql'))
+        Components components = services(executor)
+        List<String> reads = new ArrayList<String>()
+        String longValue = 'x' * 3000
+        Set<String> keys = new LinkedHashSet<String>((1..1001).collect { int n -> 'fixture.property.' + Integer.toString(n) })
+        ExtendedPluginSettings store = [getKeys: { -> keys }, get: { String key ->
+            reads.add(key)
+            if (key == 'fixture.property.1') return longValue
+            if (key == 'fixture.property.2') return new Object() {
+                @Override String toString() { throw new IllegalStateException('fixture value cannot be rendered') }
+            }
+            return null
+        }] as ExtendedPluginSettings
+        components.values.put(ExtendedPluginSettingsFactory, [createSettingsForKey: { String key ->
+            assert key == 'DOC'
+            return store
+        }] as ExtendedPluginSettingsFactory)
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json', values: 'true'],
+            '', components), 200)
+        List<Map<?, ?>> sections = (List<Map<?, ?>>) report.get('sections')
+        Map<?, ?> properties = sections.find { Map<?, ?> section -> section.get('kind') == 'spaceProperties' }
+        assert properties.get('state') == 'truncated'
+        assert properties.get('notes').toString().contains('Only the first 1000 properties per store')
+        assert reads == new ArrayList<String>(keys).subList(0, 1000)
+        List<Map<?, ?>> entries = (List<Map<?, ?>>) properties.get('children')
+        assert entries.count { Map<?, ?> item -> item.get('label').toString().startsWith('fixture.property.') } == 1000
+        assert entries.every { Map<?, ?> item -> item.get('label') != 'fixture.property.1001' }
+        assert propertyField(entries, 'view.mode', 'Value').get('value') == 'grid'
+        String clamped = propertyField(entries, 'fixture.property.1', 'Value').get('value').toString()
+        assert clamped.startsWith('java.lang.String = xxx') && clamped.endsWith('[clamped from 3000 characters]')
+        assert !clamped.contains(longValue)
+        assert propertyField(entries, 'fixture.property.2', 'Value').get('value').toString().contains('fixture value cannot be rendered')
+        assert propertyField(entries, 'fixture.property.3', 'Value').get('value') == 'stored, but the value is empty or could not be rendered'
+        assertFinished(executor)
     }
 
     private static Map<?, ?> propertyField(List<Map<?, ?>> entries, String key, String label) {

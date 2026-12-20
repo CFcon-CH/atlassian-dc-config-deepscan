@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import test from 'node:test'
 
 import { ENDPOINTS, buildAll, repoRoot } from '../build-config-endpoints.mjs'
+import { STRUCTURE_DOCTOR_OUTPUT, buildDoctorCoverageOrigins } from '../build-structure-doctor-bundle.mjs'
 import {
   CUTS, CUT_IMPORTS, CoverageError, SCRIPT_PATHS, blockRange, cutText, genericXml, initialiserRan, main, merge, parseJacoco,
   run, summary, syntaxOnly,
@@ -336,6 +337,117 @@ test('the report command imports reconciled outcomes and refuses an incomplete s
   writeFileSync(inventory, `${origin.path}\n`)
   expectFailure(() => run([...args, `inventory=${inventory}`], repoRoot, () => {}), /missing whole Groovy reference/)
   assert.equal(readFileSync(result, 'utf8'), original)
+})
+
+function branchReport(dir, id, pkg, files) {
+  const path = join(dir, `${id}.xml`)
+  const rows = files.map(({ name, nr = 1 }) =>
+    `<class name="${pkg ? `${pkg}/` : ''}${name.replace(/\.groovy$/, '')}" sourcefilename="${name}"/>` +
+    `<sourcefile name="${name}"><line nr="${nr}" mi="1" ci="0" mb="0" cb="0"/></sourcefile>`).join('')
+  writeFileSync(path, `<report><package name="${pkg}">${rows}</package></report>`)
+  writeFileSync(`${path}.branches`, '[]')
+  return path
+}
+
+test('report validates the complete inventory and preserves the last successful output on refusal', t => {
+  const dir = scratchDir()
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const out = join(dir, 'groovy.xml')
+  const inventory = join(dir, 'inventory.txt')
+  const doctor = buildDoctorCoverageOrigins(repoRoot)
+  const builds = [...buildAll(repoRoot), doctor]
+  const whole = builds.map(build => {
+    const nr = build.origins.findIndex(Boolean) + 1
+    const report = branchReport(dir, `whole-${basename(build.output)}`, '', [{ name: basename(build.output), nr }])
+    return `branch:whole:${build.output}=${report}`
+  })
+  // A standalone harness has no generated origin map; its whole run must cover its own source.
+  const macro = CUTS.at(-1).output
+  const macroReport = branchReport(dir, 'whole-macro', '', [{ name: basename(macro) }])
+  const cutInputs = CUTS.map(cut => {
+    const report = branchReport(dir, `cut-${basename(cut.output)}`, '', [{ name: basename(cut.output) }])
+    run(['cut', cut.output, `${report}.source`], repoRoot, () => {})
+    return `branch:cut:${cut.output}=${report}`
+  })
+  const files = readdirSync(join(repoRoot, 'jira/structuredoctor')).filter(name => name.endsWith('.groovy'))
+    .map(name => ({ name }))
+  const moduleReport = (id, pkg, entries) => `branch:modules:jira/structuredoctor=${branchReport(dir, id, pkg, entries)}`
+  const modules = moduleReport('modules', 'structuredoctor', files)
+  const moduleWithoutCore = moduleReport('without-core', 'structuredoctor', files.filter(({ name }) => name !== 'CoreSupport.groovy'))
+  const sources = [...new Set([...builds.flatMap(build => build.origins.filter(Boolean).map(origin => origin.path)),
+    ...files.map(({ name }) => `jira/structuredoctor/${name}`), macro])]
+  const args = ['report', out, whole.at(-1).replace('branch:whole:', 'whole:'), join(dir, 'modules.xml'), ...whole,
+    `branch:whole:${macro}=${macroReport}`, `inventory=${inventory}`]
+  const report = (paths, ...inputs) => {
+    writeFileSync(inventory, `${paths.join('\n')}\n`)
+    run([...args, ...inputs], repoRoot, () => {})
+  }
+  report(sources, modules, ...cutInputs)
+  const original = readFileSync(out, 'utf8')
+  assert.match(original, /<file path="jira\/structuredoctor\/CoreSupport\.groovy">/)
+  const reject = (action, message) => {
+    assert.throws(action, error => error instanceof CoverageError && error.message === message)
+    assert.equal(readFileSync(out, 'utf8'), original)
+  }
+  reject(() => report(sources, modules, ...cutInputs.slice(1)), `missing Groovy cut: ${CUTS[0].output}`)
+  reject(() => report([], modules, ...cutInputs), 'empty Groovy source inventory')
+  reject(() => report([...sources, 'missing.groovy'], modules, ...cutInputs), 'missing compiled Groovy scope: missing.groovy')
+  reject(() => report(sources, moduleWithoutCore, ...cutInputs), 'missing compiled Groovy scope: jira/structuredoctor/CoreSupport.groovy')
+  reject(() => report(sources.filter(path => path !== macro), modules, ...cutInputs), `unknown compiled Groovy scope: ${macro}`)
+  reject(() => report(sources, moduleReport('wrong-package', 'other', files), ...cutInputs), 'unexpected module package: other')
+  reject(() => report(sources, modules, `branch:cut:tools/parsecheck.groovy=${macroReport}`, ...cutInputs),
+    'tools/parsecheck.groovy: unknown coverage cut')
+  const stale = branchReport(dir, 'stale-cut', '', [{ name: basename(macro) }])
+  run(['cut', macro, `${stale}.source`], repoRoot, () => {})
+  writeFileSync(`${stale}.source`, `${readFileSync(`${stale}.source`, 'utf8')}// stale\n`)
+  reject(() => report(sources, modules, ...cutInputs.slice(0, -1), `branch:cut:${macro}=${stale}`),
+    `${macro}: compiled cut source differs`)
+})
+
+test('report reads ConstantValue evidence from disk and rejects invalid or duplicate entries', t => {
+  const dir = scratchDir()
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const path = 'confluence/userMacroDeepScan.groovy'
+  const source = readFileSync(join(repoRoot, path), 'utf8').split('\n')
+  const folded = source.findIndex(text => text.includes('static final String')) + 1
+  const measured = source.findIndex((text, i) => i > folded && text.trim().startsWith('return ')) + 1
+  assert.ok(folded > 0 && measured > folded)
+  const report = branchReport(dir, 'macro', '', [{ name: basename(path), nr: measured }])
+  const statements = join(dir, 'statements.txt')
+  const out = join(dir, 'groovy.xml')
+  writeFileSync(statements, `${folded} static Uma field=FOLDED\n${measured} static Uma field=MEASURED\n`)
+  const reportWith = evidence => {
+    writeFileSync(`${report}.constants`, evidence)
+    run(['report', out, `whole:${path}=${report}`, `${path}=${statements}`], repoRoot, () => {})
+  }
+  reportWith('Uma FOLDED\r\nUma MEASURED\r\n')
+  const original = readFileSync(out, 'utf8')
+  assert.equal(original, genericXml(new Map([[path, new Map([[measured, false]])]])))
+  expectFailure(() => reportWith('Uma\n'), /^invalid ConstantValue evidence: Uma$/)
+  expectFailure(() => reportWith('Uma FOLDED\nUma FOLDED\n'), /^duplicate ConstantValue evidence: Uma FOLDED$/)
+  const second = branchReport(dir, 'second-macro', '', [{ name: basename(path), nr: measured }])
+  writeFileSync(`${report}.constants`, 'Uma FOLDED\n')
+  writeFileSync(`${second}.constants`, 'Uma MEASURED\n')
+  expectFailure(() => run(['report', out, `whole:${path}=${report}`, `whole:${path}=${second}`], repoRoot),
+    /^multiple constant inventories for confluence\/userMacroDeepScan\.groovy: Uma$/)
+  assert.equal(readFileSync(out, 'utf8'), original)
+})
+
+test('executable-lines preserves a source line shared by two initializers', { skip: !process.env.GROOVY_CP }, t => {
+  const dir = scratchDir()
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, 'Fields.groovy')
+  writeFileSync(path, [
+    'class Fields {',
+    '    static final String A = "a" + "b"; static final String B = System.lineSeparator()',
+    '    static final String C = "c" + "d"',
+    '}',
+  ].join('\n'))
+  const result = spawnSync('java', ['-cp', process.env.GROOVY_CP, 'groovy.ui.GroovyMain',
+    join(repoRoot, 'tools', 'executable-lines.groovy'), path], { encoding: 'utf8' })
+  assert.ifError(result.error)
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(result.stdout.trim().split(/\r?\n/), ['2 static Fields', '3 static Fields field=C'])
 })
 
 test('writes generic coverage sorted by path and line, escaped', () => {

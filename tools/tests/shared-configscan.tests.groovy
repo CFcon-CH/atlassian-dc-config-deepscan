@@ -71,6 +71,10 @@ read = Cx.readRequest('[1, 2]')
 verify(read.status == 400 && read.error == 'The request body must be a JSON object.', 'a JSON array is refused')
 read = Cx.readRequest(new StringBuilder('{"spaceKey": "DOC", "nested": {"a": 1}}'))
 verify(read.request == [spaceKey: 'DOC', nested: [a: 1]] && !read.containsKey('status'), 'a JSON object is the request')
+Map rawRow = ['null': 'literal', (7): 'seven', (null): 'discard']
+verify(Cx.rowsOf([items: [rawRow]], 'items') == [['7': 'seven', 'null': 'literal']] && rawRow.containsKey(null),
+    'an unnamed field cannot overwrite the literal null key or mutate the input')
+verify(Cx.cell(null) == '<td></td>' && Cx.cell('') == '<td></td>', 'missing cell content keeps the column in place')
 
 /* ---- Cx: the answer of a write -------------------------------------------- */
 
@@ -179,6 +183,8 @@ verify(page.startsWith('<!DOCTYPE html>') && page.contains('<title>Minimal &lt;r
 verify(MinimalReport.cell(product, 'https://example.invalid', 'key', [state: 'partial', value: ' ']) == '',
     'an unmeasured key is not turned into a link or an asterisk')
 verify(MinimalReport.cell(product, ' ', 'key', 'DOC') == 'DOC', 'a missing instance URL keeps the key as text')
+verify(MinimalReport.href(product, 'https://example.invalid', null) == null &&
+    MinimalReport.href(product, 'https://example.invalid', ' ') == null, 'no target is inferred for an absent key')
 verify(MinimalReport.cell(product, 'https://example.invalid', 'key', '  ') == '',
     'a blank key is not turned into a link to the instance')
 String emptyMinimal = MinimalReport.marker(product, 'start') + '<table><tbody></tbody></table>' + MinimalReport.marker(product, 'end')
@@ -200,6 +206,22 @@ Map droppedTable = MinimalReport.update('9', 'DOC', { reads.remove(0) },
     { String storage -> MinimalReport.unconfirmed(storage, product, null, selected) })
 verify(reads.isEmpty() && droppedTable == [state: 'unknown', reason: 'The minimal table could not be confirmed after the write for K1. '],
     'a later Confluence version that lacks the submitted table names the unverified key')
+List<String> stages = []
+Map unverified = MinimalReport.update('9', 'DOC', {
+    stages << 'read'
+    [ok: true, id: '9', spaceKey: 'DOC', version: stages.size(), storage: stages.size() == 1 ? 'before' : 'after']
+}, { Map snapshot, String proposal ->
+    assert snapshot.version == 1 && proposal == 'after'
+    stages << 'write'
+    [ok: false, error: 'timeout']
+}, { String body -> assert body == 'before'; 'after' }, { String body ->
+    stages << 'check'
+    assert body == 'after'
+    null
+})
+verify(stages == ['read', 'write', 'read', 'check'] && unverified ==
+    [state: 'unknown', reason: 'The minimal table could not be confirmed after the write. timeout'],
+    'inconclusive readback after a timeout neither claims success nor retries the write')
 
 /* ---- OverviewExport and ConfigOverview ------------------------------------- */
 
@@ -222,6 +244,16 @@ verify(OverviewExport.rebuildAnswer([truncated: Boolean.FALSE] as Map<String, Ob
     'a full list with every page read is complete')
 
 String own = ConfigOverview.upsert('', product, '9', 'Config', 'DOC', 'Label', [])
+verify(refused(IllegalArgumentException) { ConfigOverview.read(ConfigOverview.marker(product, 'end'), product, 'DOC') }?.message ==
+    'Overview table markers are missing, duplicated or out of order.', 'an orphan end marker cannot start a new overview')
+Map section = ConfigOverview.section([kind: 'roles'], 1, 'Roles', '2')
+String linked = ConfigOverview.upsert(own, product, '9', 'Config', 'DOC', 'Label', [section])
+String cellLink = ConfigOverview.link('Config', 'DOC', 'Roles (2)', section.anchor)
+def confirmed = { String storage -> ConfigOverview.confirmed(storage, product, '9', 'Config', 'DOC', 'Label', [section]) }
+verify(linked.contains(cellLink) && confirmed(linked), 'a new section is linked to the detail page')
+verify(!confirmed(linked.replace(cellLink, 'Roles (2)')), 'a label without the page reference is not a confirmed link')
+verify(!confirmed(linked.replace(cellLink, '<ri:page ri:content-title="Config"/>Roles (2)')),
+    'a detached page reference and visible label do not constitute a section link')
 String foreignHeader = own.replace('>' + (product == 'jira' ? 'Project' : 'Space') + '<', '>Other<')
 verify(foreignHeader != own && refused(IllegalArgumentException) { ConfigOverview.read(foreignHeader, product, 'DOC') }?.getMessage() ==
     'Overview header is not this exporter\'s header.', 'an overview whose first column is not ours is refused')
@@ -331,6 +363,12 @@ verify(SalReadOnly.columns([getMetaData: { -> lower }] as java.sql.Connection, '
 /* ---- Render, Nd and Pc edges ----------------------------------------------- */
 
 Map<String, List<String>> many = new LinkedHashMap<String, List<String>>()
+String partialPaths = Render.summaryCard('note', [Missing: [null, ' ', 'A & B']], 'Lead.', 'note', 'notes')
+verify(partialPaths.contains('3 notes') && partialPaths.contains('A &amp; B') && !partialPaths.contains('null'),
+    'unnamed occurrences count but only actual paths are displayed and escaped')
+verify(Report.summarise([Global: [null], Empty: [], Local: ['Area']]) ==
+    ['Global', 'Empty [0 items, first: ]', 'Area: Local'], 'summary distinguishes an unknown location from an empty group')
+verify(Pc.humanKind('parentX', 'parent') == 'X', 'a one-letter suffix survives removal of the parent kind')
 (1..201).each { many.put('kind ' + it, ['Section > item ' + it]) }
 String card = Render.summaryCard('note', many, 'Lead.', 'note', 'notes')
 verify(card.contains('<strong>201 notes.</strong>') && card.contains('1 further kinds are not listed here.'),

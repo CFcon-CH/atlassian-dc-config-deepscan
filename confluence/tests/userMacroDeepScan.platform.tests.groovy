@@ -407,7 +407,7 @@ final class UserMacroPlatformSuite {
 $content.getTitle()
 #end
 '''))
-        store.configs.put('beta', config('beta', 'Beta', '## Owner: Documentation\n## Macro has a body: Y or N\n<p>Text</p>'))
+        store.configs.put('beta', config('beta', 'Beta', '## Owner: Documentation\n<p>Text</p>'))
         Components components = new Components(library: new UserMacroLibrary(store, null, null))
         Map<?, ?> report = json(request(get, fixture, [format: 'json', analyze: 'true'], null, components), 200)
         List<?> macros = (List<?>) report.get('macros')
@@ -428,8 +428,13 @@ $content.getTitle()
         assert inventory.entity().toString().contains('template not requested (template=false)')
         assert !inventory.entity().toString().contains('no template recorded')
         assert inventory.entity().toString().contains('2 method calls')
-        assert inventory.entity().toString().contains('Macro has a body still holds the placeholder from the Atlassian template')
-        assert !inventory.entity().toString().contains('which is neither yes nor no')
+
+        store.configs.put('starter', config('starter', 'Starter', '## Macro has a body: Y or N\n<p>Text</p>'))
+        RestFixture.Reply placeholder = request(get, fixture, [format: 'html', analyze: 'true', name: 'starter'], '', components)
+        assert placeholder.status() == 200
+        String warnings = placeholder.entity().toString()
+        assert warnings.contains('Macro has a body still holds the placeholder from the Atlassian template')
+        assert !warnings.contains('which is neither yes nor no')
 
         store.configs.put('legacy', config('legacy', 'Before migration', null))
         RestFixture.Reply missingTemplate = request(get, fixture, [format: 'html', name: 'legacy'], '', components)

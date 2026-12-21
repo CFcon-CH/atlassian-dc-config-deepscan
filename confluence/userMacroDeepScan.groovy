@@ -443,7 +443,7 @@ class Uma {
             Matcher field = P_HEADER_FIELD.matcher(text)
             if (field.matches()) {
                 String key = field.group(1).trim()
-                if (!key.isEmpty() && !header.containsKey(key)) {
+                if (!header.containsKey(key)) {
                     header.put(key, field.group(2).trim())
                 }
             }

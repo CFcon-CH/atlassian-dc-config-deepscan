@@ -7,6 +7,7 @@ import com.atlassian.confluence.content.service.space.SpaceLocator
 import com.atlassian.confluence.core.ContentEntityObject
 import com.atlassian.confluence.core.DefaultSaveContext
 import com.atlassian.confluence.core.SaveContext
+import com.atlassian.confluence.impl.renderer.persistence.UserMacroStore
 import com.atlassian.confluence.labels.Label
 import com.atlassian.confluence.labels.Namespace
 import com.atlassian.confluence.labels.SpaceLabelManager
@@ -218,8 +219,7 @@ final class SpaceConfigPlatformSuite {
         csvKeepsPartialReadsExplicit(endpoint, fixture)
         minimalExportDistinguishesUnreadCatalogueFromAbsentSelection(endpoint, fixture)
         minimalExportRejectsUnverifiedOverview(endpoint, fixture)
-        minimalExportSavesOnlyItsOverview(endpoint, fixture, false)
-        minimalExportSavesOnlyItsOverview(endpoint, fixture, true)
+        for (MinimalExport result : MinimalExport.values()) minimalExportSavesOnlyItsOverview(endpoint, fixture, result)
         minimalExportCreatesOrRejectsOverview(endpoint, fixture, true)
         minimalExportCreatesOrRejectsOverview(endpoint, fixture, false)
         minimalExportRefusesMissingSpaceOrFailedOverviewSave(endpoint, fixture)
@@ -1077,8 +1077,10 @@ final class SpaceConfigPlatformSuite {
         }
     }
 
+    enum MinimalExport { NO_MACRO_INDEX, COMMIT_FAILED, MACRO_LOWER_BOUND, MACROS_MEASURED }
+
     private static void minimalExportSavesOnlyItsOverview(CustomEndpointDelegate endpoint, RestFixture fixture,
-                                                          boolean commitFails) {
+                                                          MinimalExport outcome) {
         String initial = '<p>Keep this operator note.</p>'
         Page overview = page(42L, 'DOC', 'Overview')
         overview.setVersion(3)
@@ -1094,7 +1096,7 @@ final class SpaceConfigPlatformSuite {
         }] as SpaceService
         ReadOnly read = new ReadOnly(database(true, 'minimal.sql'))
         RecordingTransaction transaction = new RecordingTransaction(read)
-        transaction.failCommit = commitFails
+        transaction.failCommit = outcome == MinimalExport.COMMIT_FAILED
         PageManager manager = [saveContentEntity: { ContentEntityObject updated, ContentEntityObject original, SaveContext context ->
             assert transaction.active
             assert updated.is(overview) && !original.is(overview)
@@ -1108,9 +1110,15 @@ final class SpaceConfigPlatformSuite {
         components.values.put(PageManager, manager)
         components.values.put(SpaceService, noSpaceCreation)
         components.values.put(TransactionTemplate, transaction)
+        boolean withIndex = outcome in [MinimalExport.MACRO_LOWER_BOUND, MinimalExport.MACROS_MEASURED]
+        List<String> scanned = withIndex ? configureMacroUsage(components, outcome == MinimalExport.MACRO_LOWER_BOUND) : []
+        if (outcome == MinimalExport.MACROS_MEASURED) {
+            UserMacroStore emptyStore = [getAll: { -> Collections.<String, UserMacroConfig>emptyMap() }] as UserMacroStore
+            components.values.put(UserMacroLibrary, new UserMacroLibrary(emptyStore, null, null))
+        }
         String request = '{"action":"minimal","spaceKey":"DOC","parentPageId":"42","keys":["DOC","GONE"]}'
-        Map<?, ?> answer = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), commitFails ? 500 : 200)
-        if (commitFails) {
+        Map<?, ?> answer = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), transaction.failCommit ? 500 : 200)
+        if (transaction.failCommit) {
             assert answer.get('stage') == 'transaction' && answer.get('written') == false
             assert answer.get('error').toString().contains('fixture rejected commit after callback')
             assert answer.get('error').toString().contains('Check the overview page before exporting again')
@@ -1129,6 +1137,18 @@ final class SpaceConfigPlatformSuite {
         assert savedStorage.size() == 1 && savedStorage.first().contains(initial)
         assert savedStorage.first().contains('Documentation &amp; Operations')
         assertFinished(read)
+        if (withIndex) {
+            assert scanned == ['healthy', 'missing']
+            List<String> macroWarnings = ((List<?>) answer.get('warnings')).collect { Object entry -> entry.toString() }
+                .findAll { String warning -> warning.startsWith('Macro usage ') }
+            if (outcome == MinimalExport.MACRO_LOWER_BOUND) {
+                assert macroWarnings.size() == 1 && macroWarnings.first().startsWith('Macro usage is a lower bound (*): ')
+                assert macroWarnings.first().contains('1 macro name(s) whose scan failed')
+            } else {
+                assert macroWarnings.isEmpty()
+            }
+            return
+        }
 
         ReadOnly missingRead = new ReadOnly(database(true, 'minimal.sql'))
         RecordingTransaction rejected = new RecordingTransaction(missingRead)
@@ -1300,7 +1320,7 @@ final class SpaceConfigPlatformSuite {
         }
     }
 
-    enum FullExport { COMMITTED, NO_READBACK, COMMIT_FAILED, LOG_WRITE_FAILED }
+    enum FullExport { COMMITTED, NO_READBACK, COMMIT_FAILED, LOG_WRITE_FAILED, NO_JOURNAL_KEY, NO_TRANSACTION }
 
     private static void fullExportRequiresReadbackAndCommit(CustomEndpointDelegate endpoint, RestFixture fixture,
                                                             FullExport outcome) {
@@ -1331,7 +1351,7 @@ final class SpaceConfigPlatformSuite {
         components.values.put(PageManager, manager)
         components.values.put(PageService, pages)
         components.values.put(SpaceService, spaces)
-        components.values.put(TransactionTemplate, transaction)
+        if (outcome != FullExport.NO_TRANSACTION) components.values.put(TransactionTemplate, transaction)
         List<String> journalCalls = new ArrayList<String>()
         Map<String, Object> journal = new LinkedHashMap<String, Object>()
         PluginSettings settings = [put: { String key, Object entry ->
@@ -1352,8 +1372,20 @@ final class SpaceConfigPlatformSuite {
         String request = '{"spaceKey":"DOC","title":"Snapshot","space":{"key":"DOC","name":"Docs"},' +
             '"sections":[{"kind":"details","label":"Details","children":[' +
             '{"kind":"field","label":"Status","value":"Selected status","children":[]}]}]}'
-        boolean committed = outcome == FullExport.COMMITTED || outcome == FullExport.LOG_WRITE_FAILED
+        if (outcome == FullExport.NO_JOURNAL_KEY) {
+            // A destination key does not substitute for the report identity used by the journal.
+            request = request.replace('"space":{"key":"DOC","name":"Docs"}', '"space":{"name":"Docs"}')
+        }
+        boolean committed = outcome in [FullExport.COMMITTED, FullExport.LOG_WRITE_FAILED, FullExport.NO_JOURNAL_KEY]
         Map<?, ?> response = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), committed ? 200 : 500)
+        if (outcome == FullExport.NO_TRANSACTION) {
+            assert response.get('written') == false && response.get('stage') == 'transaction'
+            assert response.get('error').toString().contains('The SAL transaction component could not be resolved')
+            assert !response.containsKey('pageId') && !response.containsKey('exportLog')
+            assert components.requested.contains(TransactionTemplate) && !components.requested.contains(PluginSettingsFactory)
+            assert saves.isEmpty() && titles.isEmpty() && journalCalls.isEmpty()
+            return
+        }
         assert saves.size() == 1 && titles == ['Snapshot', 'Snapshot']
         if (committed) {
             assert response.get('written') == true && response.get('action') == 'created'
@@ -1369,6 +1401,9 @@ final class SpaceConfigPlatformSuite {
                 assert entry.get('product') == 'confluence' && entry.get('key') == 'DOC'
                 assert entry.get('pageId') == response.get('pageId') && entry.get('title') == 'Snapshot'
                 existingFullExportCanMoveWithoutLosingItsHistory(endpoint, fixture, space, saves.first(), request)
+            } else if (outcome == FullExport.NO_JOURNAL_KEY) {
+                assert exportLog == [state: 'failed', reason: 'The export named no space key, so it was not logged.']
+                assert !components.requested.contains(PluginSettingsFactory) && journalCalls.isEmpty() && journal.isEmpty()
             } else {
                 assert journalCalls == ['open', 'put'] && journal.isEmpty()
                 assert exportLog.get('state') == 'failed'
@@ -1562,7 +1597,8 @@ final class SpaceConfigPlatformSuite {
             assert transaction.active && context.is(DefaultSaveContext.SUPPRESS_NOTIFICATIONS)
             assert updated.id == previous.id && !updated.is(previous)
             if (updated.is(existing)) {
-                assert previous.version == 1 && previous.bodyAsString == previousDetail
+                if (transaction.committed == 0) assert previous.version == 1 && previous.bodyAsString == previousDetail
+                else assert previous.version == 2 && ((Page) previous).parent.is(parent)
                 operations.add('detail')
             } else {
                 assert updated.is(parent) && previous.version == 2
@@ -1590,6 +1626,14 @@ final class SpaceConfigPlatformSuite {
         assert operations == ['detail', 'move', 'overview'] && transaction.committed == 1
 
         String savedOverview = parent.bodyAsString
+        operations.clear()
+        Map<?, ?> rerun = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), 200)
+        assert rerun.get('pageId') == '71' && rerun.get('pageVersion') == 3
+        // Without a new parent instruction, refresh the report but leave its position and overview alone.
+        assert rerun.get('parentMove') == 'not-requested' && rerun.containsKey('parentApplied') && rerun.get('parentApplied') == null
+        assert operations == ['detail'] && existing.parent.is(parent) && transaction.committed == 2
+        assert parent.bodyAsString == savedOverview
+
         List<Long> inspectionReads = new ArrayList<Long>()
         Components inspection = new Components()
         inspection.values.put(PageService, [getIdPageLocator: { long id ->
@@ -1602,7 +1646,7 @@ final class SpaceConfigPlatformSuite {
         assert inspected.get('parentTitle') == 'Report index' && inspected.get('minimalKeys') == []
         assert inspected.get('exports') == [[id: '71', space: 'DOC', title: 'Snapshot']]
         assert inspectionReads == [43L] && inspection.requested == [PageService]
-        assert parent.bodyAsString == savedOverview && transaction.committed == 1
+        assert parent.bodyAsString == savedOverview && transaction.committed == 2
 
         rebuildOverviewFromCurrentExports(endpoint, fixture, existing, parent)
     }
@@ -1729,6 +1773,22 @@ final class SpaceConfigPlatformSuite {
     private static void macroUsagePreservesPartialLowerBounds(CustomEndpointDelegate endpoint, RestFixture fixture) {
         ReadOnly executor = new ReadOnly(database(true, 'minimal.sql'))
         Components components = services(executor)
+        List<String> scanned = configureMacroUsage(components, true)
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', report: 'minimal', format: 'json'],
+            '', components), 200)
+        assert scanned == ['healthy', 'missing']
+        Map<?, ?> scan = (Map<?, ?>) report.get('macroScan')
+        assert scan.get('state') == 'partial' && scan.get('note').toString().contains('1 macro name(s) whose scan failed')
+        assert report.get('space') == [key: 'DOC', name: 'Documentation & Operations']
+        Map<?, ?> values = (Map<?, ?>) report.get('minimal')
+        Map<?, ?> apps = (Map<?, ?>) values.get('apps')
+        Map<?, ?> names = (Map<?, ?>) values.get('appMacros')
+        assert apps.get('state') == 'partial' && apps.get('value') == ['Catalogue App']
+        assert names.get('state') == 'partial' && names.get('value') == '1'
+        assertFinished(executor)
+    }
+
+    private static List<String> configureMacroUsage(Components components, boolean partial) {
         Plugin linked = [getKey: { -> 'fixture.catalog' }, getName: { -> 'Catalogue App' },
             getModuleDescriptors: { -> Collections.emptyList() }] as Plugin
         Plugin system = [getKey: { -> 'fixture.system' }, getName: { -> 'Bundled App' }] as Plugin
@@ -1750,7 +1810,10 @@ final class SpaceConfigPlatformSuite {
             assert indexes == [Index.CONTENT] && fields == ([field] as Set<String>)
             String name = ((MacroUsageQuery) query).macroName
             scanned.add(name)
-            if (name == 'missing') throw new IllegalStateException('Index unavailable for this name')
+            if (name == 'missing') {
+                if (partial) throw new IllegalStateException('Index unavailable for this name')
+                return 0L
+            }
             assert name == 'healthy'
             for (String key : ['DOC', ' DOC ', ' ', 'OTHER']) {
                 hits.accept([(field): [key] as String[]])
@@ -1758,18 +1821,7 @@ final class SpaceConfigPlatformSuite {
             return 4L
         }] as SearchManager
         components.values.put(SearchManager, search)
-        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', report: 'minimal', format: 'json'],
-            '', components), 200)
-        assert scanned == ['healthy', 'missing']
-        Map<?, ?> scan = (Map<?, ?>) report.get('macroScan')
-        assert scan.get('state') == 'partial' && scan.get('note').toString().contains('1 macro name(s) whose scan failed')
-        assert report.get('space') == [key: 'DOC', name: 'Documentation & Operations']
-        Map<?, ?> values = (Map<?, ?>) report.get('minimal')
-        Map<?, ?> apps = (Map<?, ?>) values.get('apps')
-        Map<?, ?> names = (Map<?, ?>) values.get('appMacros')
-        assert apps.get('state') == 'partial' && apps.get('value') == ['Catalogue App']
-        assert names.get('state') == 'partial' && names.get('value') == '1'
-        assertFinished(executor)
+        return scanned
     }
 
     private static void macroUsageSeparatesAppAndUserOwnership(CustomEndpointDelegate endpoint, RestFixture fixture) {

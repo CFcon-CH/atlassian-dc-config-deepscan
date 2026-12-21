@@ -123,6 +123,8 @@ final class UserMacroPlatformSuite {
         exportsKeepPostedMarksAndFormat(get, post, fixture, components)
         shadowComparesTheWholeLibrary(get, fixture, components)
         unavailableShadowStoresDoNotInvalidateReadableMacros(get, fixture)
+        unlistedBandanaKeysDoNotClaimCompleteness(get, fixture)
+        unnamedMacroUsesItsLibraryKey(get, fixture)
         singleDefinitionFailuresDoNotEraseReadableRows(get, fixture, components)
         parameterFailuresPreserveReadableDefinitions(get, fixture)
         htmlExplainsTemplateSignalsWithoutLoadingResources(get, fixture)
@@ -268,7 +270,7 @@ final class UserMacroPlatformSuite {
         components.bandana = [
             getKeys: { BandanaContext context ->
                 assert context.is(ConfluenceBandanaContext.GLOBAL_CONTEXT)
-                return ['unrelated', 'stored-macros']
+                return [null, 'unrelated', 'stored-macros'] as List<String>
             },
             getValue: { BandanaContext context, String key ->
                 assert context.is(ConfluenceBandanaContext.GLOBAL_CONTEXT)
@@ -373,6 +375,37 @@ final class UserMacroPlatformSuite {
         assert unavailable.get('macros') == missing.get('macros') && unavailable.get('readComplete') == true
         assert unavailableShadow.get('scanned') == false && !unavailableShadow.containsKey('storedMacroCount')
         assert unavailableShadow.get('reason') == 'shadow check failed: IllegalStateException: fixture service registry unavailable'
+    }
+
+    private static void unlistedBandanaKeysDoNotClaimCompleteness(CustomEndpointDelegate.Endpoint get, RestFixture fixture) {
+        Store store = new Store()
+        store.configs.put('known', config('known', 'Known macro', 'readable definition'))
+        Components components = new Components(library: new UserMacroLibrary(store, null, null))
+        components.bandana = [getKeys: { BandanaContext ignored -> null },
+            getValue: { BandanaContext ignored, String key ->
+                throw new AssertionError((Object) ('Unexpected value lookup for ' + key))
+            }] as BandanaManager
+        Map<?, ?> report = json(request(get, fixture, [format: 'json', shadowCheck: 'true'], '', components), 200)
+        Map<?, ?> shadow = (Map<?, ?>) report.get('shadowCheck')
+        assert shadow.get('scanned') == false && !shadow.containsKey('storedMacroCount')
+        assert report.get('readComplete') == true && report.get('count') == 1
+        assert ((Map<?, ?>) ((List<?>) report.get('macros')).first()).get('name') == 'known'
+    }
+
+    private static void unnamedMacroUsesItsLibraryKey(CustomEndpointDelegate.Endpoint get, RestFixture fixture) {
+        UserMacroConfig unnamed = new UserMacroConfig() {
+            @Override String getName() { return null }
+            @Override Set<String> getCategories() { return null }
+        }
+        unnamed.setTitle('Legacy definition')
+        Store store = new Store()
+        store.configs.put('legacy-key', unnamed)
+        Components components = new Components(library: new UserMacroLibrary(store, null, null))
+        Map<?, ?> report = json(request(get, fixture, [format: 'json', name: 'legacy-key'], '', components), 200)
+        assert report.get('readComplete') == true && report.get('count') == 1
+        Map<?, ?> macro = (Map<?, ?>) ((List<?>) report.get('macros')).first()
+        assert macro.get('name') == 'legacy-key' && macro.get('title') == 'Legacy definition'
+        assert macro.get('categories') == []
     }
 
     private static void singleDefinitionFailuresDoNotEraseReadableRows(CustomEndpointDelegate.Endpoint get,

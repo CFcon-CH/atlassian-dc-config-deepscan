@@ -102,9 +102,11 @@ final class ScriptedJdbc implements InvocationHandler {
         expect('Statement.close')
     }
 
-    Connection picker(boolean broken) {
+    Connection picker(boolean broken, boolean noAggregateRow = false) {
         readCatalog()
-        readQuery('SELECT COUNT(*) AS spaces FROM spaces s', [], [[spaces: '7']], broken ? 'count unavailable' : null)
+        List<Map<String, String>> rows = new ArrayList<Map<String, String>>()
+        if (!noAggregateRow) rows.add([spaces: '7'])
+        readQuery('SELECT COUNT(*) AS spaces FROM spaces s', [], rows, broken ? 'count unavailable' : null)
         expect('Connection.close')
         return handle(Connection)
     }
@@ -133,7 +135,7 @@ final class ScriptedJdbc implements InvocationHandler {
         return handle(Connection)
     }
 
-    enum SpaceResult { MISSING, ONE_PAGE, MORE_PAGES, HALF_CAP, MAXIMUM_CAP, EMPTY, PAGE_READ_FAILED, HEADER_FAILED, COUNT_FAILED }
+    enum SpaceResult { MISSING, ONE_PAGE, MORE_PAGES, HALF_CAP, MAXIMUM_CAP, EMPTY, PAGE_READ_FAILED, HEADER_FAILED, COUNT_FAILED, NO_AGGREGATE_ROW }
 
     Connection space(SpaceResult result) {
         readCatalog()
@@ -154,7 +156,9 @@ final class ScriptedJdbc implements InvocationHandler {
                 'AND c.prevver IS NULL AND (c.content_status = ? OR c.content_status = ?)'
             String livePages = result == SpaceResult.EMPTY ? '0' : result == SpaceResult.MORE_PAGES ? '2' :
                 result == SpaceResult.MAXIMUM_CAP ? '20001' : result == SpaceResult.HALF_CAP ? '10001' : '1'
-            readQuery(counts, ['current', 'deleted', 'DOC', 'PAGE', 'current', 'deleted'], [[livepages: livePages, trashpages: '2']],
+            List<Map<String, String>> aggregate = new ArrayList<Map<String, String>>()
+            if (result != SpaceResult.NO_AGGREGATE_ROW) aggregate.add([livepages: livePages, trashpages: '2'])
+            readQuery(counts, ['current', 'deleted', 'DOC', 'PAGE', 'current', 'deleted'], aggregate,
                 result == SpaceResult.COUNT_FAILED ? 'aggregate unavailable' : null)
             String pages = 'SELECT c.contentid, c.title, c.creator, c.creationdate, c.lastmodifier, c.lastmoddate, ' +
                 'uc.username AS creatorname, um.username AS modifiername, ' + creatorDisplay + ', ' + modifierDisplay +
@@ -333,6 +337,11 @@ static void pickerReadsOnlyTheCount(CustomEndpointDelegate endpoint, RestFixture
     assert summary.get('spaces') == '7'
     assert !summary.containsKey('hits')
 
+    ScriptedJdbc emptyAggregate = new ScriptedJdbc()
+    Map<?, ?> unmeasured = json(readReport(endpoint, fixture, [format: 'json'], emptyAggregate,
+        emptyAggregate.picker(false, true)), 200)
+    assert unmeasured.containsKey('spaces') && unmeasured.get('spaces') == null
+
     ScriptedJdbc readable = new ScriptedJdbc()
     RestFixture.Reply html = readReport(endpoint, fixture, [:], readable, readable.picker(false))
     assert html.status() == 200 && html.type() == 'text/html; charset=UTF-8'
@@ -494,6 +503,13 @@ static void schemaHeaderAndAggregateFailuresStayDistinct(CustomEndpointDelegate 
     Map<?, ?> counts = (Map<?, ?>) partial.get('counts')
     assert counts.get('readable') == false && counts.get('error').toString().contains('aggregate unavailable')
     assert !counts.containsKey('currentPages') && ((Map<?, ?>) partial.get('pages')).get('readable') == true
+
+    ScriptedJdbc noAggregate = new ScriptedJdbc()
+    Map<?, ?> withoutCount = json(readReport(endpoint, fixture, query, noAggregate,
+        noAggregate.space(ScriptedJdbc.SpaceResult.NO_AGGREGATE_ROW)), 200)
+    assert withoutCount.get('counts') == [readable: false,
+        error: 'The aggregate returned no row, which an aggregate cannot do. Nothing is claimed.']
+    assert ((Map<?, ?>) withoutCount.get('pages')).get('readable') == true
 
     ScriptedJdbc htmlCount = new ScriptedJdbc()
     RestFixture.Reply html = readReport(endpoint, fixture, [space: 'DOC'], htmlCount, htmlCount.space(ScriptedJdbc.SpaceResult.COUNT_FAILED))

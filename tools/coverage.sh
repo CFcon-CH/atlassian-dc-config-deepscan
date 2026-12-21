@@ -215,6 +215,10 @@ if [[ -n ${STRUCTURE_API_JAR:-} || -n ${STRUCTURE_INTEGERS_JAR:-} ]]; then
   structure_doctor_coverage
 fi
 
+# Test the same compiled reporter used above and include only those reporter probes.
+reporter_test_probes="$OUT/branch-reporter.tests.exec"
+node tools/tests/fixtures/branch-reporter.mjs "$OUT/branch-reporter-fixtures" "$AGENT" "$TOOL_CP" "$reporter_test_probes"
+TOOL_PROBES+=("$reporter_test_probes")
 node tools/jacoco-reference.mjs "$(command -v java)" "$CLI" "$OUT/branch-tool" "$OUT/branch-tool.xml" "${TOOL_PROBES[@]}"
 branch_evidence whole tools/branch-outcomes.groovy "$OUT/branch-tool.xml" "$OUT/branch-tool" "${TOOL_PROBES[@]}"
 REPORTS+=("$OUT/branch-tool.xml")

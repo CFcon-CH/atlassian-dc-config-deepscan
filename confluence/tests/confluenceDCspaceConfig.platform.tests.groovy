@@ -198,6 +198,7 @@ final class SpaceConfigPlatformSuite {
         estateKeepsStoredColumnsAndJournalDiagnostics(endpoint, fixture)
         spaceHtmlDistinguishesJournalFromReportData(endpoint, fixture)
         estateOmitsCappedColumnsRatherThanShowingZero(endpoint, fixture)
+        estateKeepsOtherColumnsWhenStylesheetMigrationIsIncomplete(endpoint, fixture)
         postInventoryDoesNotEnterWritePath(endpoint, fixture)
         callbackSqlFailurePreservesCause()
         storedSpaceKeysDistinguishUnreadableAndEmpty()
@@ -276,10 +277,20 @@ final class SpaceConfigPlatformSuite {
         Map<?, ?> details = sections.find { Map<?, ?> section -> section.get('kind') == 'spaceDetails' }
         List<Map<?, ?>> fields = (List<Map<?, ?>>) details.get('children')
         assert fields.find { Map<?, ?> field -> field.get('label') == 'Created by' }.get('value') == 'fixture-editor (u1)'
+        Map<?, ?> absentHome = fields.find { Map<?, ?> field -> field.get('label') == 'Home page id' }
+        assert absentHome.get('state') == 'absent' && absentHome.get('diagnostics').toString().contains('No home page is set')
         Map<?, ?> permissions = sections.find { Map<?, ?> section -> section.get('kind') == 'spacePermissions' }
         assert permissions.get('state') == 'unreadable'
         assert permissions.get('diagnostics').toString().contains('spacepermissions')
         assertFinished(present)
+
+        ReadOnly withHome = new ReadOnly(database(true, 'space-homepage.sql'))
+        Map<?, ?> configured = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json'], '', services(withHome)), 200)
+        Map<?, ?> home = storeChildren(storeSection(configured, 'spaceDetails')).find {
+            Map<?, ?> field -> field.get('label') == 'Home page id'
+        }
+        assert home.get('state') == 'read' && home.get('value') == '321'
+        assertFinished(withHome)
     }
 
     private static void spaceIdentitySurvivesMissingReadExecutor(CustomEndpointDelegate endpoint, RestFixture fixture) {
@@ -481,6 +492,25 @@ final class SpaceConfigPlatformSuite {
             }
         }
         assert estateRow(html, 'DOC').contains('<td class="col-appconfig" data-sort="2">plugin settings, Bandana</td>')
+        assertFinished(executor)
+    }
+
+    private static void estateKeepsOtherColumnsWhenStylesheetMigrationIsIncomplete(CustomEndpointDelegate endpoint,
+                                                                                 RestFixture fixture) {
+        ReadOnly executor = new ReadOnly(database(true, 'estate.sql', 'minimal.sql', 'properties.sql',
+            'estate-stylesheet-incomplete.sql'))
+        RestFixture.Reply reply = sendRequest(endpoint, fixture, 'GET', [:], '', services(executor))
+        assert reply.status() == 200
+        String html = reply.entity().toString()
+        assert html.contains('custom_stylesheet') && html.contains('css_content')
+        for (String key : ['ARCH', 'DOC']) {
+            String row = estateRow(html, key)
+            assert row.contains('class="col-stylesheet num" data-sort="-1"><span class="state state-unreadable">')
+            assert !row.substring(0, row.indexOf('>')).contains(' css')
+        }
+        String doc = estateRow(html, 'DOC')
+        assert doc.contains('<td class="col-appconfig" data-sort="2">plugin settings, Bandana</td>')
+        assert doc.contains('<td class="col-categories num" data-sort="2">2</td>')
         assertFinished(executor)
     }
 
@@ -1558,6 +1588,22 @@ final class SpaceConfigPlatformSuite {
         assert response.get('parentAction') == 'found' && response.get('parentApplied') == 'true'
         assert ((Map<?, ?>) response.get('overview')).get('state') == 'updated'
         assert operations == ['detail', 'move', 'overview'] && transaction.committed == 1
+
+        String savedOverview = parent.bodyAsString
+        List<Long> inspectionReads = new ArrayList<Long>()
+        Components inspection = new Components()
+        inspection.values.put(PageService, [getIdPageLocator: { long id ->
+            assert !transaction.active && id == parent.id
+            inspectionReads.add(id)
+            return { -> parent } as PageLocator
+        }] as PageService)
+        String inspectRequest = '{"action":"exported","spaceKey":"DOC","parentPageId":"43"}'
+        Map<?, ?> inspected = json(sendRequest(endpoint, fixture, 'POST', [:], inspectRequest, inspection), 200)
+        assert inspected.get('parentTitle') == 'Report index' && inspected.get('minimalKeys') == []
+        assert inspected.get('exports') == [[id: '71', space: 'DOC', title: 'Snapshot']]
+        assert inspectionReads == [43L] && inspection.requested == [PageService]
+        assert parent.bodyAsString == savedOverview && transaction.committed == 1
+
         rebuildOverviewFromCurrentExports(endpoint, fixture, existing, parent)
     }
 

@@ -74,9 +74,15 @@ touch "$1"
   const shim = (name, commands) => writeFileSync(join(bin, name), `#!/usr/bin/env bash\nset -eu\n${commands}\n`, { mode: 0o755 })
   shim('git', 'printf "%s\\n" tools/executable-lines.groovy')
   shim('javap', 'printf \'SourceFile: "jiraDCprojectConfig.groovy"\\n\'')
-  shim('node', `if [[ "$1" == tools/jacoco-reference.mjs ]]; then
+  shim('node', `if [[ "$1" == tools/tests/fixtures/branch-reporter.mjs ]]; then
+    if [[ "$RUN" == branch-reporter-fails ]]; then exit 47; fi
+    touch "$5"
+    exit
+  fi
+  if [[ "$1" == tools/jacoco-reference.mjs ]]; then
     [[ -x "$2" && -f "$3" && -d "$4" ]]
     for probe in "\${@:6}"; do test -f "$probe"; done
+    if [[ "$4" == */branch-tool ]]; then printf '%s\\n' "\${@:6}" > reporter-probes.txt; fi
     if [[ "$4" == */endpoint || "$4" == */capability ]]; then printf '%s\\n' "\${@:6}" >> platform-probes.txt; fi
     touch "$5"
     exit
@@ -145,6 +151,16 @@ test('the Doctor mutation suite runs once per coverage report', posix, t => {
   const { result, read } = fixture(t)('first')
   assert.equal(result.status, 0, result.stderr)
   assert.equal(read('runs.txt').split('\n').filter(path => path.endsWith('/structure-doctor-mutation-probe/jacoco.exec')).length, 1)
+})
+
+test('reporter test probes join the reference and a failure preserves the previous report', posix, t => {
+  const run = fixture(t)
+  const first = run('first')
+  assert.equal(first.result.status, 0, first.result.stderr)
+  assert.match(first.read('reporter-probes.txt'), /\/branch-reporter\.tests\.exec\n/)
+  const failure = run('branch-reporter-fails')
+  assert.equal(failure.result.status, 47, failure.result.stderr)
+  assert.equal(failure.read('build/coverage/groovy.partial.xml'), 'first\n')
 })
 
 test('coverage enables invokedynamic in the platform compiler processes', posix, t => {

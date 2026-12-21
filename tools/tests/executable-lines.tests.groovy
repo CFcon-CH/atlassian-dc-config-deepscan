@@ -77,6 +77,9 @@ try {
     def writer = new groovyjarjarasm.asm.ClassWriter(0)
     writer.visit(asm.V1_8, asm.ACC_PUBLIC, 'Assigned', null, 'java/lang/Object', null)
     writer.visitField(asm.ACC_STATIC | asm.ACC_FINAL, 'BOTH', 'I', null, 1).visitEnd()
+    // JVM class producers can provide an initial ConstantValue for a mutable
+    // static field. It is not proof that references to the field are constants.
+    writer.visitField(asm.ACC_PUBLIC | asm.ACC_STATIC, 'MUTABLE', 'I', null, 3).visitEnd()
     def init = writer.visitMethod(asm.ACC_STATIC, '<clinit>', '()V', null, null)
     init.visitCode()
     init.visitInsn(asm.ICONST_2)
@@ -90,7 +93,7 @@ try {
     printed.getBuffer().setLength(0)
     binding.setVariable('args', ['--constants', classes.getPath()] as String[])
     script.run()
-    verify(printed.toString().readLines() == ['Fields FOLDED'], 'only classfile ConstantValue is proof')
+    verify(printed.toString().readLines() == ['Fields FOLDED'], 'only a folded final field without a runtime write is reported')
     File missing = new File(classes, 'missing')
     binding.setVariable('args', ['--constants', missing.path] as String[])
     try {
@@ -115,13 +118,14 @@ try {
     classes.deleteDir()
 }
 
-boolean refused = false
-try {
-    script.setBinding(new Binding([] as String[]))
-    script.run()
-} catch (IllegalArgumentException expected) {
-    refused = expected.getMessage().startsWith('usage: executable-lines.groovy')
+for (List<String> args : [[], ['--unknown', sample.path]]) {
+    try {
+        script.setBinding(new Binding(args as String[]))
+        script.run()
+        assert false : 'An unsupported command must not produce an executable-line report'
+    } catch (IllegalArgumentException expected) {
+        verify(expected.message == 'usage: executable-lines.groovy <file.groovy>', 'unsupported invocation returns usage')
+    }
 }
-verify(refused, 'a call without exactly one file is refused with the usage')
 
 println "executable-lines: ${checks} checks OK"

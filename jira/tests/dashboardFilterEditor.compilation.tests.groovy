@@ -232,7 +232,14 @@ assert !html.contains('__MONACO_FAILURE__')
 assert html.contains(nativeLoader - '/loader.js')
 assert live.monacoWorker('/jira/download/resources/fixture:monaco/vs').contains('importScripts(')
 assert live.monacoWorker('/jira/download/resources/fixture:monaco/vs').contains('/base/worker/workerMain.js')
-try { live.monacoWorker('https://external.invalid/vs'); assert false } catch (IllegalArgumentException expected) { }
+['https://external.invalid/vs', '//external.invalid/vs'].each { String source ->
+    try {
+        live.monacoWorker(source)
+        assert false : 'The worker must not import assets from another origin'
+    } catch (IllegalArgumentException expected) {
+        assert expected.message == 'Lokale Monaco-Quelle erforderlich.'
+    }
+}
 def workerParams = [getFirst:{ String key -> key == 'action' ? 'monacoWorker' : null }].asType(platform.loadClass('jakarta.ws.rs.core.MultivaluedMap'))
 accessor.globalPermissionManager = [hasPermission:{ key,user -> true }]
 assert script.routes.dashboardFilterEditor.handler.call(workerParams, '', request).entity == live.monacoWorker()

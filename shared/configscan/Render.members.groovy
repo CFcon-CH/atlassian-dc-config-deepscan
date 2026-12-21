@@ -134,7 +134,7 @@ class Render {
         Iterator<String> pathCursor = where.iterator()
         while (pathCursor.hasNext()) {
             String path = pathCursor.next()
-            if (path != null && !path.trim().isEmpty()) {
+            if (Pc.text(path) != null) {
                 named.add(path)
             }
         }

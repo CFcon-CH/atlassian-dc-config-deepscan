@@ -430,7 +430,7 @@ class Cx {
     }
 
     static String cell(String html) {
-        return "<td>" + (html == null || html.isEmpty() ? "" : html) + "</td>"
+        return "<td>" + (html == null ? "" : html) + "</td>"
     }
 
     /* Storage format is XHTML, so an unescaped angle bracket from a scheme name is

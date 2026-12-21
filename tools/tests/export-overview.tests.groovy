@@ -204,6 +204,21 @@ verify(built.state == 'updated' && hubWrites == 1 && built.pageVersion == 4, 'on
 verify(built.results*.result == ['added', 'added'] && overviewClass.read(hub.storage, product, 'DOC').rows.size() == 2, 'each added row is confirmed')
 Map repeated = coordinatorClass.rebuild(product, '20', 'DOC', twoEntries, readHub, saveHub)
 verify(repeated.state == 'unchanged' && hubWrites == 1 && repeated.results*.result == ['present', 'present'], 'nothing missing performs no write')
+List mixedEntries = [twoEntries[0], entry('303', 'Export Gamma', parsedDetail)]
+Map mixedPage = new LinkedHashMap(hub)
+int mixedWrites = 0
+Map mixedRebuild = coordinatorClass.rebuild(product, '20', 'DOC', mixedEntries,
+    { -> new LinkedHashMap(mixedPage) }, { Map readPage, String storage ->
+        assert readPage.version == mixedPage.version
+        mixedPage.storage = storage
+        mixedPage.version++
+        mixedWrites++
+        [ok: true]
+    })
+verify(mixedRebuild.state == 'updated' && mixedWrites == 1 && mixedRebuild.results*.result == ['present', 'added'],
+    'a rebuild with an existing row and a missing row confirms only the new row')
+verify(overviewClass.read(mixedPage.storage, product, 'DOC').rows.take(2) == overviewClass.read(hub.storage, product, 'DOC').rows,
+    'both existing rows are unchanged after the mixed rebuild')
 String hubBefore = hub.storage
 Map refusedRebuild = coordinatorClass.rebuild(product, '20', 'DOC', [entry('303', 'Export Gamma', parsedDetail)], readHub,
     { page, storage -> [ok: false, refused: true, error: '409 conflict'] })

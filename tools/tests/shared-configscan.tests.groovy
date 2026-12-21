@@ -115,6 +115,27 @@ verify(Cx.plainText(null) == '' && Cx.isEmptyCell(null) && !Cx.isRemarkSeed(null
 verify(Cx.copyMap(null).isEmpty(), 'copying no map gives an empty one')
 verify(Cx.linkCell(null, 'not <linked>') == 'not &lt;linked&gt;', 'without a link the note stands in, escaped')
 verify(Cx.shareBudget([5, 1, 3], 6) == [3, 1, 2], 'the budget serves the small sizes in full and splits the rest')
+verify(Cx.parentProblem('42', null, 'Report') == '' && Cx.parentProblem(null, 'Archive', null) == '',
+    'the move check accepts either a selected parent or a parent title independently')
+verify(Cx.errorDetail(new IOException()) == 'IOException' &&
+    Cx.errorDetail(new IOException('  ')) == 'IOException' &&
+    Cx.errorDetail(new IOException('  transport closed  ')) == 'IOException: transport closed',
+    'a transport diagnostic omits missing messages and trims real ones')
+verify(Cx.linkCell(' ', ' ') == '' && Cx.linkCell(null, null) == '', 'no usable URL or explanation yields an empty cell')
+verify(Cx.linkCell('https://example.invalid/view?a=1&b=2', 'ignored') ==
+    '<a href="https://example.invalid/view?a=1&amp;b=2">open</a>', 'a link takes precedence and its attribute is escaped')
+verify(Cx.flag([value: ' TRUE '], 'value') && !Cx.flag([value: 'false'], 'value') && !Cx.flag([:], 'value') && !Cx.flag(null, 'value'),
+    'text booleans are normalized while missing options remain false')
+verify(Cx.str(null, 'name', 'Untitled') == 'Untitled' && Cx.sub(null, 'item').isEmpty() && Cx.rowsOf(null, 'rows').isEmpty(),
+    'an omitted optional payload falls back to defaults')
+verify(Cx.textsOf([values: ['retained', null, 'second']], 'values') == ['retained', 'second'] && Cx.textsOf(null, 'values').isEmpty(),
+    'optional list entries are skipped without affecting the order of real entries')
+verify(Cx.cellsOf('<td></td><td>next</td>') == ['', 'next'], 'an empty cell still occupies one column')
+verify(!Cx.isRemarkSeed('<p>Administrator note') && !Cx.isRemarkSeed('<p>Administrator note</p>'),
+    'both a wrapped administrator note and truncated markup are non-seed text')
+verify(Cx.hasNestedTableBody('<tbody><tr><td><table><tbody>') &&
+    !Cx.hasNestedTableBody('<tbody><tr><td>one</td></tr></tbody><tbody></tbody>'),
+    'a truncated nested table still trips the guard; consecutive tables do not')
 
 /* ---- MinimalReport --------------------------------------------------------- */
 
@@ -153,6 +174,12 @@ String page = MinimalReport.htmlPage(product, 'https://example.invalid', 'Minima
 verify(page.startsWith('<!DOCTYPE html>') && page.contains('<title>Minimal &lt;report&gt;</title>') &&
     page.contains('Generated 2026-12-17') && page.contains('<th>' + Pc.html(columns.get(0).get(1)) + '</th>') &&
     page.contains('</tbody></table>'), 'the minimal page is a complete document with one header cell per column')
+verify(MinimalReport.cell(product, 'https://example.invalid', 'key', [state: 'partial', value: ' ']) == '',
+    'an unmeasured key is not turned into a link or an asterisk')
+verify(MinimalReport.cell(product, ' ', 'key', 'DOC') == 'DOC', 'a missing instance URL keeps the key as text')
+String emptyMinimal = MinimalReport.marker(product, 'start') + '<table><tbody></tbody></table>' + MinimalReport.marker(product, 'end')
+verify(refused(IllegalArgumentException) { MinimalReport.read(emptyMinimal, product) }?.message == 'The minimal table has no header.',
+    'a managed table with no header cannot be taken over')
 
 /* ---- OverviewExport and ConfigOverview ------------------------------------- */
 
@@ -178,6 +205,15 @@ String own = ConfigOverview.upsert('', product, '9', 'Config', 'DOC', 'Label', [
 String foreignHeader = own.replace('>' + (product == 'jira' ? 'Project' : 'Space') + '<', '>Other<')
 verify(foreignHeader != own && refused(IllegalArgumentException) { ConfigOverview.read(foreignHeader, product, 'DOC') }?.getMessage() ==
     'Overview header is not this exporter\'s header.', 'an overview whose first column is not ours is refused')
+String markerOnly = '<p>' + ConfigOverview.prefix(product) + 'orphan-column</p>'
+verify(refused(IllegalArgumentException) { ConfigOverview.read(markerOnly, product, 'DOC') }?.message?.contains('markers'),
+    'a managed prefix without valid enclosing markers is not an untouched page')
+String noRows = own.replaceFirst(/(?s)<tbody>.*<\/tbody>/, '<tbody></tbody>')
+String noHeaderCells = own.replaceFirst(/(?s)<tr>.*?<\/tr>/, '<tr></tr>')
+verify(refused(IllegalArgumentException) { ConfigOverview.read(noRows, product, 'DOC') }?.message == 'Overview header is missing.',
+    'a managed overview with no rows has no header')
+verify(refused(IllegalArgumentException) { ConfigOverview.read(noHeaderCells, product, 'DOC') }?.message == 'Overview header row has no cells.',
+    'an empty header row is refused before matching the product heading')
 
 /* ---- ExportLog ------------------------------------------------------------- */
 
@@ -287,5 +323,22 @@ verify(Pc.humanKind(' ', null) == 'Item' && Pc.humanKind('fieldEntry', 'fieldEnt
     'no kind is an item, and a kind the level above fully repeats keeps its name')
 verify(Pc.urlPath(null) == '' && Pc.urlPath('A B+C') == 'A%20B%2BC' && Pc.urlQuery('a b') == 'a+b',
     'paths encode a space as %20, queries as +')
+verify(Pc.humanKind('WorkflowScheme', null) == 'Workflow scheme', 'an initial capital letter is part of the first word')
+Nd noNote = Nd.of('workflow', 'Unnamed').note(' ').failed(null)
+Nd noReason = Nd.of('scheme', 'Unconfigured').absent(null)
+verify(noNote.notes.isEmpty() && noNote.diagnostics.isEmpty() && noNote.state == Pc.UNREADABLE &&
+    noReason.state == Pc.ABSENT && noReason.value == null, 'empty observations do not fabricate messages or erase state')
+Map<String, List<String>> namedNotes = [:]
+Map<String, List<String>> namedDiagnostics = [:]
+Nd workflow = Nd.of('workflow', 'Workflow').note('Inherited').failed('Unavailable')
+workflow.collectNotes(null, namedNotes)
+workflow.collectDiagnostics(null, namedDiagnostics)
+verify(namedNotes == [Inherited: ['Workflow']] && namedDiagnostics == [Unavailable: ['Workflow']],
+    'collecting without a parent starts the diagnostic path at the named node')
+verify(Render.levelHeader([[Nd.of('workflow', 'Draft')]], 1, 'workflow') == 'Aspect',
+    'an empty level in a ragged table has no specific kind')
+verify(Render.levelHeader([[Nd.of('workflow', 'Draft'), Nd.of('status', 'Open')],
+    [Nd.of('workflow', 'Published'), Nd.of('status', 'Closed')]], 1, 'workflow') == 'Status',
+    'siblings from different records of the same kind keep the shared header')
 
 println "SHARED CONFIGSCAN ${product}: ${checks} checks passed"

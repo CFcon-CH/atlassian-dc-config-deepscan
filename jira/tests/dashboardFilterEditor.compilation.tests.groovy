@@ -254,13 +254,18 @@ Map<Long, Map> preferences = [
     (43712L):[projectOrFilterId:'project-123'],
     (43713L):[projectOrFilterId:'jql-project = TEST'],
     (44430L):[filterIds:'999, 121, 888'],
-    (44431L):[pluginSource:'456', apiToken:'private']]
+    (44431L):[pluginSource:'456', apiToken:'private'],
+    (44432L):[filterId:null, filterIds:'   '], (44433L):[:]]
 Map<Long, String> descriptors = [(43710L):'piechart-gadget.xml', (70511L):'two-dimensional-stats-gadget.xml',
-    (43712L):'piechart-gadget.xml', (43713L):'piechart-gadget.xml', (44430L):'filter-results-gadget.xml', (44431L):'custom.xml']
+    (43712L):'piechart-gadget.xml', (43713L):'piechart-gadget.xml', (44430L):'filter-results-gadget.xml',
+    (44431L):'custom.xml', (44432L):null, (44433L):null]
 accessor.ofBizDelegator = new Expando(findByAnd:{ String name, Map criteria ->
     switch (name) {
         case 'PortalPage': return [entity([pagename:'Charts'])]
-        case 'PortletConfiguration': return descriptors.collect { id, descriptor -> entity([id:id,gadgetXml:'rest/gadgets/' + descriptor]) }
+        case 'PortletConfiguration': return descriptors.collect { id, descriptor ->
+            entity([id:id, gadgetXml:descriptor == null ? null : 'rest/gadgets/' + descriptor,
+                portletId:id == 44432L ? 'legacy:chart' : null])
+        }
         case 'GadgetUserPreference': return preferences[criteria.portletconfiguration].collect { key, value -> entity([userprefkey:key,userprefvalue:value]) }
         default: throw new IllegalArgumentException(name)
     }
@@ -280,7 +285,7 @@ accessor.components[managerType] = [getSearchRequestById:{ Long id ->
 }].asType(managerType)
 accessor.components[searchType] = [getJqlString:{ query -> 'project = TEST' }].asType(searchType)
 Map dashboardData = live.dashboard(10L)
-assert dashboardData.status == 200 && dashboardData.gadgets.size() == 6
+assert dashboardData.status == 200 && dashboardData.gadgets.size() == 8
 assert reads == [120L,999L,121L,888L]
 assert dashboardData.filters.find { it.id == '120' }.gadgets == ['43710','70511']
 assert dashboardData.filters.find { it.id == '999' }.error.contains('IllegalStateException')
@@ -292,6 +297,10 @@ assert dashboardData.gadgets.find { it.id == '43713' }.directJql == ['project = 
 Map unknownGadget = dashboardData.gadgets.find { it.id == '44431' }
 assert unknownGadget.filterIds.isEmpty() && unknownGadget.note.contains('ungepr')
 assert unknownGadget.sourcePreferences.isEmpty()
+Map legacyGadget = dashboardData.gadgets.find { it.id == '44432' }
+assert legacyGadget.name == 'legacy:chart'
+assert legacyGadget.filterIds == [] && legacyGadget.sourcePreferences == [[name:'filterId', value:''], [name:'filterIds', value:'   ']]
+assert dashboardData.gadgets.find { it.id == '44433' }.name == 'Unbekanntes Gadget'
 assert !groovy.json.JsonOutput.toJson(dashboardData).contains('private')
 println 'PASS: chart sources, shared filters, per-filter failures and limited source diagnostics survive the live reader'
 
@@ -333,6 +342,7 @@ assert support.references([projectOrFilterId:'project-120', filterId:'121']) == 
 
 // An empty search must not query Jira; otherwise sort numeric IDs, not text.
 assert get([action:'search', q:' ']) == [status:200, body:[dashboards:[]]]
+assert get([action:'search']) == [status:200, body:[dashboards:[]]]
 def database = accessor.ofBizDelegator
 database.findAll = { String name ->
     assert name == 'PortalPage'
@@ -353,7 +363,7 @@ database.findByAnd = { String name, Map criteria ->
 }
 assert get([action:'dashboard', id:'11']) == [status:404, body:[status:404, error:'Dashboard nicht gefunden.']]
 def retrieved = get([action:'dashboard', id:'10'])
-assert retrieved.status == 200 && retrieved.body.gadgets.size() == 6
+assert retrieved.status == 200 && retrieved.body.gadgets.size() == 8
 assert retrieved.body.gadgets.find { it.id == '44431' }.note.endsWith('IllegalStateException')
 assert retrieved.body.filters.find { it.id == '120' }.gadgets == ['43710','70511']
 database.findAll = { String name -> throw new IllegalStateException('backend detail') }
@@ -361,13 +371,17 @@ assert get([action:'search', q:'Chart']) == [status:500,
     body:[error:'Dashboard konnte nicht gelesen werden. Serverprotokoll pr\u00fcfen.']]
 assert logEvents.pop() == ['Dashboard filter read failed', 'IllegalStateException']
 
-accessor.components[resourceProviderType] = [getStaticPluginResourceUrl: { key, resource, mode -> '//cdn.invalid/vs/loader.js' }].asType(resourceProviderType)
-assert get([action:'monacoWorker']).status == 500
-assert logEvents.pop() == ['Dashboard filter read failed', 'IllegalStateException']
+for (String loaderUrl : [null, '/jira/download/resources/vs/editor.main.js', '//cdn.invalid/vs/loader.js']) {
+    accessor.components[resourceProviderType] = [getStaticPluginResourceUrl: { key, resource, mode -> loaderUrl }].asType(resourceProviderType)
+    assert get([action:'monacoWorker']).status == 500
+    assert logEvents.pop() == ['Dashboard filter read failed', 'IllegalStateException']
+}
 
 assert post([:], '{}', 'incorrect').status == 403
 assert post([:], '{}', null, 'application/json', false).status == 403
 assert post([:], '{}', attributes['dashboardFilterEditor.csrf'], 'text/plain').status == 400
+assert post([:], '{}', attributes['dashboardFilterEditor.csrf'], null) == [status:400, body:[error:'JSON erforderlich; maximal 100000 Zeichen.']]
+assert post([:], '') == [status:400, body:[error:'JSON erforderlich; maximal 100000 Zeichen.']]
 assert post([:], ' ').status == 400
 assert post([:], 'x' * 100001).status == 400
 assert post([:], 'not-json') == [status:400, body:[error:'Ung\u00fcltiges JSON.']]
@@ -444,7 +458,9 @@ int beforeSave = parses.size()
 assert save([dashboardId:'11']).status == 409
 assert save([filterId:'999']).status == 409          // referenced, but unreadable
 assert save([filterId:'9999']).status == 409         // not on the dashboard
-assert save([jql:'']).status == 400
+for (Map invalid : [[jql:''], [jql:123], [jql:'x' * 32001], [originalJql:null]]) {
+    assert save(invalid) == [status:400, body:[error:'JQL fehlt oder ist zu lang.']]
+}
 assert save([originalJql:'stale']).status == 409
 missingAtSave = true
 assert save().status == 404

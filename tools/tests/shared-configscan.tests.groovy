@@ -131,6 +131,8 @@ verify(Cx.str(null, 'name', 'Untitled') == 'Untitled' && Cx.sub(null, 'item').is
 verify(Cx.textsOf([values: ['retained', null, 'second']], 'values') == ['retained', 'second'] && Cx.textsOf(null, 'values').isEmpty(),
     'optional list entries are skipped without affecting the order of real entries')
 verify(Cx.cellsOf('<td></td><td>next</td>') == ['', 'next'], 'an empty cell still occupies one column')
+verify(Cx.cellsOf('<td/><td>retained</td><th />') == ['', 'retained', ''],
+    'self-closing storage cells retain their column positions')
 verify(!Cx.isRemarkSeed('<p>Administrator note') && !Cx.isRemarkSeed('<p>Administrator note</p>'),
     'both a wrapped administrator note and truncated markup are non-seed text')
 verify(Cx.hasNestedTableBody('<tbody><tr><td><table><tbody>') &&
@@ -177,9 +179,27 @@ verify(page.startsWith('<!DOCTYPE html>') && page.contains('<title>Minimal &lt;r
 verify(MinimalReport.cell(product, 'https://example.invalid', 'key', [state: 'partial', value: ' ']) == '',
     'an unmeasured key is not turned into a link or an asterisk')
 verify(MinimalReport.cell(product, ' ', 'key', 'DOC') == 'DOC', 'a missing instance URL keeps the key as text')
+verify(MinimalReport.cell(product, 'https://example.invalid', 'key', '  ') == '',
+    'a blank key is not turned into a link to the instance')
 String emptyMinimal = MinimalReport.marker(product, 'start') + '<table><tbody></tbody></table>' + MinimalReport.marker(product, 'end')
 verify(refused(IllegalArgumentException) { MinimalReport.read(emptyMinimal, product) }?.message == 'The minimal table has no header.',
     'a managed table with no header cannot be taken over')
+String damagedMinimal = emptyMinimal.replace('</tbody>', '<tr><th>Key</th></tr><!-- detached note --></tbody>')
+verify(refused(IllegalArgumentException) { MinimalReport.read(damagedMinimal, product) }?.message == 'The minimal table has no header.',
+    'the writer refuses unexpected trailing content inside its table')
+String existingMinimal = '<p>Administrator notes</p>'
+List<Map<String, Object>> selected = [[key: 'K1'] as Map<String, Object>]
+List<Map> reads = [[ok: true, id: '9', spaceKey: 'DOC', version: 3, storage: existingMinimal],
+                   [ok: true, id: '9', spaceKey: 'DOC', version: 4, storage: existingMinimal]]
+Map droppedTable = MinimalReport.update('9', 'DOC', { reads.remove(0) },
+    { Map snapshot, String proposal ->
+        assert snapshot.version == 3 && proposal.startsWith(existingMinimal)
+        assert MinimalReport.unconfirmed(proposal, product, null, selected).isEmpty()
+        [ok: true]
+    }, { String storage -> MinimalReport.merge(storage, product, null, selected, null) },
+    { String storage -> MinimalReport.unconfirmed(storage, product, null, selected) })
+verify(reads.isEmpty() && droppedTable == [state: 'unknown', reason: 'The minimal table could not be confirmed after the write for K1. '],
+    'a later Confluence version that lacks the submitted table names the unverified key')
 
 /* ---- OverviewExport and ConfigOverview ------------------------------------- */
 
@@ -214,6 +234,13 @@ verify(refused(IllegalArgumentException) { ConfigOverview.read(noRows, product, 
     'a managed overview with no rows has no header')
 verify(refused(IllegalArgumentException) { ConfigOverview.read(noHeaderCells, product, 'DOC') }?.message == 'Overview header row has no cells.',
     'an empty header row is refused before matching the product heading')
+verify(refused(IllegalArgumentException) { ConfigOverview.read(own.replace('</tbody>', '<!-- detached note --></tbody>'), product, 'DOC') }?.message ==
+    'Overview header is missing.', 'the writer refuses trailing content in its managed table')
+String crossSpace = ConfigOverview.upsert('', product, '9', 'Config', 'ARCHIVE', 'Label', [])
+Map rebuiltAcrossSpaces = ConfigOverview.rebuild(crossSpace, product, 'DOC', [[id: '10', title: 'Config', label: 'Current', sections: []] as Map<String, Object>])
+verify(rebuiltAcrossSpaces.added == 1 && ConfigOverview.exported(rebuiltAcrossSpaces.body as String, product, 'DOC') ==
+    [[id: '9', title: 'Config', space: 'ARCHIVE'], [id: '10', title: 'Config', space: 'DOC']],
+    'a matching page title in another space does not claim the local export')
 
 /* ---- ExportLog ------------------------------------------------------------- */
 
@@ -313,6 +340,17 @@ StringBuilder none = new StringBuilder()
 Render.emitTables([], 0, 'kind', false, none)
 verify(none.length() == 0, 'no members emit nothing')
 verify(Render.sectionTable(Nd.of('section', 'Empty'), false).contains('Nothing to tabulate.'), 'an empty section says so')
+Nd incomplete = Nd.of('scheme', 'Partly read scheme').add(Nd.of('rule', 'Rule read before failure')).failed('Rules unavailable')
+Nd complete = Nd.of('scheme', 'Complete scheme').add(Nd.of('rule', 'Known rule'))
+String schemeTable = Render.sectionTable(Nd.of('section', 'Schemes').add(incomplete).add(complete), false)
+verify(schemeTable.contains('Partly read scheme') && schemeTable.contains('Rule read before failure') &&
+    schemeTable.contains('Complete scheme') && schemeTable.contains('Known rule') && schemeTable.contains('col-state'),
+    'the section table retains the failed record as well as any children read before the failure')
+StringBuilder nestedTable = new StringBuilder()
+Render.emitTables([incomplete, complete], 0, 'schemes', false, nestedTable)
+verify(nestedTable.toString().contains('Partly read scheme</td><td class="col-level"></td>') &&
+    nestedTable.toString().contains('Rule read before failure') && nestedTable.toString().contains('Known rule'),
+    'mixed nested records keep the failed parent in its own ragged row without inventing a child label')
 List<List<Nd>> chains = [[Nd.of('lone', 'a')], [Nd.of('parentOne', 'p'), Nd.of('leafKind', 'x')],
                          [Nd.of('parentTwo', 'q'), Nd.of('leafKind', 'y')]]
 verify(Render.levelHeader(chains, 1, 'owner') == Pc.humanKind('leafKind', null),

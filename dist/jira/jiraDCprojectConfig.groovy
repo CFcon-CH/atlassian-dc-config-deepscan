@@ -1441,7 +1441,7 @@ class Render {
         Iterator<String> pathCursor = where.iterator()
         while (pathCursor.hasNext()) {
             String path = pathCursor.next()
-            if (path != null && !path.trim().isEmpty()) {
+            if (Pc.text(path) != null) {
                 named.add(path)
             }
         }
@@ -4091,7 +4091,7 @@ class Cx {
     }
 
     static String cell(String html) {
-        return "<td>" + (html == null || html.isEmpty() ? "" : html) + "</td>"
+        return "<td>" + (html == null ? "" : html) + "</td>"
     }
 
     /* Storage format is XHTML, so an unescaped angle bracket from a scheme name is
@@ -5284,10 +5284,11 @@ class MinimalReport {
     static String marker(String product, String part) { '<p>' + ConfigOverview.anchor(prefix(product) + part) + '</p>' }
     static String encode(String key) { Base64.urlEncoder.withoutPadding().encodeToString(key.getBytes('UTF-8')) }
     static String href(String product, String baseUrl, String key) {
-        if (baseUrl == null || baseUrl.trim().isEmpty() || key == null || key.trim().isEmpty()) { return null }
-        String base = baseUrl.trim()
+        String base = Pc.text(baseUrl)
+        String target = Pc.text(key)
+        if (base == null || target == null) { return null }
         while (base.endsWith('/')) { base = base.substring(0, base.length() - 1) }
-        String path = URLEncoder.encode(key.trim(), 'UTF-8').replace('+', '%20')
+        String path = URLEncoder.encode(target, 'UTF-8').replace('+', '%20')
         jira(product) ? base + '/projects/' + path + '/issues' : base + '/display/' + path + '/'
     }
 

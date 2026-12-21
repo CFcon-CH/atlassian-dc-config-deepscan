@@ -183,6 +183,9 @@ verify(page.startsWith('<!DOCTYPE html>') && page.contains('<title>Minimal &lt;r
 verify(MinimalReport.cell(product, 'https://example.invalid', 'key', [state: 'partial', value: ' ']) == '',
     'an unmeasured key is not turned into a link or an asterisk')
 verify(MinimalReport.cell(product, ' ', 'key', 'DOC') == 'DOC', 'a missing instance URL keeps the key as text')
+String expectedPath = product == 'jira' ? '/projects/A%20B/issues' : '/display/A%20B/'
+verify(MinimalReport.href(product, ' https://example.invalid/// ', ' A B ') == 'https://example.invalid' + expectedPath,
+    'links trim the base and key, normalize trailing slashes and encode the key as one path segment')
 verify(MinimalReport.href(product, 'https://example.invalid', null) == null &&
     MinimalReport.href(product, 'https://example.invalid', ' ') == null, 'no target is inferred for an absent key')
 verify(MinimalReport.cell(product, 'https://example.invalid', 'key', '  ') == '',

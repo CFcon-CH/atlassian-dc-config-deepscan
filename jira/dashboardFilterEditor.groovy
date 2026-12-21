@@ -235,7 +235,7 @@ class DashboardFilterLive {
         String monacoFailure = ''
         try { monacoSource = monacoBase() }
         catch (Exception failure) { monacoFailure = 'ScriptRunner-Monaco konnte nicht aufgel\u00f6st werden (' + failure.class.simpleName + ').' }
-        '''<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+        String template = '''<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Dashboard-Filter bearbeiten</title><style>
 body{font:16px system-ui;margin:32px auto;max-width:1100px;padding:0 20px;color:#172b4d}input,button{font:inherit;padding:8px}.jql-fallback{font:inherit;padding:8px;display:block;width:96%;min-height:110px;margin:10px 0}article{border:1px solid #ccd3dd;border-radius:6px;padding:18px;margin:16px 0}button{cursor:pointer;margin:4px}#status,.result{white-space:pre-wrap}small{display:block}li{margin:8px 0}
 .sources{width:100%;border-collapse:collapse;margin:16px 0}.sources th,.sources td{text-align:left;vertical-align:top;padding:12px;border:1px solid #ccd3dd;overflow-wrap:anywhere}.sources th{background:#f4f5f7}.sources small{margin-top:6px}.sources pre{white-space:pre-wrap}article{scroll-margin-top:16px}a{color:#0052cc}
@@ -441,7 +441,8 @@ async function load(id) {
  node('p','Ausgelesen werden Standard-Filterpr\u00e4ferenzen. App-Gadgets mit eigener Ablage und in JQL verschachtelte Filter sind nicht automatisch abgedeckt.',dashboard);
  }catch(e){if(current===generation)status.textContent=e.message;}
 }
-</script></html>'''.replace('__TOKEN__', token).replace('__VERSION__', VERSION)
+</script></html>'''
+        return template.replace('__TOKEN__', token).replace('__VERSION__', VERSION)
             .replace('__MONACO_BASE__', JsonOutput.toJson(monacoSource))
             .replace('__MONACO_FAILURE__', JsonOutput.toJson(monacoFailure))
     }

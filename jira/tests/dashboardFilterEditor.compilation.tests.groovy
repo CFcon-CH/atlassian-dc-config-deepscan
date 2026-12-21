@@ -104,6 +104,8 @@ accessor.components[resourceProviderType] = [getStaticPluginResourceUrl:{ String
 }].asType(resourceProviderType)
 assert live.monacoBase() == nativeLoader - '/loader.js'
 String html = live.page('test-token')
+assert html.startsWith('<!doctype html><html lang="de">') && html.endsWith('</script></html>')
+assert html.contains("const csrf = 'test-token';") && !html.contains('__VERSION__')
 String outputPath = System.getenv('DASHBOARD_EDITOR_HTML')
 if (outputPath) new File(outputPath).setText(html, 'UTF-8')
 assert html.contains('Speichern \u00e4ndert')

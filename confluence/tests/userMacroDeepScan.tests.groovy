@@ -169,6 +169,14 @@ check("doc.headerTitle", Uma.mapOf(documentedAnalysis, "documentedHeader").get("
 check("doc.headerTicket", Uma.mapOf(documentedAnalysis, "documentedHeader").get("Ticket"), "TOOLS-368")
 check("doc.noResourceSignal", Uma.signalsOf(documentedAnalysis).any { it.contains("loads a resource") }, false)
 
+Map revisedMetadata = Uma.analyze('''## Ticket: DOCS-42
+## Ticket: DOCS-17
+## : incomplete field left by the template editor
+## Owner: Documentation
+<p>$body</p>''')
+check('doc.firstHeaderFieldWinsAndBlankFieldNamesAreIgnored', Uma.mapOf(revisedMetadata, 'documentedHeader'),
+    [Ticket: 'DOCS-42', Owner: 'Documentation'])
+
 String blockCommented = '''#*
 <script src="https://evil.example.com/x.js"></script>
 *#

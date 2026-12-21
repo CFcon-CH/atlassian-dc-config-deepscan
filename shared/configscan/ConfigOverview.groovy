@@ -108,7 +108,7 @@ class ConfigOverview {
             if (!keys.add(key)) { throw new IllegalArgumentException('Overview contains duplicate columns.') }
             columns.add([key: key, html: header.get(i)])
         }
-        if (header.isEmpty() || text(header.get(0)) != (product == 'jira' ? 'Project' : 'Space')) {
+        if (text(header.get(0)) != (product == 'jira' ? 'Project' : 'Space')) {
             throw new IllegalArgumentException('Overview header is not this exporter\'s header.')
         }
         Set<String> ids = [] as Set
@@ -150,7 +150,9 @@ class ConfigOverview {
         List<Map<String, String>> columns = (List<Map<String, String>>) model.columns
         List<List<String>> rows = (List<List<String>>) model.rows
         Map<String, Map<String, String>> byKey = [:]
-        for (Map<String, String> section : sections) {
+        Iterator<Map<String, String>> sectionCursor = sections.iterator()
+        while (sectionCursor.hasNext()) {
+            Map<String, String> section = sectionCursor.next()
             if (byKey.put(section.key, section) != null) { throw new IllegalArgumentException('Export contains duplicate section identities.') }
             if (!columns.any { it.key == section.key }) {
                 columns.add([key: section.key, html: anchor(prefix(product) + 'col-' + encode(section.key)) + Cx.esc(section.column)])
@@ -190,7 +192,9 @@ class ConfigOverview {
         if (row == null) { return false }
         Map<String, String> identity = rowIdentity(row, product, space)
         if (identity.title != title || identity.space != space || text(row.get(0)) != Cx.plainText(Cx.esc(label))) { return false }
-        for (Map<String, String> section : sections) {
+        Iterator<Map<String, String>> sectionCursor = sections.iterator()
+        while (sectionCursor.hasNext()) {
+            Map<String, String> section = sectionCursor.next()
             int column = columns.findIndexOf { it.key == section.key }
             if (column < 0) { return false }
             String cell = row.get(column + 1)

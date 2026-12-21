@@ -9,10 +9,16 @@
 
 /* Rendered storage format plus what happened to the carried-over remarks. */
 class ExportOutcome {
-    List<Map<String, String>> sections = []
+    List<Map<String, String>> sections
     String storage
     int remarksRead
     int remarksCarried
-    List<String> orphanKeys = new ArrayList<String>()
-    List<String> warnings = new ArrayList<String>()
+    List<String> orphanKeys
+    List<String> warnings
+
+    ExportOutcome() {
+        sections = []
+        orphanKeys = new ArrayList<String>()
+        warnings = new ArrayList<String>()
+    }
 }

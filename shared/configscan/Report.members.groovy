@@ -173,7 +173,7 @@ class Report {
             List<String> where = entry.getValue()
             String first = where.isEmpty() ? "" : Pc.orNa(where.get(0))
             if (where.size() == 1) {
-                out.add(first.isEmpty() || Pc.NA.equals(first) ? entry.getKey() : first + ": " + entry.getKey())
+                out.add(Pc.NA.equals(first) ? entry.getKey() : first + ": " + entry.getKey())
                 continue
             }
             out.add(entry.getKey() + " [" + String.valueOf(where.size()) + " items, first: " + first + "]")

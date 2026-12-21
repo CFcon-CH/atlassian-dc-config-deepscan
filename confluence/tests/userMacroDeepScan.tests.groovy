@@ -294,6 +294,14 @@ check("shadow.badKeyDoesNotStop", shadowPartial.scanned, true)
 check("shadow.badKeyNoted", Uma.listOf(shadowPartial, "notes").size(), 1)
 check("shadow.stillFindsHidden", shadowPartial.hiddenMacroNames, ["b"])
 
+Map storedWithUnnamedEntries = storedMacros(['visible', 'hidden'])
+storedWithUnnamedEntries.put(null, storedWithUnnamedEntries.get('hidden'))
+storedWithUnnamedEntries.put('  ', storedWithUnnamedEntries.get('hidden'))
+Map shadowWithUnnamedEntries = Uma.shadowScan(['legacy.user.macros'],
+    { String key -> storedWithUnnamedEntries }, new LinkedHashSet<String>(['visible']))
+check('shadow.unnamedEntriesAreNotActionableMacroNames', shadowWithUnnamedEntries.hiddenMacroNames, ['hidden'])
+check('shadow.knownStoreStillReportsItsTotal', shadowWithUnnamedEntries.storedMacroCount, 4)
+
 /* resolveShadow prefers the supported API and only then falls back. */
 PluginSettings settings = new PluginSettings() {
     Object get(String key) { key == "atlassian.confluence.user.macros" ? store : null }
@@ -729,6 +737,10 @@ String mdReadWithNote = Uma.toMarkdown([noAnalysis], true, ['Optional shadow sto
 check('md.advisoryDoesNotMarkCatalogueIncomplete', mdReadWithNote.contains('### Notes\n\n- Optional shadow store unavailable'), true)
 check('md.advisoryIsNotAnIncompleteRead', mdReadWithNote.contains('Warning: incomplete read'), false)
 check('md.omittedParameterMetadataDoesNotProduceAParameterTable', mdReadWithNote.contains('No declared parameters.'), true)
+Map oldParameterMetadata = new LinkedHashMap(noAnalysis)
+oldParameterMetadata.parameters = 'not a parameter collection'
+check('md.legacyParameterTextIsNotDisplayedAsADeclaration',
+    Uma.toMarkdown([oldParameterMetadata], true, [], [:]).contains('No declared parameters.'), true)
 Map legacyParams = new LinkedHashMap(paramRow)
 legacyParams.parameters = [null, paramRow.parameters.first()]
 String mdLegacyParams = Uma.toMarkdown([legacyParams], true, [], [:])
@@ -745,6 +757,10 @@ FakeParams params = new FakeParams(values: [format: "  CSV ", name: "info box"])
 check("flag.present", Uma.flag(params, "format", "json"), "csv")
 check("flag.fallback", Uma.flag(params, "analyze", "TRUE"), "true")
 check("flag.nullParams", Uma.flag(null, "format", "html"), "html")
+FakeParams unreadableQuery = new FakeParams() {
+    @Override Object getFirst(String key) { throw new IllegalStateException('query parameter data unavailable') }
+}
+check('flag.unreadableOptionalFormatUsesHtml', Uma.flag(unreadableQuery, 'format', 'html'), 'html')
 check("firstParam.present", Uma.firstParam(params, "name"), "info box")
 check("firstParam.absent", Uma.firstParam(params, "nope"), null)
 
@@ -1228,6 +1244,10 @@ List<String> blankNameNotes = new ArrayList<String>()
 check("xsrf.blankNameNoField", Uma.xsrfField(xsrfContext, xsrfAccessor,
     new FakeXsrfValidator(parameterName: "  "), blankNameNotes), "")
 check("xsrf.blankNameDiagnosed", blankNameNotes.size(), 1)
+List<String> missingNameNotes = new ArrayList<String>()
+check('xsrf.missingNameProducesNoField', Uma.xsrfField(xsrfContext, xsrfAccessor,
+    new FakeXsrfValidator(parameterName: null), missingNameNotes), '')
+check('xsrf.missingNameExplainsWhy', missingNameNotes.findAll { it.contains('returned no form parameter name') }.size(), 1)
 
 /* A throwing component is not the same as an absent value, and the reason
  * travels with the result rather than only into a log. */

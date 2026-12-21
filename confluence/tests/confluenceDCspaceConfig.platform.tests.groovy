@@ -68,6 +68,7 @@ import java.sql.Connection
 import java.sql.DatabaseMetaData
 import java.sql.DriverManager
 import java.sql.SQLException
+import java.sql.Statement
 import java.util.function.Consumer
 
 @TypeChecked
@@ -246,6 +247,7 @@ final class SpaceConfigPlatformSuite {
         templatesStaySeparatedByOwnership(endpoint, fixture)
         lookAndFeelReportsStoredOverrides(endpoint, fixture, 'custom', '{"colours":{"topbar":"#123456"}}')
         lookAndFeelReportsStoredOverrides(endpoint, fixture, 'global', null)
+        lookAndFeelReportsStoredOverrides(endpoint, fixture, null, '{"colours":{"topbar":"#123456"}}')
         lookAndFeelReportsStoredOverrides(endpoint, fixture, 'global', 'null')
         lookAndFeelReportsStoredOverrides(endpoint, fixture, 'global', '{"colours":{"topbar":"#123456"}}')
         brokenSpaceThemeDoesNotHideSiteTheme(endpoint, fixture)
@@ -272,6 +274,12 @@ final class SpaceConfigPlatformSuite {
         assert absent.get('ok') == false
         assert absent.get('error').toString().contains('No space with key DOC exists')
         assertFinished(missing)
+
+        ReadOnly missingMinimal = new ReadOnly(database(false, 'minimal.sql'))
+        Map<?, ?> noMinimal = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', report: 'minimal', format: 'json'],
+            '', services(missingMinimal)), 404)
+        assert noMinimal == [ok: false, error: 'No space with key DOC was found.']
+        assertFinished(missingMinimal)
 
         ReadOnly present = new ReadOnly(database(true))
         RestFixture.Reply reply = sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json'], '', services(present))
@@ -2146,6 +2154,8 @@ final class SpaceConfigPlatformSuite {
                 @Override String getMacroName() { throw new IllegalStateException('stale macro metadata') }
             })
             entries.add(MacroMetadata.builder().setMacroName('catalogue-name').setPluginKey('fixture.catalog').build())
+            entries.add(MacroMetadata.builder().setMacroName(' ').setPluginKey('fixture.catalog').build())
+            entries.add(MacroMetadata.builder().setMacroName('unattributed').setPluginKey(' ').build())
             if (sample != 'missing-catalogue') {
                 components.values.put(MacroMetadataManager, [getAllMacroMetadata: { ->
                     if (sample == 'catalogue-error') throw new IllegalStateException('catalogue service unavailable')
@@ -2167,7 +2177,7 @@ final class SpaceConfigPlatformSuite {
                     UserMacroConfig config = new UserMacroConfig() {
                         @Override String getName() { throw new IllegalStateException('config name unavailable') }
                     }
-                    return ['stored-user-name': config] as Map<String, UserMacroConfig>
+                    return ['stored-user-name': config, 'retired-macro': null, ' ': null] as Map<String, UserMacroConfig>
                 }
             })
             List<String> names = new ArrayList<String>()
@@ -2180,18 +2190,18 @@ final class SpaceConfigPlatformSuite {
             Map<?, ?> appCount = (Map<?, ?>) values.get('appMacros')
             Map<?, ?> userCount = (Map<?, ?>) values.get('userMacros')
             if (sample == 'skipped-entry') {
-                assert names == ['descriptor-name', 'catalogue-name', 'stored-user-name']
+                assert names == ['descriptor-name', 'catalogue-name', 'stored-user-name', 'retired-macro']
                 assert scan.get('state') == 'measured' && scan.get('note') == null
                 assert app.get('value') == ['Catalogue App', 'Descriptor App']
-                assert appCount.get('value') == '2' && userCount.get('value') == '1'
+                assert appCount.get('value') == '2' && userCount.get('value') == '2'
             } else {
                 assert scan.get('state') == 'partial'
                 assert app.get('state') == 'partial' && app.get('value') == ['Descriptor App']
                 assert appCount.get('state') == 'partial' && appCount.get('value') == '1'
                 String note = scan.get('note').toString()
                 if (sample == 'no-list' || sample == 'missing-catalogue') {
-                    assert names == ['descriptor-name', 'stored-user-name']
-                    assert userCount.get('state') == 'partial' && userCount.get('value') == '1'
+                    assert names == ['descriptor-name', 'stored-user-name', 'retired-macro']
+                    assert userCount.get('state') == 'partial' && userCount.get('value') == '2'
                     assert note == 'the macro catalogue gave no list'
                 } else {
                     assert names == ['descriptor-name']
@@ -2233,6 +2243,9 @@ final class SpaceConfigPlatformSuite {
         // catalogue as permission to mark every previously exported space gone.
         Method keys = Class.forName('MinimalScan').getMethod('existingKeys', Connection)
         try (Connection seeded = database(true)) {
+            try (Statement statement = seeded.createStatement()) {
+                statement.executeUpdate("INSERT INTO spaces (spaceid, spacekey, spacename) VALUES (43, ' ', 'No usable key')")
+            }
             assert keys.invoke(null, seeded) == (['DOC'] as Set<String>)
         }
         try (Connection empty = database(false)) {
@@ -2257,6 +2270,7 @@ final class SpaceConfigPlatformSuite {
         assert browseUrl.invoke(null, site, ' 42 ') == 'https://wiki.example.org/confluence/pages/viewpage.action?pageId=42'
         assert browseUrl.invoke(null, site, (String) null) == null
         assert browseUrl.invoke(null, site, ' ') == null
+        assert browseUrl.invoke(null, (String) null, '42') == null
         Method first = writer.getMethod('firstIndexValue', Map, String)
         assert first.invoke(null, (Map) null, 'spaceKey') == null
         assert first.invoke(null, [spaceKey: new String[0]], 'spaceKey') == null
@@ -3092,7 +3106,12 @@ final class SpaceConfigPlatformSuite {
         assert entries.find { Map<?, ?> item -> item.get('label') == 'Global theme' }.get('value') == 'fixture:site-theme'
         Map<?, ?> setting = entries.find { Map<?, ?> item -> item.get('label') == 'Colour scheme setting' }
         Map<?, ?> override = entries.find { Map<?, ?> item -> item.get('label') == 'Space colour scheme override' }
-        assert setting.get('value') == mode
+        if (mode == null) {
+            assert setting.get('state') == 'absent'
+            assert setting.get('value') == 'No colour scheme setting is stored for this space.'
+        } else {
+            assert setting.get('value') == mode
+        }
         if (stored != null && stored != 'null') {
             assert override.get('value') == 'Yes. This space stores colour values of its own.'
         } else {

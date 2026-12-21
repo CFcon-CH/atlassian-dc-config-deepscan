@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { delimiter, resolve } from 'node:path'
 
 // Driven by the coverage runner, which supplies the precompiled reporter.
@@ -90,6 +90,38 @@ assert.deepEqual(switches(outcomes('classes', '1.exec', '2.exec', '3.exec', '100
   [[true, true, true, true], [true, true, true]]), identities[0])
 assert.deepEqual(identities, Array.from({ length: identities.length }, () => identities[0]))
 
+// No matching probes means unexecuted, not absent. Conversely a corrupt
+// execution record claiming the right ID under another name must not be used.
+writeFileSync(resolve(work, 'empty.exec'), '')
+assert.deepEqual(switches(outcomes('classes', 'empty.exec'),
+  [[false, false, false, false], [false, false, false]]), identities[0])
+const renamed = readFileSync(resolve(work, '1.exec'))
+const nameOffset = renamed.indexOf('SwitchFixture')
+assert.notEqual(nameOffset, -1)
+renamed.write('SwitchImpostr', nameOffset)
+writeFileSync(resolve(work, 'renamed.exec'), renamed)
+refuses(/Class name mismatch: SwitchFixture/, 'classes', 'renamed.exec')
+
+// javac lowers this to a hash switch, equality checks and a second switch.
+// Only the three source alternatives should contribute to the inventory.
+writeFileSync(resolve(work, 'Choice.java'), `class Choice {
+  static int parse(String text) {
+    switch (text) {
+      case "one": return 1;
+      case "two": return 2;
+      default: return 0;
+    }
+  }
+}`)
+run('javac', '-g', '-d', 'text', 'Choice.java')
+assert.deepEqual(outcomes('text', '1.exec').map(row => [row.method, row.line, row.hits]),
+  [['parse(Ljava/lang/String;)I', 3, [false, false, false]]])
+
+// Exercise the public shape boundary with ASM inputs that cannot safely be
+// encoded. Never let an unknown constant or a metadata node collide with a
+// graph of executable instructions.
+run('java', reporterAgent, '-cp', classpath, 'groovy.ui.GroovyMain', resolve('tools/tests/fixtures/method-shape.groovy'))
+
 // A dense switch can share a target between case labels. Pin the current
 // fail-closed result when JaCoCo's raw slot indices cannot be reconciled;
 // accepting these files would require fixing attribution, not dropping the guard.
@@ -105,6 +137,10 @@ refuses(/Class ID mismatch: SwitchFixture/, 'rebuilt', '1.exec')
 // Fresh probes match the rebuilt bytes but no source line can be reported.
 run('java', withAgent('rebuilt.exec'), '-cp', 'rebuilt', 'SwitchFixture', '1')
 refuses(/SwitchFixture\.(dense|sparse): branch without source line/, 'rebuilt', 'rebuilt.exec')
+run('javac', '-g:source', '-d', 'no-lines', 'SwitchFixture.java')
+refuses(/SwitchFixture\.dense: branch without source line/, 'no-lines', 'empty.exec')
+run('javac', '-g:lines', '-d', 'no-source', 'SwitchFixture.java')
+refuses(/SwitchFixture\.dense: branch without source line/, 'no-source', 'empty.exec')
 refuses(/usage: branch-outcomes\.groovy/, 'classes')
 refuses(/Not a class directory: missing/, 'missing', '1.exec')
 mkdirSync(resolve(work, 'empty'))

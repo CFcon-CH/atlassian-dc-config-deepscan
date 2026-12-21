@@ -37,6 +37,8 @@ import com.atlassian.confluence.renderer.UserMacroLibrary
 import com.atlassian.confluence.themes.BaseColourScheme
 import com.atlassian.confluence.themes.ColourSchemeManager
 import com.atlassian.confluence.themes.ThemeManager
+import com.atlassian.confluence.user.AuthenticatedUserThreadLocal
+import com.atlassian.confluence.user.ConfluenceUser
 import com.atlassian.plugin.Plugin
 import com.atlassian.plugin.PluginAccessor
 import com.atlassian.plugin.ModuleDescriptor
@@ -198,6 +200,7 @@ final class SpaceConfigPlatformSuite {
         estatePreservesReadableColumns(endpoint, fixture)
         estateKeepsStoredColumnsAndJournalDiagnostics(endpoint, fixture)
         spaceHtmlDistinguishesJournalFromReportData(endpoint, fixture)
+        expandedReportPreservesDepthInFormatLinks(endpoint, fixture)
         estateOmitsCappedColumnsRatherThanShowingZero(endpoint, fixture)
         estateKeepsOtherColumnsWhenStylesheetMigrationIsIncomplete(endpoint, fixture)
         postInventoryDoesNotEnterWritePath(endpoint, fixture)
@@ -477,6 +480,17 @@ final class SpaceConfigPlatformSuite {
             assert reads == (state == 'unavailable' ? [] : ['cfcon.cfgexport.confluence.DOC'])
             assertFinished(executor)
         }
+    }
+
+    private static void expandedReportPreservesDepthInFormatLinks(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        ReadOnly read = new ReadOnly(database(true))
+        RestFixture.Reply reply = sendRequest(endpoint, fixture, 'GET', [space: 'DOC', depth: 'full'], '', services(read))
+        assert reply.status() == 200 && reply.type().startsWith('text/html')
+        String html = reply.entity().toString()
+        assert html.contains('class="section-head" role="button" tabindex="0" aria-expanded="true"')
+        assert html.contains('href="?space=DOC&amp;format=json&amp;depth=full"')
+        assert html.contains('href="?space=DOC">Leave always-expanded mode</a>')
+        assertFinished(read)
     }
 
     private static void estateOmitsCappedColumnsRatherThanShowingZero(CustomEndpointDelegate endpoint, RestFixture fixture) {
@@ -1321,7 +1335,7 @@ final class SpaceConfigPlatformSuite {
         }
     }
 
-    enum FullExport { COMMITTED, NO_READBACK, COMMIT_FAILED, LOG_WRITE_FAILED, NO_JOURNAL_KEY, NO_TRANSACTION }
+    enum FullExport { COMMITTED, AUTHENTICATED, NO_READBACK, COMMIT_FAILED, LOG_WRITE_FAILED, NO_JOURNAL_KEY, NO_TRANSACTION }
 
     private static void fullExportRequiresReadbackAndCommit(CustomEndpointDelegate endpoint, RestFixture fixture,
                                                             FullExport outcome) {
@@ -1377,8 +1391,18 @@ final class SpaceConfigPlatformSuite {
             // A destination key does not substitute for the report identity used by the journal.
             request = request.replace('"space":{"key":"DOC","name":"Docs"}', '"space":{"name":"Docs"}')
         }
-        boolean committed = outcome in [FullExport.COMMITTED, FullExport.LOG_WRITE_FAILED, FullExport.NO_JOURNAL_KEY]
-        Map<?, ?> response = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), committed ? 200 : 500)
+        boolean committed = outcome in [FullExport.COMMITTED, FullExport.AUTHENTICATED,
+            FullExport.LOG_WRITE_FAILED, FullExport.NO_JOURNAL_KEY]
+        boolean authenticated = outcome == FullExport.AUTHENTICATED
+        Map<?, ?> response
+        if (authenticated) {
+            ConfluenceUser actor = [getName: { -> 'fixture-admin' }] as ConfluenceUser
+            try (AutoCloseable ignored = AuthenticatedUserThreadLocal.asUser(actor)) {
+                response = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), 200)
+            }
+        } else {
+            response = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), committed ? 200 : 500)
+        }
         if (outcome == FullExport.NO_TRANSACTION) {
             assert response.get('written') == false && response.get('stage') == 'transaction'
             assert response.get('error').toString().contains('The SAL transaction component could not be resolved')
@@ -1395,13 +1419,17 @@ final class SpaceConfigPlatformSuite {
             assert ((Map<?, ?>) response.get('overview')).get('state') == 'skipped'
             assert transaction.committed == 1 && transaction.rejected == 0
             Map<?, ?> exportLog = (Map<?, ?>) response.get('exportLog')
-            if (outcome == FullExport.COMMITTED) {
+            if (outcome == FullExport.COMMITTED || authenticated) {
                 assert journalCalls == ['open', 'put', 'get'] && journal.size() == 1
                 assert exportLog.get('state') == 'recorded'
                 Map<?, ?> entry = (Map<?, ?>) exportLog.get('entry')
                 assert entry.get('product') == 'confluence' && entry.get('key') == 'DOC'
                 assert entry.get('pageId') == response.get('pageId') && entry.get('title') == 'Snapshot'
-                existingFullExportCanMoveWithoutLosingItsHistory(endpoint, fixture, space, saves.first(), request)
+                Object actorName = authenticated ? 'fixture-admin' : null
+                assert entry.get('by') == actorName
+                String stored = journal.values().first().toString()
+                assert ((Map<?, ?>) new JsonSlurper().parseText(stored)).get('by') == actorName
+                if (!authenticated) existingFullExportCanMoveWithoutLosingItsHistory(endpoint, fixture, space, saves.first(), request)
             } else if (outcome == FullExport.NO_JOURNAL_KEY) {
                 assert exportLog == [state: 'failed', reason: 'The export named no space key, so it was not logged.']
                 assert !components.requested.contains(PluginSettingsFactory) && journalCalls.isEmpty() && journal.isEmpty()
@@ -2786,14 +2814,20 @@ final class SpaceConfigPlatformSuite {
     }
 
     private static void storeEstateCoreGapsAreNotEmptyEstates(CustomEndpointDelegate endpoint, RestFixture fixture) {
-        for (boolean compatibleShape : [false, true]) {
-            ReadOnly read = new ReadOnly(compatibleShape ? database(true, 'estate.sql', 'store-estate-core-gap.sql') : database(true))
-            RestFixture.Reply reply = sendRequest(endpoint, fixture, 'GET', [:], '', services(read))
+        Map<String, List<String>> fixtures = new LinkedHashMap<String, List<String>>()
+        fixtures.put('spacepermissions', Collections.emptyList())
+        fixtures.put('The table spaces does not carry the column spacestatus', ['estate.sql', 'estate-space-status-missing.sql'])
+        fixtures.put('The statement failed:', ['estate.sql', 'store-estate-core-gap.sql'])
+        for (Map.Entry<String, List<String>> sample : fixtures.entrySet()) {
+            ReadOnly read = new ReadOnly(database(true, sample.value.toArray(new String[0])))
+            Components components = services(read)
+            RestFixture.Reply reply = sendRequest(endpoint, fixture, 'GET', [:], '', components)
             assert reply.status() == 200
             String html = reply.entity().toString()
             assert html.contains('The estate could not be read.')
-            assert html.contains(compatibleShape ? 'The statement failed:' : 'spacepermissions')
+            assert html.contains(sample.key)
             assert !html.contains('id="estateTable"') && !html.contains('data-key="DOC"')
+            assert !components.requested.contains(PluginSettingsFactory)
             assertFinished(read)
         }
     }

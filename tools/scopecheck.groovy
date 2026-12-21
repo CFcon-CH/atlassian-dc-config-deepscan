@@ -14,7 +14,8 @@ if (paths.length == 0) {
     throw new IllegalArgumentException('Usage: scopecheck.groovy <script> [<script> ...]')
 }
 int failures = 0
-for (String path : paths) {
+for (int i = 0; i < paths.length; i++) {
+    String path = paths[i]
     CompilerConfiguration config = new CompilerConfiguration()
     config.sourceEncoding = 'UTF-8'
     config.tolerance = 100000
@@ -26,7 +27,9 @@ for (String path : paths) {
         // The errors are read from the collector below.
     }
     List<String> problems = []
-    for (Object message : unit.errorCollector.errors ?: []) {
+    Iterator<?> messageCursor = (unit.errorCollector.errors ?: []).iterator()
+    while (messageCursor.hasNext()) {
+        Object message = messageCursor.next()
         String text = message instanceof SyntaxErrorMessage ? ((SyntaxErrorMessage) message).cause.message : String.valueOf(message)
         if (!text.toLowerCase(Locale.ROOT).contains('unable to resolve class')) {
             problems.add(text.readLines().first())

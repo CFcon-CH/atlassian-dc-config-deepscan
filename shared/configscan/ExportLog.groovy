@@ -51,7 +51,9 @@ class ExportLog {
     static Map<String, Object> open(List<ClassLoader> loaders, Closure locate) {
         Class factoryType = null
         List<String> misses = new ArrayList<String>()
-        for (ClassLoader loader : loaders) {
+        Iterator<ClassLoader> loadersCursor = loaders.iterator()
+        while (loadersCursor.hasNext()) {
+            ClassLoader loader = loadersCursor.next()
             if (loader == null) { continue }
             try {
                 factoryType = Class.forName(FACTORY, true, loader)
@@ -92,7 +94,9 @@ class ExportLog {
         out.put('key', itemKey)
         out.put('exportedAt', exportedAt)
         out.put('by', by)
-        for (String field : ['target', 'spaceKey', 'pageId', 'title', 'parentPageId', 'parentTitle']) {
+        Iterator<String> fieldCursor = (['target', 'spaceKey', 'pageId', 'title', 'parentPageId', 'parentTitle']).iterator()
+        while (fieldCursor.hasNext()) {
+            String field = fieldCursor.next()
             Object value = target.get(field)
             out.put(field, value == null ? null : value.toString())
         }
@@ -143,7 +147,9 @@ class ExportLog {
     static Map<String, Object> read(Object settings, String product, List<String> itemKeys) {
         Map<String, Map<String, Object>> entries = new LinkedHashMap<String, Map<String, Object>>()
         List<String> failures = new ArrayList<String>()
-        for (String itemKey : itemKeys) {
+        Iterator<String> itemKeysCursor = itemKeys.iterator()
+        while (itemKeysCursor.hasNext()) {
+            String itemKey = itemKeysCursor.next()
             if (itemKey == null) { continue }
             try {
                 Map<String, Object> found = decode(InvokerHelper.invokeMethod(settings, 'get', settingsKey(product, itemKey)), product, itemKey)

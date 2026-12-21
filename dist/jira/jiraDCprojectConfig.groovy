@@ -323,7 +323,9 @@ class Pc {
         }
         StringBuilder out = new StringBuilder("?")
         boolean first = true
-        for (Map.Entry<String, Object> entry : merged.entrySet()) {
+        Iterator<Map.Entry<String, Object>> entryCursor = merged.entrySet().iterator()
+        while (entryCursor.hasNext()) {
+            Map.Entry<String, Object> entry = entryCursor.next()
             if (entry.value == null) {
                 continue
             }
@@ -368,7 +370,9 @@ class Pc {
         List<String> words = (shared == 0 || shared >= mine.size())
             ? mine : mine.subList(shared, mine.size())
         StringBuilder out = new StringBuilder()
-        for (String word : words) {
+        Iterator<String> wordsCursor = words.iterator()
+        while (wordsCursor.hasNext()) {
+            String word = wordsCursor.next()
             if (out.length() > 0) {
                 out.append(' ')
             }
@@ -523,7 +527,9 @@ class Http {
         }
         builder = Pc.duckAll(builder, "type", [contentType] as Object[])
         if (headers != null) {
-            for (Map.Entry<String, String> header : headers.entrySet()) {
+            Iterator<Map.Entry<String, String>> headerCursor = headers.entrySet().iterator()
+            while (headerCursor.hasNext()) {
+                Map.Entry<String, String> header = headerCursor.next()
                 builder = Pc.duckAll(builder, "header",
                     [header.getKey(), header.getValue()] as Object[])
             }
@@ -912,7 +918,9 @@ class Nd {
 
     Nd addAll(Collection<Nd> items) {
         if (items != null) {
-            for (Nd item : items) {
+            Iterator<Nd> itemsCursor = items.iterator()
+            while (itemsCursor.hasNext()) {
+                Nd item = itemsCursor.next()
                 add(item)
             }
         }
@@ -962,14 +970,18 @@ class Nd {
         if (wanted.equals(kind)) {
             found.add(id == null ? label : id)
         }
-        for (Nd child : children) {
+        Iterator<Nd> childrenCursor = children.iterator()
+        while (childrenCursor.hasNext()) {
+            Nd child = childrenCursor.next()
             child.collectIds(wanted, found)
         }
     }
 
     int countDescendants() {
         int total = children.size()
-        for (Nd child : children) {
+        Iterator<Nd> childCursor = children.iterator()
+        while (childCursor.hasNext()) {
+            Nd child = childCursor.next()
             total += child.countDescendants()
         }
         return total
@@ -984,20 +996,28 @@ class Nd {
      * the note itself still sits on its own node in the tree. */
     void collectNotes(String path, Map<String, List<String>> into) {
         String here = path == null || path.isEmpty() ? Pc.orNa(label) : path + " > " + Pc.orNa(label)
-        for (String entry : notes) {
+        Iterator<String> notesCursor = notes.iterator()
+        while (notesCursor.hasNext()) {
+            String entry = notesCursor.next()
             group(into, entry, here)
         }
-        for (Nd child : children) {
+        Iterator<Nd> childrenCursor = children.iterator()
+        while (childrenCursor.hasNext()) {
+            Nd child = childrenCursor.next()
             child.collectNotes(here, into)
         }
     }
 
     void collectDiagnostics(String path, Map<String, List<String>> into) {
         String here = path == null || path.isEmpty() ? Pc.orNa(label) : path + " > " + Pc.orNa(label)
-        for (String entry : diagnostics) {
+        Iterator<String> diagnosticsCursor = diagnostics.iterator()
+        while (diagnosticsCursor.hasNext()) {
+            String entry = diagnosticsCursor.next()
             group(into, entry, here)
         }
-        for (Nd child : children) {
+        Iterator<Nd> childrenCursor = children.iterator()
+        while (childrenCursor.hasNext()) {
+            Nd child = childrenCursor.next()
             child.collectDiagnostics(here, into)
         }
     }
@@ -1039,7 +1059,9 @@ class Nd {
         }
         if (!children.isEmpty()) {
             List<Map<String, Object>> kids = new ArrayList<Map<String, Object>>()
-            for (Nd child : children) {
+            Iterator<Nd> childrenCursor = children.iterator()
+            while (childrenCursor.hasNext()) {
+                Nd child = childrenCursor.next()
                 kids.add(child.toMap())
             }
             out.put("children", kids)
@@ -1087,7 +1109,9 @@ class Report {
 
     int nodeCount() {
         int total = 0
-        for (Nd node : sections) {
+        Iterator<Nd> sectionsCursor = sections.iterator()
+        while (sectionsCursor.hasNext()) {
+            Nd node = sectionsCursor.next()
             total += 1 + node.countDescendants()
         }
         return total
@@ -1095,7 +1119,9 @@ class Report {
 
     int unreadableCount() {
         int total = 0
-        for (Nd node : sections) {
+        Iterator<Nd> nodeCursor = sections.iterator()
+        while (nodeCursor.hasNext()) {
+            Nd node = nodeCursor.next()
             total += countUnreadable(node)
         }
         return total
@@ -1109,7 +1135,9 @@ class Report {
      * did not happen is the same defect as hiding ones that did. */
     private int countUnreadable(Nd node) {
         int total = Pc.UNREADABLE.equals(node.state) ? 1 : 0
-        for (Nd child : node.children) {
+        Iterator<Nd> childCursor = node.children.iterator()
+        while (childCursor.hasNext()) {
+            Nd child = childCursor.next()
             total += countUnreadable(child)
         }
         return total
@@ -1117,7 +1145,9 @@ class Report {
 
     int unlinkedCount() {
         int total = 0
-        for (Nd node : sections) {
+        Iterator<Nd> sectionsCursor = sections.iterator()
+        while (sectionsCursor.hasNext()) {
+            Nd node = sectionsCursor.next()
             total += countUnlinked(node)
         }
         return total
@@ -1125,7 +1155,9 @@ class Report {
 
     private int countUnlinked(Nd node) {
         int total = node.linkNote != null ? 1 : 0
-        for (Nd child : node.children) {
+        Iterator<Nd> childCursor = node.children.iterator()
+        while (childCursor.hasNext()) {
+            Nd child = childCursor.next()
             total += countUnlinked(child)
         }
         return total
@@ -1139,7 +1171,9 @@ class Report {
      * "a link was expected and is unavailable": a dropped repeat was never
      * unavailable. (OP-1458) */
     static void dropRepeatedLinks(Report report) {
-        for (Nd section : report.sections) {
+        Iterator<Nd> sectionCursor = report.sections.iterator()
+        while (sectionCursor.hasNext()) {
+            Nd section = sectionCursor.next()
             dropRepeatedLink(section, new ArrayList<String>())
         }
     }
@@ -1156,7 +1190,9 @@ class Report {
         if (kept != null) {
             above.add(kept)
         }
-        for (Nd child : node.children) {
+        Iterator<Nd> childCursor = node.children.iterator()
+        while (childCursor.hasNext()) {
+            Nd child = childCursor.next()
             dropRepeatedLink(child, above)
         }
         if (kept != null) {
@@ -1166,7 +1202,9 @@ class Report {
 
     Map<String, List<String>> notesByText() {
         Map<String, List<String>> out = new LinkedHashMap<String, List<String>>()
-        for (Nd node : sections) {
+        Iterator<Nd> sectionsCursor = sections.iterator()
+        while (sectionsCursor.hasNext()) {
+            Nd node = sectionsCursor.next()
             node.collectNotes("", out)
         }
         return out
@@ -1176,10 +1214,14 @@ class Report {
         Map<String, List<String>> out = new LinkedHashMap<String, List<String>>()
         /* A global diagnostic belongs to the run rather than to a node, so it carries
          * no path. The empty path is what says so. */
-        for (String entry : globalDiagnostics) {
+        Iterator<String> globalDiagnosticsCursor = globalDiagnostics.iterator()
+        while (globalDiagnosticsCursor.hasNext()) {
+            String entry = globalDiagnosticsCursor.next()
             Nd.group(out, entry, "")
         }
-        for (Nd node : sections) {
+        Iterator<Nd> sectionsCursor = sections.iterator()
+        while (sectionsCursor.hasNext()) {
+            Nd node = sectionsCursor.next()
             node.collectDiagnostics("", out)
         }
         return out
@@ -1191,7 +1233,9 @@ class Report {
      * payload still carries each note on its own node, so this loses nothing. */
     static List<String> summarise(Map<String, List<String>> grouped) {
         List<String> out = new ArrayList<String>()
-        for (Map.Entry<String, List<String>> entry : grouped.entrySet()) {
+        Iterator<Map.Entry<String, List<String>>> entryCursor = grouped.entrySet().iterator()
+        while (entryCursor.hasNext()) {
+            Map.Entry<String, List<String>> entry = entryCursor.next()
             List<String> where = entry.getValue()
             String first = where.isEmpty() ? "" : Pc.orNa(where.get(0))
             if (where.size() == 1) {
@@ -1223,7 +1267,9 @@ class Report {
         out.put("instance", instance)
         out.put(Pc.SUBJECT, subjectMap())
         List<Map<String, Object>> nodes = new ArrayList<Map<String, Object>>()
-        for (Nd node : sections) {
+        Iterator<Nd> sectionsCursor = sections.iterator()
+        while (sectionsCursor.hasNext()) {
+            Nd node = sectionsCursor.next()
             nodes.add(node.toMap())
         }
         out.put("sections", nodes)
@@ -1282,7 +1328,9 @@ class Render {
     static String csv(Report report) {
         StringBuilder out = new StringBuilder()
         out.append("path;kind;label;value;id;state;deepLink;linkNote;diagnostics\n")
-        for (Nd node : report.sections) {
+        Iterator<Nd> nodeCursor = report.sections.iterator()
+        while (nodeCursor.hasNext()) {
+            Nd node = nodeCursor.next()
             csvNode(out, node, "")
         }
         return out.toString()
@@ -1299,7 +1347,9 @@ class Render {
         out.append(Pc.csv(node.deepLink)).append(";")
         out.append(Pc.csv(node.linkNote)).append(";")
         out.append(Pc.csv(node.diagnostics.isEmpty() ? null : node.diagnostics.join(" | "))).append("\n")
-        for (Nd child : node.children) {
+        Iterator<Nd> childCursor = node.children.iterator()
+        while (childCursor.hasNext()) {
+            Nd child = childCursor.next()
             csvNode(out, child, path)
         }
     }
@@ -1347,7 +1397,9 @@ class Render {
             return ""
         }
         int total = 0
-        for (List<String> where : grouped.values()) {
+        Iterator<List<String>> whereCursor = grouped.values().iterator()
+        while (whereCursor.hasNext()) {
+            List<String> where = whereCursor.next()
             total += where.size()
         }
         StringBuilder out = new StringBuilder()
@@ -1358,7 +1410,9 @@ class Render {
         }
         out.append(".</strong> ").append(lead).append("<ul>")
         int shown = 0
-        for (Map.Entry<String, List<String>> entry : grouped.entrySet()) {
+        Iterator<Map.Entry<String, List<String>>> entryCursor = grouped.entrySet().iterator()
+        while (entryCursor.hasNext()) {
+            Map.Entry<String, List<String>> entry = entryCursor.next()
             if (shown >= MAX_CARD_ENTRIES) {
                 break
             }
@@ -1385,7 +1439,9 @@ class Render {
      * then correct rather than missing. */
     private static String pathList(List<String> where) {
         List<String> named = new ArrayList<String>()
-        for (String path : where) {
+        Iterator<String> pathCursor = where.iterator()
+        while (pathCursor.hasNext()) {
+            String path = pathCursor.next()
             if (path != null && !path.trim().isEmpty()) {
                 named.add(path)
             }
@@ -1395,7 +1451,9 @@ class Render {
         }
         StringBuilder out = new StringBuilder("<div class=\"muted\">")
         int shown = 0
-        for (String path : named) {
+        Iterator<String> namedCursor = named.iterator()
+        while (namedCursor.hasNext()) {
+            String path = namedCursor.next()
             if (shown >= MAX_CARD_PATHS) {
                 break
             }
@@ -1440,7 +1498,9 @@ class Render {
          * what a table can actually hold. */
         List<Nd> loose = new ArrayList<Nd>()
         List<Nd> branches = new ArrayList<Nd>()
-        for (Nd child : node.children) {
+        Iterator<Nd> childCursor = node.children.iterator()
+        while (childCursor.hasNext()) {
+            Nd child = childCursor.next()
             if (child.children.isEmpty() || !child.isReadable()) {
                 loose.add(child)
             } else {
@@ -1453,7 +1513,9 @@ class Render {
         if (!loose.isEmpty()) {
             out.append(subTable(loose, node.kind))
         }
-        for (Nd branch : branches) {
+        Iterator<Nd> branchesCursor = branches.iterator()
+        while (branchesCursor.hasNext()) {
+            Nd branch = branchesCursor.next()
             out.append(recordOpen(0, expandAll))
             out.append(tableHeading(branch, 0))
             emitTables(branch.children, 0, branch.kind, expandAll, out)
@@ -1489,13 +1551,17 @@ class Render {
         boolean anyLeaf = false
         boolean anyContainer = false
         boolean holdsContainer = false
-        for (Nd member : members) {
+        Iterator<Nd> membersCursor = members.iterator()
+        while (membersCursor.hasNext()) {
+            Nd member = membersCursor.next()
             if (member.children.isEmpty() || !member.isReadable()) {
                 anyLeaf = true
                 continue
             }
             anyContainer = true
-            for (Nd child : member.children) {
+            Iterator<Nd> childCursor = member.children.iterator()
+            while (childCursor.hasNext()) {
+                Nd child = childCursor.next()
                 if (!child.children.isEmpty()) {
                     holdsContainer = true
                 }
@@ -1530,7 +1596,9 @@ class Render {
          * never disappear because of where it happened to sit. They come first
          * because they are the record's own properties; the groups follow. */
         List<Nd> pooled = new ArrayList<Nd>()
-        for (Nd member : members) {
+        Iterator<Nd> memberCursor = members.iterator()
+        while (memberCursor.hasNext()) {
+            Nd member = memberCursor.next()
             if (member.children.isEmpty() || !member.isReadable()) {
                 pooled.add(member)
             }
@@ -1538,7 +1606,9 @@ class Render {
         if (!pooled.isEmpty()) {
             out.append(subTable(pooled, ownerKind))
         }
-        for (Nd member : members) {
+        Iterator<Nd> membersCursor = members.iterator()
+        while (membersCursor.hasNext()) {
+            Nd member = membersCursor.next()
             if (member.children.isEmpty() || !member.isReadable()) {
                 continue
             }
@@ -1646,11 +1716,15 @@ class Render {
     private static String tableRemarks(Nd node, boolean withDiagnostics) {
         StringBuilder out = new StringBuilder()
         if (withDiagnostics) {
-            for (String entry : node.diagnostics) {
+            Iterator<String> diagnosticsCursor = node.diagnostics.iterator()
+            while (diagnosticsCursor.hasNext()) {
+                String entry = diagnosticsCursor.next()
                 out.append("<span class=\"node-diag table-remark\">").append(Pc.html(entry)).append("</span>")
             }
         }
-        for (String entry : node.notes) {
+        Iterator<String> notesCursor = node.notes.iterator()
+        while (notesCursor.hasNext()) {
+            String entry = notesCursor.next()
             out.append("<span class=\"node-note table-remark\">").append(Pc.html(entry)).append("</span>")
         }
         return out.toString()
@@ -1668,7 +1742,9 @@ class Render {
         String parent = null
         boolean mixed = false
         boolean parentMixed = false
-        for (List<Nd> chain : chains) {
+        Iterator<List<Nd>> chainsCursor = chains.iterator()
+        while (chainsCursor.hasNext()) {
+            List<Nd> chain = chainsCursor.next()
             if (chain.size() <= level) {
                 continue
             }
@@ -1720,7 +1796,9 @@ class Render {
         if (leaf) {
             return
         }
-        for (Nd child : node.children) {
+        Iterator<Nd> childCursor = node.children.iterator()
+        while (childCursor.hasNext()) {
+            Nd child = childCursor.next()
             collectRows(child, here, chains, rows)
         }
     }
@@ -1768,15 +1846,21 @@ class Render {
             out.append(Pc.html(stateLabel(node.state))).append("</span>")
         }
         out.append("</div>")
-        for (String entry : node.diagnostics) {
+        Iterator<String> diagnosticsCursor = node.diagnostics.iterator()
+        while (diagnosticsCursor.hasNext()) {
+            String entry = diagnosticsCursor.next()
             out.append("<div class=\"node-diag\">").append(Pc.html(entry)).append("</div>")
         }
-        for (String entry : node.notes) {
+        Iterator<String> notesCursor = node.notes.iterator()
+        while (notesCursor.hasNext()) {
+            String entry = notesCursor.next()
             out.append("<div class=\"node-note\">").append(Pc.html(entry)).append("</div>")
         }
         if (hasChildren) {
             out.append("<ul class=\"tree").append(collapse ? " hidden" : "").append("\">")
-            for (Nd child : node.children) {
+            Iterator<Nd> childCursor = node.children.iterator()
+            while (childCursor.hasNext()) {
+                Nd child = childCursor.next()
                 out.append(treeNode(child, expandAll, level + 1))
             }
             out.append("</ul>")
@@ -1854,7 +1938,9 @@ class Render {
         out.append(exportCardFor(report, activeParams))
         out.append(diagnosticsCard(report))
         out.append(notesCard(report))
-        for (Nd node : report.sections) {
+        Iterator<Nd> nodeCursor = report.sections.iterator()
+        while (nodeCursor.hasNext()) {
+            Nd node = nodeCursor.next()
             out.append(section(node, expandAll))
         }
         out.append(footer(report))
@@ -1979,7 +2065,9 @@ class Render {
             }
         } else {
             out.append("<ul class=\"tree view-tree\">")
-            for (Nd child : node.children) {
+            Iterator<Nd> childCursor = node.children.iterator()
+            while (childCursor.hasNext()) {
+                Nd child = childCursor.next()
                 out.append(treeNode(child, expandAll, 1))
             }
             out.append("</ul>")
@@ -1995,14 +2083,18 @@ class Render {
     private static String subTable(List<Nd> members, String ownerKind) {
         List<Nd> rows = new ArrayList<Nd>()
         List<List<Nd>> chains = new ArrayList<List<Nd>>()
-        for (Nd member : members) {
+        Iterator<Nd> membersCursor = members.iterator()
+        while (membersCursor.hasNext()) {
+            Nd member = membersCursor.next()
             collectRows(member, new ArrayList<Nd>(), chains, rows)
         }
         if (rows.isEmpty()) {
             return ""
         }
         int depth = 0
-        for (List<Nd> chain : chains) {
+        Iterator<List<Nd>> chainCursor = chains.iterator()
+        while (chainCursor.hasNext()) {
+            List<Nd> chain = chainCursor.next()
             if (chain.size() > depth) {
                 depth = chain.size()
             }
@@ -2021,7 +2113,9 @@ class Render {
          * this table has something to put there. */
         boolean anyState = false
         boolean anyLink = false
-        for (Nd row : rows) {
+        Iterator<Nd> rowsCursor = rows.iterator()
+        while (rowsCursor.hasNext()) {
+            Nd row = rowsCursor.next()
             anyState = anyState || !row.isReadable()
             anyLink = anyLink || row.deepLink != null || row.linkNote != null
         }
@@ -3892,7 +3986,9 @@ class Cx {
         if (source == null) {
             return result
         }
-        for (Map.Entry<?, ?> entry : source.entrySet()) {
+        Iterator<?> entryCursor = source.entrySet().iterator()
+        while (entryCursor.hasNext()) {
+            Map.Entry<?, ?> entry = (Map.Entry<?, ?>) entryCursor.next()
             Object rawKey = entry.getKey()
             if (rawKey != null) {
                 result.put(rawKey.toString(), entry.getValue())
@@ -3907,7 +4003,9 @@ class Cx {
         if (!(raw instanceof List)) {
             return result
         }
-        for (Object element : (List<?>) raw) {
+        Iterator<?> rawCursor = ((List<?>) raw).iterator()
+        while (rawCursor.hasNext()) {
+            Object element = rawCursor.next()
             if (element instanceof Map) {
                 result.add(copyMap((Map<?, ?>) element))
             }
@@ -3952,7 +4050,9 @@ class Cx {
         int remaining = sizes.size()
         /* remaining counts the sizes still to serve, one per pass, so it is at
          * least 1 in every pass and the division below is always defined. */
-        for (Integer index : order) {
+        Iterator<Integer> orderCursor = order.iterator()
+        while (orderCursor.hasNext()) {
+            Integer index = orderCursor.next()
             /* Math.floorDiv, not "/". Groovy divides two ints into a BigDecimal, which
              * the static type checker rejects here and which would otherwise hand out
              * fractional rows. */
@@ -3983,7 +4083,9 @@ class Cx {
 
     static String headerRow(List<String> names) {
         StringBuilder out = new StringBuilder("<tr>")
-        for (String name : names) {
+        Iterator<String> namesCursor = names.iterator()
+        while (namesCursor.hasNext()) {
+            String name = namesCursor.next()
             out.append("<th>").append(esc(name)).append("</th>")
         }
         return out.append("</tr>").toString()
@@ -4133,7 +4235,9 @@ class Cx {
         if (!(raw instanceof List)) {
             return result
         }
-        for (Object element : (List<?>) raw) {
+        Iterator<?> elementCursor = ((List<?>) raw).iterator()
+        while (elementCursor.hasNext()) {
+            Object element = elementCursor.next()
             if (element != null) {
                 result.add(element.toString())
             }
@@ -4194,7 +4298,9 @@ class Cx {
         List<Map<String, Object>> kept = new ArrayList<Map<String, Object>>()
         /* A section never flattens to nothing: a node without children is a row
          * itself, and a node with children yields the rows of each of them. */
-        for (Map<String, Object> section : sections) {
+        Iterator<Map<String, Object>> sectionsCursor = sections.iterator()
+        while (sectionsCursor.hasNext()) {
+            Map<String, Object> section = sectionsCursor.next()
             List<Map<String, Object>> sectionRows = flattenSection(section)
             grouped.add(sectionRows)
             kept.add(section)
@@ -4205,7 +4311,9 @@ class Cx {
         makePathsUnique(rows)
 
         List<Integer> sizes = new ArrayList<Integer>()
-        for (List<Map<String, Object>> sectionRows : grouped) {
+        Iterator<List<Map<String, Object>>> groupedCursor = grouped.iterator()
+        while (groupedCursor.hasNext()) {
+            List<Map<String, Object>> sectionRows = groupedCursor.next()
             sizes.add(Integer.valueOf(sectionRows.size()))
         }
         List<Integer> allowance = shareBudget(sizes, MAX_ROWS)
@@ -4271,7 +4379,9 @@ class Cx {
          * are not this export's to discard. */
         List<String> orphans = new ArrayList<String>()
         if (read != null) {
-            for (Map.Entry<String, String> entry : read.remarks.entrySet()) {
+            Iterator<Map.Entry<String, String>> entryCursor = read.remarks.entrySet().iterator()
+            while (entryCursor.hasNext()) {
+                Map.Entry<String, String> entry = entryCursor.next()
                 if (!used.contains(entry.getKey())) {
                     orphans.add(entry.getKey())
                 }
@@ -4287,7 +4397,9 @@ class Cx {
                 Pc.plural(orphans.size(), "remark") + ")"))
             out.append("<table><tbody>")
             out.append(headerRow([COL_PATH, COL_REMARK]))
-            for (String key : orphans) {
+            Iterator<String> orphansCursor = orphans.iterator()
+            while (orphansCursor.hasNext()) {
+                String key = orphansCursor.next()
                 out.append("<tr>").append(cell(esc(key)))
                 out.append(cell(read.remarks.get(key))).append("</tr>")
             }
@@ -4302,7 +4414,9 @@ class Cx {
             out.append("the configuration itself.</p>")
             out.append(expandOpen("Observations (" + Pc.plural(notes.size(), "note") + ")"))
             out.append("<ul>")
-            for (String entry : notes) {
+            Iterator<String> notesCursor = notes.iterator()
+            while (notesCursor.hasNext()) {
+                String entry = notesCursor.next()
                 out.append("<li>").append(esc(entry)).append("</li>")
             }
             out.append("</ul>")
@@ -4315,7 +4429,9 @@ class Cx {
             out.append("<p>Each entry is a read that failed. It is not an absence of configuration.</p>")
             out.append(expandOpen("Suppressed reads (" + Pc.plural(diagnostics.size(), "failed read") + ")"))
             out.append("<ul>")
-            for (String entry : diagnostics) {
+            Iterator<String> diagnosticsCursor = diagnostics.iterator()
+            while (diagnosticsCursor.hasNext()) {
+                String entry = diagnosticsCursor.next()
                 out.append("<li>").append(esc(entry)).append("</li>")
             }
             out.append("</ul>")
@@ -4339,7 +4455,9 @@ class Cx {
      * an endpoint carry level labels too, suffixLevels moves the ordinal there. */
     static void makePathsUnique(List<Map<String, Object>> rows) {
         Map<String, Integer> seen = new LinkedHashMap<String, Integer>()
-        for (Map<String, Object> row : rows) {
+        Iterator<Map<String, Object>> rowsCursor = rows.iterator()
+        while (rowsCursor.hasNext()) {
+            Map<String, Object> row = rowsCursor.next()
             String path = str(row, "path", "")
             Integer count = seen.get(path)
             if (count == null) {
@@ -4839,7 +4957,11 @@ class ConfigOverview {
     static List<Map<String, String>> exported(String body, String product, String space) {
         Map<String, Object> model = read(body, product, space)
         List<Map<String, String>> identities = []
-        for (List<String> row : (List<List<String>>) model.rows) { identities.add(rowIdentity(row, product, space)) }
+        Iterator<List<String>> rowCursor = ((List<List<String>>) model.rows).iterator()
+        while (rowCursor.hasNext()) {
+            List<String> row = rowCursor.next()
+            identities.add(rowIdentity(row, product, space))
+        }
         identities
     }
     static String link(String title, String space, String label, String sectionAnchor) {
@@ -4867,7 +4989,9 @@ class ConfigOverview {
         }
         if (found.size() > 1) { throw new IllegalArgumentException('Export name and page ID match different overview rows.') }
         List<String> row = [anchor(prefix(product) + 'row-' + pageId) + link(title, space, label, null)]
-        for (Map<String, String> column : columns) {
+        Iterator<Map<String, String>> columnsCursor = columns.iterator()
+        while (columnsCursor.hasNext()) {
+            Map<String, String> column = columnsCursor.next()
             Map<String, String> section = byKey.get(column.key)
             row.add(section == null ? '' : link(title, space, section.label + ' (' + section.count + ')', section.anchor))
         }
@@ -4924,7 +5048,9 @@ class ConfigOverview {
         if (label == 'unknown') { throw new IllegalArgumentException('The ' + noun + ' name is not on the page.') }
         List<Map<String, String>> sections = []
         Set<String> keys = [] as Set
-        for (Map<String, Object> mark : matches(body, 'cfcon-config-section-[A-Za-z0-9_-]+')) {
+        Iterator<Map<String, Object>> markCursor = matches(body, 'cfcon-config-section-[A-Za-z0-9_-]+').iterator()
+        while (markCursor.hasNext()) {
+            Map<String, Object> mark = markCursor.next()
             String name = (String) mark.name
             def heading = SECTION_EXPAND.matcher(body)
             heading.region(mark.end as int, body.length())
@@ -4946,14 +5072,18 @@ class ConfigOverview {
         String merged = body
         List<Map<String, Object>> results = []
         int added = 0
-        for (Map<String, Object> entry : entries) {
+        Iterator<Map<String, Object>> entriesCursor = entries.iterator()
+        while (entriesCursor.hasNext()) {
+            Map<String, Object> entry = entriesCursor.next()
             String id = (String) entry.get('id')
             String title = (String) entry.get('title')
             Map<String, Object> result = [pageId: id, title: title, result: 'skipped', reason: null]
             results.add(result)
             boolean present = false
             String claimed = null
-            for (List<String> row : (List<List<String>>) read(merged, product, space).rows) {
+            Iterator<List<String>> rowCursor = ((List<List<String>>) read(merged, product, space).rows).iterator()
+            while (rowCursor.hasNext()) {
+                List<String> row = rowCursor.next()
                 Map<String, String> identity = rowIdentity(row, product, space)
                 if (identity.id == id) { present = true }
                 else if (identity.space.equalsIgnoreCase(space) && identity.title.equalsIgnoreCase(title)) { claimed = identity.id }
@@ -5063,20 +5193,26 @@ class OverviewExport {
     }
     static List<Map<String, Object>> untouched(List<Map<String, Object>> entries, String reason) {
         List<Map<String, Object>> results = []
-        for (Map<String, Object> entry : entries) {
+        Iterator<Map<String, Object>> entriesCursor = entries.iterator()
+        while (entriesCursor.hasNext()) {
+            Map<String, Object> entry = entriesCursor.next()
             results.add([pageId: entry.get('id'), title: entry.get('title'), result: 'skipped', reason: reason] as Map<String, Object>)
         }
         results
     }
     static void mark(List<Map<String, Object>> results, String from, String to, String reason) {
-        for (Map<String, Object> result : results) {
+        Iterator<Map<String, Object>> resultsCursor = results.iterator()
+        while (resultsCursor.hasNext()) {
+            Map<String, Object> result = resultsCursor.next()
             if (result.get('result') == from) { result.put('result', to); result.put('reason', reason) }
         }
     }
     /* Per-result totals for the endpoint response; a result value nobody counted would vanish from the summary. */
     static Map<String, Integer> counts(List<Map<String, Object>> pages) {
         Map<String, Integer> totals = [added: 0, present: 0, skipped: 0, unread: 0, unconfirmed: 0]
-        for (Map<String, Object> page : pages) {
+        Iterator<Map<String, Object>> pagesCursor = pages.iterator()
+        while (pagesCursor.hasNext()) {
+            Map<String, Object> page = pagesCursor.next()
             String result = String.valueOf(page.get('result'))
             totals.put(result, (totals.get(result) ?: 0) + 1)
         }
@@ -5159,7 +5295,13 @@ class MinimalReport {
         Object content = entry.get('value')
         if (content instanceof Collection) {
             List<String> parts = []
-            for (Object part : (Collection) content) { if (part != null && !String.valueOf(part).trim().isEmpty()) { parts.add(String.valueOf(part).trim()) } }
+            Iterator<?> contentCursor = ((Collection) content).iterator()
+            while (contentCursor.hasNext()) {
+                Object part = contentCursor.next()
+                if (part != null && !String.valueOf(part).trim().isEmpty()) {
+                    parts.add(String.valueOf(part).trim())
+                }
+            }
             return parts.join(', ')
         }
         content == null ? '' : String.valueOf(content).trim()
@@ -5224,7 +5366,9 @@ class MinimalReport {
                 if (ids.put(id, Integer.valueOf(i)) != null) { throw new IllegalArgumentException('The generated column ' + id + ' appears twice.') }
             }
         }
-        for (List<String> column : columns(product)) {
+        Iterator<List<String>> columnCursor = columns(product).iterator()
+        while (columnCursor.hasNext()) {
+            List<String> column = columnCursor.next()
             if (!ids.containsKey(column.get(0))) {
                 throw new IllegalArgumentException('The generated column "' + column.get(1) + '" is missing from the minimal table. Restore it; nothing is written.')
             }
@@ -5251,7 +5395,9 @@ class MinimalReport {
     static List<String> requestedKeys(Object raw) {
         List<String> keys = new ArrayList<String>()
         if (raw instanceof List) {
-            for (Object rawKey : (List) raw) {
+            Iterator<?> rawCursor = ((List) raw).iterator()
+            while (rawCursor.hasNext()) {
+                Object rawKey = rawCursor.next()
                 String key = Pc.text(rawKey)
                 if (key != null && !keys.contains(key)) {
                     keys.add(key)
@@ -5300,7 +5446,11 @@ class MinimalReport {
         List<String> found = []
         if (model.header == null) { return found }
         int keyColumn = ((Map<String, Integer>) model.ids).get('key').intValue()
-        for (List<String> row : (List<List<String>>) model.rows) { found.add(rowKey(row.get(keyColumn), product)) }
+        Iterator<List<String>> rowCursor = ((List<List<String>>) model.rows).iterator()
+        while (rowCursor.hasNext()) {
+            List<String> row = rowCursor.next()
+            found.add(rowKey(row.get(keyColumn), product))
+        }
         found
     }
 
@@ -5315,17 +5465,29 @@ class MinimalReport {
         if (header == null) {
             header = []
             ids = new LinkedHashMap<String, Integer>()
-            for (List<String> column : columns(product)) {
+            Iterator<List<String>> columnCursor = columns(product).iterator()
+            while (columnCursor.hasNext()) {
+                List<String> column = columnCursor.next()
                 ids.put(column.get(0), Integer.valueOf(header.size()))
                 header.add(ConfigOverview.anchor(prefix(product) + 'col-' + column.get(0)) + Cx.esc(column.get(1)))
             }
-            for (String topic : DEFAULT_TOPICS) { header.add(Cx.esc(topic)) }
+            Iterator<String> topicCursor = DEFAULT_TOPICS.iterator()
+            while (topicCursor.hasNext()) {
+                String topic = topicCursor.next()
+                header.add(Cx.esc(topic))
+            }
         }
         int keyColumn = ids.get('key').intValue()
         Map<String, List<String>> byKey = new HashMap<String, List<String>>()
-        for (List<String> row : rows) { byKey.put(rowKey(row.get(keyColumn), product), row) }
+        Iterator<List<String>> rowsCursor = rows.iterator()
+        while (rowsCursor.hasNext()) {
+            List<String> row = rowsCursor.next()
+            byKey.put(rowKey(row.get(keyColumn), product), row)
+        }
         List<List<String>> added = []
-        for (Map<String, Object> item : items) {
+        Iterator<Map<String, Object>> itemsCursor = items.iterator()
+        while (itemsCursor.hasNext()) {
+            Map<String, Object> item = itemsCursor.next()
             String key = shown(item.get('key'))
             if (key.isEmpty()) { throw new IllegalArgumentException('An item without a key cannot be written.') }
             List<String> row = byKey.get(key)
@@ -5335,25 +5497,39 @@ class MinimalReport {
                 byKey.put(key, row)
                 added.add(row)
             }
-            for (List<String> column : columns(product)) {
+            Iterator<List<String>> columnCursor = columns(product).iterator()
+            while (columnCursor.hasNext()) {
+                List<String> column = columnCursor.next()
                 row.set(ids.get(column.get(0)).intValue(), generated(product, baseUrl, column.get(0), item))
             }
         }
         added.sort { List<String> left, List<String> right -> rowKey(left.get(keyColumn), product).compareToIgnoreCase(rowKey(right.get(keyColumn), product)) }
         rows.addAll(added)
         if (existingKeys != null) {
-            for (List<String> row : rows) {
+            Iterator<List<String>> statusRowCursor = rows.iterator()
+            while (statusRowCursor.hasNext()) {
+                List<String> row = statusRowCursor.next()
                 String clean = GONE_MARK.matcher(row.get(keyColumn)).replaceAll('')
                 row.set(keyColumn, existingKeys.contains(rowKey(clean, product)) ? clean : clean + ' ' + GONE_LOZENGE)
             }
         }
         StringBuilder out = new StringBuilder(model.before.toString())
         out.append(marker(product, 'start')).append('<p>').append(Cx.esc(NOTE)).append('</p><table><tbody><tr>')
-        for (String heading : header) { out.append('<th>').append(heading).append('</th>') }
+        Iterator<String> headerCursor = header.iterator()
+        while (headerCursor.hasNext()) {
+            String heading = headerCursor.next()
+            out.append('<th>').append(heading).append('</th>')
+        }
         out.append('</tr>')
-        for (List<String> row : rows) {
+        Iterator<List<String>> outputRowCursor = rows.iterator()
+        while (outputRowCursor.hasNext()) {
+            List<String> row = outputRowCursor.next()
             out.append('<tr>')
-            for (String value : row) { out.append('<td>').append(value).append('</td>') }
+            Iterator<String> valueCursor = row.iterator()
+            while (valueCursor.hasNext()) {
+                String value = valueCursor.next()
+                out.append('<td>').append(value).append('</td>')
+            }
             out.append('</tr>')
         }
         out.append('</tbody></table>').append(marker(product, 'end')).append(model.after).toString()
@@ -5364,18 +5540,30 @@ class MinimalReport {
         Map<String, Object> model = read(body, product)
         List<String> missing = []
         if (model.header == null) {
-            for (Map<String, Object> item : items) { missing.add(shown(item.get('key'))) }
+            Iterator<Map<String, Object>> itemCursor = items.iterator()
+            while (itemCursor.hasNext()) {
+                Map<String, Object> item = itemCursor.next()
+                missing.add(shown(item.get('key')))
+            }
             return missing
         }
         Map<String, Integer> ids = (Map<String, Integer>) model.ids
         int keyColumn = ids.get('key').intValue()
         Map<String, List<String>> byKey = new HashMap<String, List<String>>()
-        for (List<String> row : (List<List<String>>) model.rows) { byKey.put(rowKey(row.get(keyColumn), product), row) }
-        for (Map<String, Object> item : items) {
+        Iterator<List<String>> rowCursor = ((List<List<String>>) model.rows).iterator()
+        while (rowCursor.hasNext()) {
+            List<String> row = rowCursor.next()
+            byKey.put(rowKey(row.get(keyColumn), product), row)
+        }
+        Iterator<Map<String, Object>> itemsCursor = items.iterator()
+        while (itemsCursor.hasNext()) {
+            Map<String, Object> item = itemsCursor.next()
             String key = shown(item.get('key'))
             List<String> row = byKey.get(key)
             boolean same = row != null
-            for (List<String> column : columns(product)) {
+            Iterator<List<String>> columnCursor = columns(product).iterator()
+            while (columnCursor.hasNext()) {
+                List<String> column = columnCursor.next()
                 if (!same) { break }
                 same = ConfigOverview.text(row.get(ids.get(column.get(0)).intValue())) == ConfigOverview.text(generated(product, null, column.get(0), item))
             }
@@ -5419,12 +5607,20 @@ class MinimalReport {
     static String csv(String product, List<Map<String, Object>> rows) {
         StringBuilder out = new StringBuilder()
         List<String> header = new ArrayList<String>()
-        for (List<String> column : columns(product)) { header.add(Pc.csv(column.get(1))) }
+        Iterator<List<String>> columnCursor = columns(product).iterator()
+        while (columnCursor.hasNext()) {
+            List<String> column = columnCursor.next()
+            header.add(Pc.csv(column.get(1)))
+        }
         out.append(header.join(";")).append("\n")
-        for (Map<String, Object> row : rows) {
+        Iterator<Map<String, Object>> rowsCursor = rows.iterator()
+        while (rowsCursor.hasNext()) {
+            Map<String, Object> row = rowsCursor.next()
             Map<String, Object> values = Cx.sub(row, "minimal")
             List<String> cells = new ArrayList<String>()
-            for (List<String> column : columns(product)) {
+            Iterator<List<String>> cellColumnCursor = columns(product).iterator()
+            while (cellColumnCursor.hasNext()) {
+                List<String> column = cellColumnCursor.next()
                 cells.add(Pc.csv(Cx.plainText(cell(product, null, column.get(0), values.get(column.get(0))))))
             }
             out.append(cells.join(";")).append("\n")
@@ -5443,12 +5639,20 @@ class MinimalReport {
         out.append("<h1>").append(Pc.html(heading)).append("</h1>\n<p>Generated ").append(Pc.html(generatedAt))
         out.append(" by the minimal report v").append(Pc.html(Pc.VERSION)).append(". A value marked * is a lower bound.</p>\n")
         out.append("<table><thead><tr>")
-        for (List<String> column : columns(product)) { out.append("<th>").append(Pc.html(column.get(1))).append("</th>") }
+        Iterator<List<String>> columnCursor = columns(product).iterator()
+        while (columnCursor.hasNext()) {
+            List<String> column = columnCursor.next()
+            out.append("<th>").append(Pc.html(column.get(1))).append("</th>")
+        }
         out.append("</tr></thead><tbody>\n")
-        for (Map<String, Object> row : rows) {
+        Iterator<Map<String, Object>> rowsCursor = rows.iterator()
+        while (rowsCursor.hasNext()) {
+            Map<String, Object> row = rowsCursor.next()
             Map<String, Object> values = Cx.sub(row, "minimal")
             out.append("<tr>")
-            for (List<String> column : columns(product)) {
+            Iterator<List<String>> cellColumnCursor = columns(product).iterator()
+            while (cellColumnCursor.hasNext()) {
+                List<String> column = cellColumnCursor.next()
                 out.append("<td>").append(cell(product, baseUrl, column.get(0), values.get(column.get(0)))).append("</td>")
             }
             out.append("</tr>\n")
@@ -5553,7 +5757,9 @@ class ExportLog {
     static Map<String, Object> open(List<ClassLoader> loaders, Closure locate) {
         Class factoryType = null
         List<String> misses = new ArrayList<String>()
-        for (ClassLoader loader : loaders) {
+        Iterator<ClassLoader> loadersCursor = loaders.iterator()
+        while (loadersCursor.hasNext()) {
+            ClassLoader loader = loadersCursor.next()
             if (loader == null) { continue }
             try {
                 factoryType = Class.forName(FACTORY, true, loader)
@@ -5594,7 +5800,9 @@ class ExportLog {
         out.put('key', itemKey)
         out.put('exportedAt', exportedAt)
         out.put('by', by)
-        for (String field : ['target', 'spaceKey', 'pageId', 'title', 'parentPageId', 'parentTitle']) {
+        Iterator<String> fieldCursor = (['target', 'spaceKey', 'pageId', 'title', 'parentPageId', 'parentTitle']).iterator()
+        while (fieldCursor.hasNext()) {
+            String field = fieldCursor.next()
             Object value = target.get(field)
             out.put(field, value == null ? null : value.toString())
         }
@@ -5645,7 +5853,9 @@ class ExportLog {
     static Map<String, Object> read(Object settings, String product, List<String> itemKeys) {
         Map<String, Map<String, Object>> entries = new LinkedHashMap<String, Map<String, Object>>()
         List<String> failures = new ArrayList<String>()
-        for (String itemKey : itemKeys) {
+        Iterator<String> itemKeysCursor = itemKeys.iterator()
+        while (itemKeysCursor.hasNext()) {
+            String itemKey = itemKeysCursor.next()
             if (itemKey == null) { continue }
             try {
                 Map<String, Object> found = decode(InvokerHelper.invokeMethod(settings, 'get', settingsKey(product, itemKey)), product, itemKey)

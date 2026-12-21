@@ -34,7 +34,9 @@ class Http {
         }
         builder = Pc.duckAll(builder, "type", [contentType] as Object[])
         if (headers != null) {
-            for (Map.Entry<String, String> header : headers.entrySet()) {
+            Iterator<Map.Entry<String, String>> headerCursor = headers.entrySet().iterator()
+            while (headerCursor.hasNext()) {
+                Map.Entry<String, String> header = headerCursor.next()
                 builder = Pc.duckAll(builder, "header",
                     [header.getKey(), header.getValue()] as Object[])
             }

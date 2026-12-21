@@ -106,7 +106,9 @@ class Nd {
 
     Nd addAll(Collection<Nd> items) {
         if (items != null) {
-            for (Nd item : items) {
+            Iterator<Nd> itemsCursor = items.iterator()
+            while (itemsCursor.hasNext()) {
+                Nd item = itemsCursor.next()
                 add(item)
             }
         }
@@ -156,14 +158,18 @@ class Nd {
         if (wanted.equals(kind)) {
             found.add(id == null ? label : id)
         }
-        for (Nd child : children) {
+        Iterator<Nd> childrenCursor = children.iterator()
+        while (childrenCursor.hasNext()) {
+            Nd child = childrenCursor.next()
             child.collectIds(wanted, found)
         }
     }
 
     int countDescendants() {
         int total = children.size()
-        for (Nd child : children) {
+        Iterator<Nd> childCursor = children.iterator()
+        while (childCursor.hasNext()) {
+            Nd child = childCursor.next()
             total += child.countDescendants()
         }
         return total
@@ -178,20 +184,28 @@ class Nd {
      * the note itself still sits on its own node in the tree. */
     void collectNotes(String path, Map<String, List<String>> into) {
         String here = path == null || path.isEmpty() ? Pc.orNa(label) : path + " > " + Pc.orNa(label)
-        for (String entry : notes) {
+        Iterator<String> notesCursor = notes.iterator()
+        while (notesCursor.hasNext()) {
+            String entry = notesCursor.next()
             group(into, entry, here)
         }
-        for (Nd child : children) {
+        Iterator<Nd> childrenCursor = children.iterator()
+        while (childrenCursor.hasNext()) {
+            Nd child = childrenCursor.next()
             child.collectNotes(here, into)
         }
     }
 
     void collectDiagnostics(String path, Map<String, List<String>> into) {
         String here = path == null || path.isEmpty() ? Pc.orNa(label) : path + " > " + Pc.orNa(label)
-        for (String entry : diagnostics) {
+        Iterator<String> diagnosticsCursor = diagnostics.iterator()
+        while (diagnosticsCursor.hasNext()) {
+            String entry = diagnosticsCursor.next()
             group(into, entry, here)
         }
-        for (Nd child : children) {
+        Iterator<Nd> childrenCursor = children.iterator()
+        while (childrenCursor.hasNext()) {
+            Nd child = childrenCursor.next()
             child.collectDiagnostics(here, into)
         }
     }
@@ -233,7 +247,9 @@ class Nd {
         }
         if (!children.isEmpty()) {
             List<Map<String, Object>> kids = new ArrayList<Map<String, Object>>()
-            for (Nd child : children) {
+            Iterator<Nd> childrenCursor = children.iterator()
+            while (childrenCursor.hasNext()) {
+                Nd child = childrenCursor.next()
                 kids.add(child.toMap())
             }
             out.put("children", kids)

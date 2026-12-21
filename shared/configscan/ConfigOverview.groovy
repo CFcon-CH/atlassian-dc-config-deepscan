@@ -132,7 +132,11 @@ class ConfigOverview {
     static List<Map<String, String>> exported(String body, String product, String space) {
         Map<String, Object> model = read(body, product, space)
         List<Map<String, String>> identities = []
-        for (List<String> row : (List<List<String>>) model.rows) { identities.add(rowIdentity(row, product, space)) }
+        Iterator<List<String>> rowCursor = ((List<List<String>>) model.rows).iterator()
+        while (rowCursor.hasNext()) {
+            List<String> row = rowCursor.next()
+            identities.add(rowIdentity(row, product, space))
+        }
         identities
     }
     static String link(String title, String space, String label, String sectionAnchor) {
@@ -160,7 +164,9 @@ class ConfigOverview {
         }
         if (found.size() > 1) { throw new IllegalArgumentException('Export name and page ID match different overview rows.') }
         List<String> row = [anchor(prefix(product) + 'row-' + pageId) + link(title, space, label, null)]
-        for (Map<String, String> column : columns) {
+        Iterator<Map<String, String>> columnsCursor = columns.iterator()
+        while (columnsCursor.hasNext()) {
+            Map<String, String> column = columnsCursor.next()
             Map<String, String> section = byKey.get(column.key)
             row.add(section == null ? '' : link(title, space, section.label + ' (' + section.count + ')', section.anchor))
         }
@@ -217,7 +223,9 @@ class ConfigOverview {
         if (label == 'unknown') { throw new IllegalArgumentException('The ' + noun + ' name is not on the page.') }
         List<Map<String, String>> sections = []
         Set<String> keys = [] as Set
-        for (Map<String, Object> mark : matches(body, 'cfcon-config-section-[A-Za-z0-9_-]+')) {
+        Iterator<Map<String, Object>> markCursor = matches(body, 'cfcon-config-section-[A-Za-z0-9_-]+').iterator()
+        while (markCursor.hasNext()) {
+            Map<String, Object> mark = markCursor.next()
             String name = (String) mark.name
             def heading = SECTION_EXPAND.matcher(body)
             heading.region(mark.end as int, body.length())
@@ -239,14 +247,18 @@ class ConfigOverview {
         String merged = body
         List<Map<String, Object>> results = []
         int added = 0
-        for (Map<String, Object> entry : entries) {
+        Iterator<Map<String, Object>> entriesCursor = entries.iterator()
+        while (entriesCursor.hasNext()) {
+            Map<String, Object> entry = entriesCursor.next()
             String id = (String) entry.get('id')
             String title = (String) entry.get('title')
             Map<String, Object> result = [pageId: id, title: title, result: 'skipped', reason: null]
             results.add(result)
             boolean present = false
             String claimed = null
-            for (List<String> row : (List<List<String>>) read(merged, product, space).rows) {
+            Iterator<List<String>> rowCursor = ((List<List<String>>) read(merged, product, space).rows).iterator()
+            while (rowCursor.hasNext()) {
+                List<String> row = rowCursor.next()
                 Map<String, String> identity = rowIdentity(row, product, space)
                 if (identity.id == id) { present = true }
                 else if (identity.space.equalsIgnoreCase(space) && identity.title.equalsIgnoreCase(title)) { claimed = identity.id }

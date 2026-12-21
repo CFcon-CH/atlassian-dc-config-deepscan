@@ -158,7 +158,9 @@ class SalReadOnly {
     static Set<String> columns(java.sql.Connection connection, String table) {
         Set<String> present = new LinkedHashSet<String>()
         java.sql.DatabaseMetaData meta = connection.getMetaData()
-        for (String candidate : [table.toLowerCase(Locale.ROOT), table.toUpperCase(Locale.ROOT)]) {
+        Iterator<String> candidateCursor = ([table.toLowerCase(Locale.ROOT), table.toUpperCase(Locale.ROOT)]).iterator()
+        while (candidateCursor.hasNext()) {
+            String candidate = candidateCursor.next()
             java.sql.ResultSet listed = meta.getColumns(null, null, candidate, null)
             try {
                 while (listed.next()) {
@@ -180,7 +182,9 @@ class SalReadOnly {
     /* The required columns the catalogue does not list, in the order asked. */
     static List<String> missing(Set<String> present, List<String> required) {
         List<String> out = new ArrayList<String>()
-        for (String column : required) {
+        Iterator<String> requiredCursor = required.iterator()
+        while (requiredCursor.hasNext()) {
+            String column = requiredCursor.next()
             if (!present.contains(column.toLowerCase(Locale.ROOT))) {
                 out.add(column)
             }

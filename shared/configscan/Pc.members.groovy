@@ -201,9 +201,8 @@ class Pc {
             }
             word.append(c)
         }
-        if (word.length() > 0) {
-            words.add(word.toString())
-        }
+        // text() supplies either null or a non-empty value; every turn appends c.
+        words.add(word.toString())
         return words
     }
 

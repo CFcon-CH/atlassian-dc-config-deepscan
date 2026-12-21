@@ -20,7 +20,9 @@ class Render {
     static String csv(Report report) {
         StringBuilder out = new StringBuilder()
         out.append("path;kind;label;value;id;state;deepLink;linkNote;diagnostics\n")
-        for (Nd node : report.sections) {
+        Iterator<Nd> nodeCursor = report.sections.iterator()
+        while (nodeCursor.hasNext()) {
+            Nd node = nodeCursor.next()
             csvNode(out, node, "")
         }
         return out.toString()
@@ -37,7 +39,9 @@ class Render {
         out.append(Pc.csv(node.deepLink)).append(";")
         out.append(Pc.csv(node.linkNote)).append(";")
         out.append(Pc.csv(node.diagnostics.isEmpty() ? null : node.diagnostics.join(" | "))).append("\n")
-        for (Nd child : node.children) {
+        Iterator<Nd> childCursor = node.children.iterator()
+        while (childCursor.hasNext()) {
+            Nd child = childCursor.next()
             csvNode(out, child, path)
         }
     }
@@ -85,7 +89,9 @@ class Render {
             return ""
         }
         int total = 0
-        for (List<String> where : grouped.values()) {
+        Iterator<List<String>> whereCursor = grouped.values().iterator()
+        while (whereCursor.hasNext()) {
+            List<String> where = whereCursor.next()
             total += where.size()
         }
         StringBuilder out = new StringBuilder()
@@ -96,7 +102,9 @@ class Render {
         }
         out.append(".</strong> ").append(lead).append("<ul>")
         int shown = 0
-        for (Map.Entry<String, List<String>> entry : grouped.entrySet()) {
+        Iterator<Map.Entry<String, List<String>>> entryCursor = grouped.entrySet().iterator()
+        while (entryCursor.hasNext()) {
+            Map.Entry<String, List<String>> entry = entryCursor.next()
             if (shown >= MAX_CARD_ENTRIES) {
                 break
             }
@@ -123,7 +131,9 @@ class Render {
      * then correct rather than missing. */
     private static String pathList(List<String> where) {
         List<String> named = new ArrayList<String>()
-        for (String path : where) {
+        Iterator<String> pathCursor = where.iterator()
+        while (pathCursor.hasNext()) {
+            String path = pathCursor.next()
             if (path != null && !path.trim().isEmpty()) {
                 named.add(path)
             }
@@ -133,7 +143,9 @@ class Render {
         }
         StringBuilder out = new StringBuilder("<div class=\"muted\">")
         int shown = 0
-        for (String path : named) {
+        Iterator<String> namedCursor = named.iterator()
+        while (namedCursor.hasNext()) {
+            String path = namedCursor.next()
             if (shown >= MAX_CARD_PATHS) {
                 break
             }
@@ -178,7 +190,9 @@ class Render {
          * what a table can actually hold. */
         List<Nd> loose = new ArrayList<Nd>()
         List<Nd> branches = new ArrayList<Nd>()
-        for (Nd child : node.children) {
+        Iterator<Nd> childCursor = node.children.iterator()
+        while (childCursor.hasNext()) {
+            Nd child = childCursor.next()
             if (child.children.isEmpty() || !child.isReadable()) {
                 loose.add(child)
             } else {
@@ -191,7 +205,9 @@ class Render {
         if (!loose.isEmpty()) {
             out.append(subTable(loose, node.kind))
         }
-        for (Nd branch : branches) {
+        Iterator<Nd> branchesCursor = branches.iterator()
+        while (branchesCursor.hasNext()) {
+            Nd branch = branchesCursor.next()
             out.append(recordOpen(0, expandAll))
             out.append(tableHeading(branch, 0))
             emitTables(branch.children, 0, branch.kind, expandAll, out)
@@ -227,13 +243,17 @@ class Render {
         boolean anyLeaf = false
         boolean anyContainer = false
         boolean holdsContainer = false
-        for (Nd member : members) {
+        Iterator<Nd> membersCursor = members.iterator()
+        while (membersCursor.hasNext()) {
+            Nd member = membersCursor.next()
             if (member.children.isEmpty() || !member.isReadable()) {
                 anyLeaf = true
                 continue
             }
             anyContainer = true
-            for (Nd child : member.children) {
+            Iterator<Nd> childCursor = member.children.iterator()
+            while (childCursor.hasNext()) {
+                Nd child = childCursor.next()
                 if (!child.children.isEmpty()) {
                     holdsContainer = true
                 }
@@ -268,7 +288,9 @@ class Render {
          * never disappear because of where it happened to sit. They come first
          * because they are the record's own properties; the groups follow. */
         List<Nd> pooled = new ArrayList<Nd>()
-        for (Nd member : members) {
+        Iterator<Nd> memberCursor = members.iterator()
+        while (memberCursor.hasNext()) {
+            Nd member = memberCursor.next()
             if (member.children.isEmpty() || !member.isReadable()) {
                 pooled.add(member)
             }
@@ -276,7 +298,9 @@ class Render {
         if (!pooled.isEmpty()) {
             out.append(subTable(pooled, ownerKind))
         }
-        for (Nd member : members) {
+        Iterator<Nd> membersCursor = members.iterator()
+        while (membersCursor.hasNext()) {
+            Nd member = membersCursor.next()
             if (member.children.isEmpty() || !member.isReadable()) {
                 continue
             }
@@ -384,11 +408,15 @@ class Render {
     private static String tableRemarks(Nd node, boolean withDiagnostics) {
         StringBuilder out = new StringBuilder()
         if (withDiagnostics) {
-            for (String entry : node.diagnostics) {
+            Iterator<String> diagnosticsCursor = node.diagnostics.iterator()
+            while (diagnosticsCursor.hasNext()) {
+                String entry = diagnosticsCursor.next()
                 out.append("<span class=\"node-diag table-remark\">").append(Pc.html(entry)).append("</span>")
             }
         }
-        for (String entry : node.notes) {
+        Iterator<String> notesCursor = node.notes.iterator()
+        while (notesCursor.hasNext()) {
+            String entry = notesCursor.next()
             out.append("<span class=\"node-note table-remark\">").append(Pc.html(entry)).append("</span>")
         }
         return out.toString()
@@ -406,7 +434,9 @@ class Render {
         String parent = null
         boolean mixed = false
         boolean parentMixed = false
-        for (List<Nd> chain : chains) {
+        Iterator<List<Nd>> chainsCursor = chains.iterator()
+        while (chainsCursor.hasNext()) {
+            List<Nd> chain = chainsCursor.next()
             if (chain.size() <= level) {
                 continue
             }
@@ -458,7 +488,9 @@ class Render {
         if (leaf) {
             return
         }
-        for (Nd child : node.children) {
+        Iterator<Nd> childCursor = node.children.iterator()
+        while (childCursor.hasNext()) {
+            Nd child = childCursor.next()
             collectRows(child, here, chains, rows)
         }
     }
@@ -506,15 +538,21 @@ class Render {
             out.append(Pc.html(stateLabel(node.state))).append("</span>")
         }
         out.append("</div>")
-        for (String entry : node.diagnostics) {
+        Iterator<String> diagnosticsCursor = node.diagnostics.iterator()
+        while (diagnosticsCursor.hasNext()) {
+            String entry = diagnosticsCursor.next()
             out.append("<div class=\"node-diag\">").append(Pc.html(entry)).append("</div>")
         }
-        for (String entry : node.notes) {
+        Iterator<String> notesCursor = node.notes.iterator()
+        while (notesCursor.hasNext()) {
+            String entry = notesCursor.next()
             out.append("<div class=\"node-note\">").append(Pc.html(entry)).append("</div>")
         }
         if (hasChildren) {
             out.append("<ul class=\"tree").append(collapse ? " hidden" : "").append("\">")
-            for (Nd child : node.children) {
+            Iterator<Nd> childCursor = node.children.iterator()
+            while (childCursor.hasNext()) {
+                Nd child = childCursor.next()
                 out.append(treeNode(child, expandAll, level + 1))
             }
             out.append("</ul>")
@@ -592,7 +630,9 @@ class Render {
         out.append(exportCardFor(report, activeParams))
         out.append(diagnosticsCard(report))
         out.append(notesCard(report))
-        for (Nd node : report.sections) {
+        Iterator<Nd> nodeCursor = report.sections.iterator()
+        while (nodeCursor.hasNext()) {
+            Nd node = nodeCursor.next()
             out.append(section(node, expandAll))
         }
         out.append(footer(report))
@@ -717,7 +757,9 @@ class Render {
             }
         } else {
             out.append("<ul class=\"tree view-tree\">")
-            for (Nd child : node.children) {
+            Iterator<Nd> childCursor = node.children.iterator()
+            while (childCursor.hasNext()) {
+                Nd child = childCursor.next()
                 out.append(treeNode(child, expandAll, 1))
             }
             out.append("</ul>")
@@ -733,14 +775,18 @@ class Render {
     private static String subTable(List<Nd> members, String ownerKind) {
         List<Nd> rows = new ArrayList<Nd>()
         List<List<Nd>> chains = new ArrayList<List<Nd>>()
-        for (Nd member : members) {
+        Iterator<Nd> membersCursor = members.iterator()
+        while (membersCursor.hasNext()) {
+            Nd member = membersCursor.next()
             collectRows(member, new ArrayList<Nd>(), chains, rows)
         }
         if (rows.isEmpty()) {
             return ""
         }
         int depth = 0
-        for (List<Nd> chain : chains) {
+        Iterator<List<Nd>> chainCursor = chains.iterator()
+        while (chainCursor.hasNext()) {
+            List<Nd> chain = chainCursor.next()
             if (chain.size() > depth) {
                 depth = chain.size()
             }
@@ -759,7 +805,9 @@ class Render {
          * this table has something to put there. */
         boolean anyState = false
         boolean anyLink = false
-        for (Nd row : rows) {
+        Iterator<Nd> rowsCursor = rows.iterator()
+        while (rowsCursor.hasNext()) {
+            Nd row = rowsCursor.next()
             anyState = anyState || !row.isReadable()
             anyLink = anyLink || row.deepLink != null || row.linkNote != null
         }

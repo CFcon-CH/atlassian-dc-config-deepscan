@@ -141,7 +141,9 @@ class StatementLines extends ClassCodeVisitorSupport {
         unit.addSource(file)
         unit.compile(Phases.CONVERSION)
         StatementLines visitor = new StatementLines()
-        for (ClassNode node : unit.getAST().getClasses()) {
+        Iterator<ClassNode> nodeCursor = unit.getAST().getClasses().iterator()
+        while (nodeCursor.hasNext()) {
+            ClassNode node = nodeCursor.next()
             visitor.visitClass(node)
         }
         return visitor.lines.tailMap(Integer.valueOf(1)).values()

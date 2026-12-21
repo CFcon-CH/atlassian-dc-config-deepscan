@@ -59,7 +59,13 @@ class MinimalReport {
         Object content = entry.get('value')
         if (content instanceof Collection) {
             List<String> parts = []
-            for (Object part : (Collection) content) { if (part != null && !String.valueOf(part).trim().isEmpty()) { parts.add(String.valueOf(part).trim()) } }
+            Iterator<?> contentCursor = ((Collection) content).iterator()
+            while (contentCursor.hasNext()) {
+                Object part = contentCursor.next()
+                if (part != null && !String.valueOf(part).trim().isEmpty()) {
+                    parts.add(String.valueOf(part).trim())
+                }
+            }
             return parts.join(', ')
         }
         content == null ? '' : String.valueOf(content).trim()
@@ -124,7 +130,9 @@ class MinimalReport {
                 if (ids.put(id, Integer.valueOf(i)) != null) { throw new IllegalArgumentException('The generated column ' + id + ' appears twice.') }
             }
         }
-        for (List<String> column : columns(product)) {
+        Iterator<List<String>> columnCursor = columns(product).iterator()
+        while (columnCursor.hasNext()) {
+            List<String> column = columnCursor.next()
             if (!ids.containsKey(column.get(0))) {
                 throw new IllegalArgumentException('The generated column "' + column.get(1) + '" is missing from the minimal table. Restore it; nothing is written.')
             }
@@ -151,7 +159,9 @@ class MinimalReport {
     static List<String> requestedKeys(Object raw) {
         List<String> keys = new ArrayList<String>()
         if (raw instanceof List) {
-            for (Object rawKey : (List) raw) {
+            Iterator<?> rawCursor = ((List) raw).iterator()
+            while (rawCursor.hasNext()) {
+                Object rawKey = rawCursor.next()
                 String key = Pc.text(rawKey)
                 if (key != null && !keys.contains(key)) {
                     keys.add(key)
@@ -200,7 +210,11 @@ class MinimalReport {
         List<String> found = []
         if (model.header == null) { return found }
         int keyColumn = ((Map<String, Integer>) model.ids).get('key').intValue()
-        for (List<String> row : (List<List<String>>) model.rows) { found.add(rowKey(row.get(keyColumn), product)) }
+        Iterator<List<String>> rowCursor = ((List<List<String>>) model.rows).iterator()
+        while (rowCursor.hasNext()) {
+            List<String> row = rowCursor.next()
+            found.add(rowKey(row.get(keyColumn), product))
+        }
         found
     }
 
@@ -215,17 +229,29 @@ class MinimalReport {
         if (header == null) {
             header = []
             ids = new LinkedHashMap<String, Integer>()
-            for (List<String> column : columns(product)) {
+            Iterator<List<String>> columnCursor = columns(product).iterator()
+            while (columnCursor.hasNext()) {
+                List<String> column = columnCursor.next()
                 ids.put(column.get(0), Integer.valueOf(header.size()))
                 header.add(ConfigOverview.anchor(prefix(product) + 'col-' + column.get(0)) + Cx.esc(column.get(1)))
             }
-            for (String topic : DEFAULT_TOPICS) { header.add(Cx.esc(topic)) }
+            Iterator<String> topicCursor = DEFAULT_TOPICS.iterator()
+            while (topicCursor.hasNext()) {
+                String topic = topicCursor.next()
+                header.add(Cx.esc(topic))
+            }
         }
         int keyColumn = ids.get('key').intValue()
         Map<String, List<String>> byKey = new HashMap<String, List<String>>()
-        for (List<String> row : rows) { byKey.put(rowKey(row.get(keyColumn), product), row) }
+        Iterator<List<String>> rowsCursor = rows.iterator()
+        while (rowsCursor.hasNext()) {
+            List<String> row = rowsCursor.next()
+            byKey.put(rowKey(row.get(keyColumn), product), row)
+        }
         List<List<String>> added = []
-        for (Map<String, Object> item : items) {
+        Iterator<Map<String, Object>> itemsCursor = items.iterator()
+        while (itemsCursor.hasNext()) {
+            Map<String, Object> item = itemsCursor.next()
             String key = shown(item.get('key'))
             if (key.isEmpty()) { throw new IllegalArgumentException('An item without a key cannot be written.') }
             List<String> row = byKey.get(key)
@@ -235,25 +261,39 @@ class MinimalReport {
                 byKey.put(key, row)
                 added.add(row)
             }
-            for (List<String> column : columns(product)) {
+            Iterator<List<String>> columnCursor = columns(product).iterator()
+            while (columnCursor.hasNext()) {
+                List<String> column = columnCursor.next()
                 row.set(ids.get(column.get(0)).intValue(), generated(product, baseUrl, column.get(0), item))
             }
         }
         added.sort { List<String> left, List<String> right -> rowKey(left.get(keyColumn), product).compareToIgnoreCase(rowKey(right.get(keyColumn), product)) }
         rows.addAll(added)
         if (existingKeys != null) {
-            for (List<String> row : rows) {
+            Iterator<List<String>> statusRowCursor = rows.iterator()
+            while (statusRowCursor.hasNext()) {
+                List<String> row = statusRowCursor.next()
                 String clean = GONE_MARK.matcher(row.get(keyColumn)).replaceAll('')
                 row.set(keyColumn, existingKeys.contains(rowKey(clean, product)) ? clean : clean + ' ' + GONE_LOZENGE)
             }
         }
         StringBuilder out = new StringBuilder(model.before.toString())
         out.append(marker(product, 'start')).append('<p>').append(Cx.esc(NOTE)).append('</p><table><tbody><tr>')
-        for (String heading : header) { out.append('<th>').append(heading).append('</th>') }
+        Iterator<String> headerCursor = header.iterator()
+        while (headerCursor.hasNext()) {
+            String heading = headerCursor.next()
+            out.append('<th>').append(heading).append('</th>')
+        }
         out.append('</tr>')
-        for (List<String> row : rows) {
+        Iterator<List<String>> outputRowCursor = rows.iterator()
+        while (outputRowCursor.hasNext()) {
+            List<String> row = outputRowCursor.next()
             out.append('<tr>')
-            for (String value : row) { out.append('<td>').append(value).append('</td>') }
+            Iterator<String> valueCursor = row.iterator()
+            while (valueCursor.hasNext()) {
+                String value = valueCursor.next()
+                out.append('<td>').append(value).append('</td>')
+            }
             out.append('</tr>')
         }
         out.append('</tbody></table>').append(marker(product, 'end')).append(model.after).toString()
@@ -264,18 +304,30 @@ class MinimalReport {
         Map<String, Object> model = read(body, product)
         List<String> missing = []
         if (model.header == null) {
-            for (Map<String, Object> item : items) { missing.add(shown(item.get('key'))) }
+            Iterator<Map<String, Object>> itemCursor = items.iterator()
+            while (itemCursor.hasNext()) {
+                Map<String, Object> item = itemCursor.next()
+                missing.add(shown(item.get('key')))
+            }
             return missing
         }
         Map<String, Integer> ids = (Map<String, Integer>) model.ids
         int keyColumn = ids.get('key').intValue()
         Map<String, List<String>> byKey = new HashMap<String, List<String>>()
-        for (List<String> row : (List<List<String>>) model.rows) { byKey.put(rowKey(row.get(keyColumn), product), row) }
-        for (Map<String, Object> item : items) {
+        Iterator<List<String>> rowCursor = ((List<List<String>>) model.rows).iterator()
+        while (rowCursor.hasNext()) {
+            List<String> row = rowCursor.next()
+            byKey.put(rowKey(row.get(keyColumn), product), row)
+        }
+        Iterator<Map<String, Object>> itemsCursor = items.iterator()
+        while (itemsCursor.hasNext()) {
+            Map<String, Object> item = itemsCursor.next()
             String key = shown(item.get('key'))
             List<String> row = byKey.get(key)
             boolean same = row != null
-            for (List<String> column : columns(product)) {
+            Iterator<List<String>> columnCursor = columns(product).iterator()
+            while (columnCursor.hasNext()) {
+                List<String> column = columnCursor.next()
                 if (!same) { break }
                 same = ConfigOverview.text(row.get(ids.get(column.get(0)).intValue())) == ConfigOverview.text(generated(product, null, column.get(0), item))
             }
@@ -319,12 +371,20 @@ class MinimalReport {
     static String csv(String product, List<Map<String, Object>> rows) {
         StringBuilder out = new StringBuilder()
         List<String> header = new ArrayList<String>()
-        for (List<String> column : columns(product)) { header.add(Pc.csv(column.get(1))) }
+        Iterator<List<String>> columnCursor = columns(product).iterator()
+        while (columnCursor.hasNext()) {
+            List<String> column = columnCursor.next()
+            header.add(Pc.csv(column.get(1)))
+        }
         out.append(header.join(";")).append("\n")
-        for (Map<String, Object> row : rows) {
+        Iterator<Map<String, Object>> rowsCursor = rows.iterator()
+        while (rowsCursor.hasNext()) {
+            Map<String, Object> row = rowsCursor.next()
             Map<String, Object> values = Cx.sub(row, "minimal")
             List<String> cells = new ArrayList<String>()
-            for (List<String> column : columns(product)) {
+            Iterator<List<String>> cellColumnCursor = columns(product).iterator()
+            while (cellColumnCursor.hasNext()) {
+                List<String> column = cellColumnCursor.next()
                 cells.add(Pc.csv(Cx.plainText(cell(product, null, column.get(0), values.get(column.get(0))))))
             }
             out.append(cells.join(";")).append("\n")
@@ -343,12 +403,20 @@ class MinimalReport {
         out.append("<h1>").append(Pc.html(heading)).append("</h1>\n<p>Generated ").append(Pc.html(generatedAt))
         out.append(" by the minimal report v").append(Pc.html(Pc.VERSION)).append(". A value marked * is a lower bound.</p>\n")
         out.append("<table><thead><tr>")
-        for (List<String> column : columns(product)) { out.append("<th>").append(Pc.html(column.get(1))).append("</th>") }
+        Iterator<List<String>> columnCursor = columns(product).iterator()
+        while (columnCursor.hasNext()) {
+            List<String> column = columnCursor.next()
+            out.append("<th>").append(Pc.html(column.get(1))).append("</th>")
+        }
         out.append("</tr></thead><tbody>\n")
-        for (Map<String, Object> row : rows) {
+        Iterator<Map<String, Object>> rowsCursor = rows.iterator()
+        while (rowsCursor.hasNext()) {
+            Map<String, Object> row = rowsCursor.next()
             Map<String, Object> values = Cx.sub(row, "minimal")
             out.append("<tr>")
-            for (List<String> column : columns(product)) {
+            Iterator<List<String>> cellColumnCursor = columns(product).iterator()
+            while (cellColumnCursor.hasNext()) {
+                List<String> column = cellColumnCursor.next()
                 out.append("<td>").append(cell(product, baseUrl, column.get(0), values.get(column.get(0)))).append("</td>")
             }
             out.append("</tr>\n")

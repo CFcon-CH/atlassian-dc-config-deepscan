@@ -128,7 +128,9 @@ class Pc {
         }
         StringBuilder out = new StringBuilder("?")
         boolean first = true
-        for (Map.Entry<String, Object> entry : merged.entrySet()) {
+        Iterator<Map.Entry<String, Object>> entryCursor = merged.entrySet().iterator()
+        while (entryCursor.hasNext()) {
+            Map.Entry<String, Object> entry = entryCursor.next()
             if (entry.value == null) {
                 continue
             }
@@ -173,7 +175,9 @@ class Pc {
         List<String> words = (shared == 0 || shared >= mine.size())
             ? mine : mine.subList(shared, mine.size())
         StringBuilder out = new StringBuilder()
-        for (String word : words) {
+        Iterator<String> wordsCursor = words.iterator()
+        while (wordsCursor.hasNext()) {
+            String word = wordsCursor.next()
             if (out.length() > 0) {
                 out.append(' ')
             }

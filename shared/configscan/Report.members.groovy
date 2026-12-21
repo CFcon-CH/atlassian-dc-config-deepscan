@@ -43,7 +43,9 @@ class Report {
 
     int nodeCount() {
         int total = 0
-        for (Nd node : sections) {
+        Iterator<Nd> sectionsCursor = sections.iterator()
+        while (sectionsCursor.hasNext()) {
+            Nd node = sectionsCursor.next()
             total += 1 + node.countDescendants()
         }
         return total
@@ -51,7 +53,9 @@ class Report {
 
     int unreadableCount() {
         int total = 0
-        for (Nd node : sections) {
+        Iterator<Nd> nodeCursor = sections.iterator()
+        while (nodeCursor.hasNext()) {
+            Nd node = nodeCursor.next()
             total += countUnreadable(node)
         }
         return total
@@ -65,7 +69,9 @@ class Report {
      * did not happen is the same defect as hiding ones that did. */
     private int countUnreadable(Nd node) {
         int total = Pc.UNREADABLE.equals(node.state) ? 1 : 0
-        for (Nd child : node.children) {
+        Iterator<Nd> childCursor = node.children.iterator()
+        while (childCursor.hasNext()) {
+            Nd child = childCursor.next()
             total += countUnreadable(child)
         }
         return total
@@ -73,7 +79,9 @@ class Report {
 
     int unlinkedCount() {
         int total = 0
-        for (Nd node : sections) {
+        Iterator<Nd> sectionsCursor = sections.iterator()
+        while (sectionsCursor.hasNext()) {
+            Nd node = sectionsCursor.next()
             total += countUnlinked(node)
         }
         return total
@@ -81,7 +89,9 @@ class Report {
 
     private int countUnlinked(Nd node) {
         int total = node.linkNote != null ? 1 : 0
-        for (Nd child : node.children) {
+        Iterator<Nd> childCursor = node.children.iterator()
+        while (childCursor.hasNext()) {
+            Nd child = childCursor.next()
             total += countUnlinked(child)
         }
         return total
@@ -95,7 +105,9 @@ class Report {
      * "a link was expected and is unavailable": a dropped repeat was never
      * unavailable. (OP-1458) */
     static void dropRepeatedLinks(Report report) {
-        for (Nd section : report.sections) {
+        Iterator<Nd> sectionCursor = report.sections.iterator()
+        while (sectionCursor.hasNext()) {
+            Nd section = sectionCursor.next()
             dropRepeatedLink(section, new ArrayList<String>())
         }
     }
@@ -112,7 +124,9 @@ class Report {
         if (kept != null) {
             above.add(kept)
         }
-        for (Nd child : node.children) {
+        Iterator<Nd> childCursor = node.children.iterator()
+        while (childCursor.hasNext()) {
+            Nd child = childCursor.next()
             dropRepeatedLink(child, above)
         }
         if (kept != null) {
@@ -122,7 +136,9 @@ class Report {
 
     Map<String, List<String>> notesByText() {
         Map<String, List<String>> out = new LinkedHashMap<String, List<String>>()
-        for (Nd node : sections) {
+        Iterator<Nd> sectionsCursor = sections.iterator()
+        while (sectionsCursor.hasNext()) {
+            Nd node = sectionsCursor.next()
             node.collectNotes("", out)
         }
         return out
@@ -132,10 +148,14 @@ class Report {
         Map<String, List<String>> out = new LinkedHashMap<String, List<String>>()
         /* A global diagnostic belongs to the run rather than to a node, so it carries
          * no path. The empty path is what says so. */
-        for (String entry : globalDiagnostics) {
+        Iterator<String> globalDiagnosticsCursor = globalDiagnostics.iterator()
+        while (globalDiagnosticsCursor.hasNext()) {
+            String entry = globalDiagnosticsCursor.next()
             Nd.group(out, entry, "")
         }
-        for (Nd node : sections) {
+        Iterator<Nd> sectionsCursor = sections.iterator()
+        while (sectionsCursor.hasNext()) {
+            Nd node = sectionsCursor.next()
             node.collectDiagnostics("", out)
         }
         return out
@@ -147,7 +167,9 @@ class Report {
      * payload still carries each note on its own node, so this loses nothing. */
     static List<String> summarise(Map<String, List<String>> grouped) {
         List<String> out = new ArrayList<String>()
-        for (Map.Entry<String, List<String>> entry : grouped.entrySet()) {
+        Iterator<Map.Entry<String, List<String>>> entryCursor = grouped.entrySet().iterator()
+        while (entryCursor.hasNext()) {
+            Map.Entry<String, List<String>> entry = entryCursor.next()
             List<String> where = entry.getValue()
             String first = where.isEmpty() ? "" : Pc.orNa(where.get(0))
             if (where.size() == 1) {
@@ -179,7 +201,9 @@ class Report {
         out.put("instance", instance)
         out.put(Pc.SUBJECT, subjectMap())
         List<Map<String, Object>> nodes = new ArrayList<Map<String, Object>>()
-        for (Nd node : sections) {
+        Iterator<Nd> sectionsCursor = sections.iterator()
+        while (sectionsCursor.hasNext()) {
+            Nd node = sectionsCursor.next()
             nodes.add(node.toMap())
         }
         out.put("sections", nodes)

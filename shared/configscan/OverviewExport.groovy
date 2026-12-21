@@ -95,20 +95,26 @@ class OverviewExport {
     }
     static List<Map<String, Object>> untouched(List<Map<String, Object>> entries, String reason) {
         List<Map<String, Object>> results = []
-        for (Map<String, Object> entry : entries) {
+        Iterator<Map<String, Object>> entriesCursor = entries.iterator()
+        while (entriesCursor.hasNext()) {
+            Map<String, Object> entry = entriesCursor.next()
             results.add([pageId: entry.get('id'), title: entry.get('title'), result: 'skipped', reason: reason] as Map<String, Object>)
         }
         results
     }
     static void mark(List<Map<String, Object>> results, String from, String to, String reason) {
-        for (Map<String, Object> result : results) {
+        Iterator<Map<String, Object>> resultsCursor = results.iterator()
+        while (resultsCursor.hasNext()) {
+            Map<String, Object> result = resultsCursor.next()
             if (result.get('result') == from) { result.put('result', to); result.put('reason', reason) }
         }
     }
     /* Per-result totals for the endpoint response; a result value nobody counted would vanish from the summary. */
     static Map<String, Integer> counts(List<Map<String, Object>> pages) {
         Map<String, Integer> totals = [added: 0, present: 0, skipped: 0, unread: 0, unconfirmed: 0]
-        for (Map<String, Object> page : pages) {
+        Iterator<Map<String, Object>> pagesCursor = pages.iterator()
+        while (pagesCursor.hasNext()) {
+            Map<String, Object> page = pagesCursor.next()
             String result = String.valueOf(page.get('result'))
             totals.put(result, (totals.get(result) ?: 0) + 1)
         }

@@ -324,7 +324,9 @@ class Cx {
         if (source == null) {
             return result
         }
-        for (Map.Entry<?, ?> entry : source.entrySet()) {
+        Iterator<?> entryCursor = source.entrySet().iterator()
+        while (entryCursor.hasNext()) {
+            Map.Entry<?, ?> entry = (Map.Entry<?, ?>) entryCursor.next()
             Object rawKey = entry.getKey()
             if (rawKey != null) {
                 result.put(rawKey.toString(), entry.getValue())
@@ -339,7 +341,9 @@ class Cx {
         if (!(raw instanceof List)) {
             return result
         }
-        for (Object element : (List<?>) raw) {
+        Iterator<?> rawCursor = ((List<?>) raw).iterator()
+        while (rawCursor.hasNext()) {
+            Object element = rawCursor.next()
             if (element instanceof Map) {
                 result.add(copyMap((Map<?, ?>) element))
             }
@@ -384,7 +388,9 @@ class Cx {
         int remaining = sizes.size()
         /* remaining counts the sizes still to serve, one per pass, so it is at
          * least 1 in every pass and the division below is always defined. */
-        for (Integer index : order) {
+        Iterator<Integer> orderCursor = order.iterator()
+        while (orderCursor.hasNext()) {
+            Integer index = orderCursor.next()
             /* Math.floorDiv, not "/". Groovy divides two ints into a BigDecimal, which
              * the static type checker rejects here and which would otherwise hand out
              * fractional rows. */
@@ -415,7 +421,9 @@ class Cx {
 
     static String headerRow(List<String> names) {
         StringBuilder out = new StringBuilder("<tr>")
-        for (String name : names) {
+        Iterator<String> namesCursor = names.iterator()
+        while (namesCursor.hasNext()) {
+            String name = namesCursor.next()
             out.append("<th>").append(esc(name)).append("</th>")
         }
         return out.append("</tr>").toString()
@@ -565,7 +573,9 @@ class Cx {
         if (!(raw instanceof List)) {
             return result
         }
-        for (Object element : (List<?>) raw) {
+        Iterator<?> elementCursor = ((List<?>) raw).iterator()
+        while (elementCursor.hasNext()) {
+            Object element = elementCursor.next()
             if (element != null) {
                 result.add(element.toString())
             }
@@ -626,7 +636,9 @@ class Cx {
         List<Map<String, Object>> kept = new ArrayList<Map<String, Object>>()
         /* A section never flattens to nothing: a node without children is a row
          * itself, and a node with children yields the rows of each of them. */
-        for (Map<String, Object> section : sections) {
+        Iterator<Map<String, Object>> sectionsCursor = sections.iterator()
+        while (sectionsCursor.hasNext()) {
+            Map<String, Object> section = sectionsCursor.next()
             List<Map<String, Object>> sectionRows = flattenSection(section)
             grouped.add(sectionRows)
             kept.add(section)
@@ -637,7 +649,9 @@ class Cx {
         makePathsUnique(rows)
 
         List<Integer> sizes = new ArrayList<Integer>()
-        for (List<Map<String, Object>> sectionRows : grouped) {
+        Iterator<List<Map<String, Object>>> groupedCursor = grouped.iterator()
+        while (groupedCursor.hasNext()) {
+            List<Map<String, Object>> sectionRows = groupedCursor.next()
             sizes.add(Integer.valueOf(sectionRows.size()))
         }
         List<Integer> allowance = shareBudget(sizes, MAX_ROWS)
@@ -703,7 +717,9 @@ class Cx {
          * are not this export's to discard. */
         List<String> orphans = new ArrayList<String>()
         if (read != null) {
-            for (Map.Entry<String, String> entry : read.remarks.entrySet()) {
+            Iterator<Map.Entry<String, String>> entryCursor = read.remarks.entrySet().iterator()
+            while (entryCursor.hasNext()) {
+                Map.Entry<String, String> entry = entryCursor.next()
                 if (!used.contains(entry.getKey())) {
                     orphans.add(entry.getKey())
                 }
@@ -719,7 +735,9 @@ class Cx {
                 Pc.plural(orphans.size(), "remark") + ")"))
             out.append("<table><tbody>")
             out.append(headerRow([COL_PATH, COL_REMARK]))
-            for (String key : orphans) {
+            Iterator<String> orphansCursor = orphans.iterator()
+            while (orphansCursor.hasNext()) {
+                String key = orphansCursor.next()
                 out.append("<tr>").append(cell(esc(key)))
                 out.append(cell(read.remarks.get(key))).append("</tr>")
             }
@@ -734,7 +752,9 @@ class Cx {
             out.append("the configuration itself.</p>")
             out.append(expandOpen("Observations (" + Pc.plural(notes.size(), "note") + ")"))
             out.append("<ul>")
-            for (String entry : notes) {
+            Iterator<String> notesCursor = notes.iterator()
+            while (notesCursor.hasNext()) {
+                String entry = notesCursor.next()
                 out.append("<li>").append(esc(entry)).append("</li>")
             }
             out.append("</ul>")
@@ -747,7 +767,9 @@ class Cx {
             out.append("<p>Each entry is a read that failed. It is not an absence of configuration.</p>")
             out.append(expandOpen("Suppressed reads (" + Pc.plural(diagnostics.size(), "failed read") + ")"))
             out.append("<ul>")
-            for (String entry : diagnostics) {
+            Iterator<String> diagnosticsCursor = diagnostics.iterator()
+            while (diagnosticsCursor.hasNext()) {
+                String entry = diagnosticsCursor.next()
                 out.append("<li>").append(esc(entry)).append("</li>")
             }
             out.append("</ul>")
@@ -771,7 +793,9 @@ class Cx {
      * an endpoint carry level labels too, suffixLevels moves the ordinal there. */
     static void makePathsUnique(List<Map<String, Object>> rows) {
         Map<String, Integer> seen = new LinkedHashMap<String, Integer>()
-        for (Map<String, Object> row : rows) {
+        Iterator<Map<String, Object>> rowsCursor = rows.iterator()
+        while (rowsCursor.hasNext()) {
+            Map<String, Object> row = rowsCursor.next()
             String path = str(row, "path", "")
             Integer count = seen.get(path)
             if (count == null) {

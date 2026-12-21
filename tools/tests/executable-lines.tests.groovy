@@ -86,10 +86,31 @@ try {
     init.visitEnd()
     writer.visitEnd()
     new File(classes, 'Assigned.class').bytes = writer.toByteArray()
+    new File(classes, 'README.txt').text = 'Compiler output can coexist with resources.'
     printed.getBuffer().setLength(0)
     binding.setVariable('args', ['--constants', classes.getPath()] as String[])
     script.run()
     verify(printed.toString().readLines() == ['Fields FOLDED'], 'only classfile ConstantValue is proof')
+    File missing = new File(classes, 'missing')
+    binding.setVariable('args', ['--constants', missing.path] as String[])
+    try {
+        script.run()
+        assert false : 'An unavailable class root must not be treated as an empty inventory'
+    } catch (IllegalArgumentException error) {
+        verify(error.message == 'Not a class directory: ' + missing, 'a missing output directory is named')
+    }
+
+    sample.setText('''class Compact {
+    static final String FOLDED = 'one' + 'two'; static final String RUNTIME = System.lineSeparator()
+    static List shared = []
+    List entries = []
+    Object unused
+}''', 'UTF-8')
+    printed.getBuffer().setLength(0)
+    binding.setVariable('args', [sample.path] as String[])
+    script.run()
+    verify(printed.toString().readLines() == ['2 static Compact', '3 static Compact', '4 object Compact'],
+        'a folded field cannot suppress a runtime initializer on the same line')
 } finally {
     classes.deleteDir()
 }

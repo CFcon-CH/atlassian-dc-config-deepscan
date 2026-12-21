@@ -39,15 +39,28 @@ try {
         refused = true
     }
     assert refused : 'The gate accepted the original Object-to-String regression'
-    broken.setText(source.replace('class ConfigOverview {', 'class RenamedOverview {'), 'UTF-8')
-    boolean missingRefused = false
-    try {
-        check([broken.absolutePath])
-    } catch (IllegalArgumentException error) {
-        assert error.message.contains('extraction markers') : error.message
-        missingRefused = true
+    String start = 'class Pc {'
+    String helper = 'class ConfigOverview {'
+    String end = '/* What a remark read'
+    String banner = ' * END OF THE '
+    assert [start, helper, end, banner].every { source.contains(it) }
+    Map<String, String> invalid = [
+        'missing dependency start': source.replace(start, 'class RenamedPc {'),
+        'missing dependency banner': source.replace(banner, ' * END: '),
+        'missing overview class': source.replace(helper, 'class RenamedOverview {'),
+        'missing overview end': source.replace(end, '/* Remark read'),
+        'end marker after dependency banner': source.replace(end, '/* Remark read') + '\n' + end + ' */',
+        'banner with no enclosing comment after the dependency start': start + '\n' + banner + '\n' + helper + '\n' + end
+    ]
+    invalid.each { String description, String malformed ->
+        broken.setText(malformed, 'UTF-8')
+        try {
+            check([broken.absolutePath])
+            assert false : 'Gate accepted ' + description
+        } catch (IllegalArgumentException error) {
+            assert error.message == 'Configuration helper extraction markers are missing or out of order.' : description
+        }
     }
-    assert missingRefused : 'The gate silently skipped missing overview helpers'
     for (List<String> arguments : [[], [broken.absolutePath, broken.absolutePath]]) {
         boolean usageRefused = false
         try {

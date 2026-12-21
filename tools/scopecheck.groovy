@@ -30,7 +30,7 @@ for (int i = 0; i < paths.length; i++) {
     Iterator<?> messageCursor = (unit.errorCollector.errors ?: []).iterator()
     while (messageCursor.hasNext()) {
         Object message = messageCursor.next()
-        String text = message instanceof SyntaxErrorMessage ? ((SyntaxErrorMessage) message).cause.message : String.valueOf(message)
+        String text = message instanceof SyntaxErrorMessage ? message.cause.message : String.valueOf(message)
         if (!text.toLowerCase(Locale.ROOT).contains('unable to resolve class')) {
             problems.add(text.readLines().first())
         }

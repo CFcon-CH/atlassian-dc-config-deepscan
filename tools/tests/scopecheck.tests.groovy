@@ -75,6 +75,13 @@ try {
         'every script is checked and a syntax error is reported by its first line: ' + result[0])
     verify(((Exception) result[1]).message == 'Scope check failed: 3 error(s), listed above', String.valueOf(result[1]))
 
+    File missing = new File(dir, 'removed.groovy')
+    result = check([missing.path, resolved.path])
+    verify(result[0].first() == 'SCOPE ERRORS  ' + missing.path && result[0].last() == 'SCOPE OK  ' + resolved.path,
+        'a missing input fails without hiding subsequent results: ' + result[0])
+    verify(result[1] instanceof IllegalStateException && result[1].message == 'Scope check failed: 1 error(s), listed above',
+        'an unreadable source is not mistaken for an unresolved import')
+
     result = check([])
     verify(result[0] == [], 'nothing is checked without a script')
     verify(result[1] instanceof IllegalArgumentException, 'no script is a usage error: ' + result[1])

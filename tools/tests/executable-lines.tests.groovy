@@ -69,6 +69,7 @@ try {
         static final String FOLDED = 'one' + 'two'
         static final String RUNTIME = System.lineSeparator()
         static String MUTABLE = 'three'
+        public static int COUNTER
     }''')
     compiler.compile()
     // A ConstantValue alone is not proof: the JVM allows a subsequent
@@ -80,10 +81,14 @@ try {
     // JVM class producers can provide an initial ConstantValue for a mutable
     // static field. It is not proof that references to the field are constants.
     writer.visitField(asm.ACC_PUBLIC | asm.ACC_STATIC, 'MUTABLE', 'I', null, 3).visitEnd()
+    writer.visitField(asm.ACC_STATIC | asm.ACC_FINAL, 'COUNTER', 'I', null, 1).visitEnd()
     def init = writer.visitMethod(asm.ACC_STATIC, '<clinit>', '()V', null, null)
     init.visitCode()
     init.visitInsn(asm.ICONST_2)
     init.visitFieldInsn(asm.PUTSTATIC, 'Assigned', 'BOTH', 'I')
+    // An assignment to another class does not disqualify a local constant with the same name.
+    init.visitInsn(asm.ICONST_1)
+    init.visitFieldInsn(asm.PUTSTATIC, 'Fields', 'COUNTER', 'I')
     init.visitInsn(asm.RETURN)
     init.visitMaxs(1, 0)
     init.visitEnd()
@@ -93,7 +98,8 @@ try {
     printed.getBuffer().setLength(0)
     binding.setVariable('args', ['--constants', classes.getPath()] as String[])
     script.run()
-    verify(printed.toString().readLines() == ['Fields FOLDED'], 'only a folded final field without a runtime write is reported')
+    verify(printed.toString().readLines() == ['Assigned COUNTER', 'Fields FOLDED'],
+        'only folded final fields without a runtime write by their owner are reported')
     File missing = new File(classes, 'missing')
     binding.setVariable('args', ['--constants', missing.path] as String[])
     try {

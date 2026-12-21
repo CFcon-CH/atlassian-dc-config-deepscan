@@ -278,7 +278,7 @@ final class SpaceConfigPlatformSuite {
         List<Map<?, ?>> fields = (List<Map<?, ?>>) details.get('children')
         assert fields.find { Map<?, ?> field -> field.get('label') == 'Created by' }.get('value') == 'fixture-editor (u1)'
         Map<?, ?> absentHome = fields.find { Map<?, ?> field -> field.get('label') == 'Home page id' }
-        assert absentHome.get('state') == 'absent' && absentHome.get('diagnostics').toString().contains('No home page is set')
+        assert absentHome.get('state') == 'absent' && absentHome.get('value') == 'No home page is set for this space.'
         Map<?, ?> permissions = sections.find { Map<?, ?> section -> section.get('kind') == 'spacePermissions' }
         assert permissions.get('state') == 'unreadable'
         assert permissions.get('diagnostics').toString().contains('spacepermissions')

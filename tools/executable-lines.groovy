@@ -151,12 +151,12 @@ class StatementLines extends ClassCodeVisitorSupport {
 }
 
 if (args.length == 2 && args[0] == '--constants') {
-    for (String field : ConstantFields.of(new File(args[1]))) println field
+    Iterator<String> fields = ConstantFields.of(new File(args[1])).iterator()
+    while (fields.hasNext()) println fields.next()
     return
 }
 if (args.length != 1) {
     throw new IllegalArgumentException('usage: executable-lines.groovy <file.groovy>')
 }
-for (String line : StatementLines.of(new File(args[0]))) {
-    println line
-}
+Iterator<String> lines = StatementLines.of(new File(args[0])).iterator()
+while (lines.hasNext()) println lines.next()

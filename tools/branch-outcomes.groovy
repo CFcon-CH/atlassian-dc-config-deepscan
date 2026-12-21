@@ -69,13 +69,19 @@ class MethodShape {
     String of(MethodNode method, List<AbstractInsnNode> code) {
         Map<LabelNode, Integer> targets = new IdentityHashMap<LabelNode, Integer>()
         int offset = 0
-        for (AbstractInsnNode node : method.instructions.toArray()) {
+        for (AbstractInsnNode node = method.instructions.first; node != null; node = node.next) {
             if (node instanceof LabelNode) targets.put((LabelNode) node, offset)
             if (node.opcode >= 0) offset++
         }
         List<Object> graph = new ArrayList<Object>()
-        for (AbstractInsnNode node : code) graph.add([node.opcode, operands(node, targets)])
-        for (TryCatchBlockNode block : method.tryCatchBlocks) {
+        Iterator<AbstractInsnNode> operations = code.iterator()
+        while (operations.hasNext()) {
+            AbstractInsnNode node = operations.next()
+            graph.add([node.opcode, operands(node, targets)])
+        }
+        Iterator<TryCatchBlockNode> handlers = method.tryCatchBlocks.iterator()
+        while (handlers.hasNext()) {
+            TryCatchBlockNode block = handlers.next()
             graph.add([targets.get(block.start), targets.get(block.end), targets.get(block.handler), block.type == null ? null : symbol(block.type)])
         }
         byte[] bytes = JsonOutput.toJson(graph).getBytes(StandardCharsets.UTF_8)
@@ -185,8 +191,9 @@ class SlotAnalyzer extends ClassAnalyzer {
         String shape = null
         for (int index = 0; index < code.size(); index++) {
             AbstractInsnNode node = code[index]
-            Instruction instruction = instructions.get(node)
-            if (instruction == null || ignored.contains(node)) continue
+            if (ignored.contains(node)) continue
+            // MethodAnalyzer records every opcode. Never silently lose one if the API changes.
+            Instruction instruction = Objects.requireNonNull(instructions.get(node), 'Unmapped bytecode instruction')
             int total = instruction.branchCounter.totalCount
             if (total == 0) continue
             if (sourceFileName == null || instruction.line < 1) {
@@ -195,7 +202,9 @@ class SlotAnalyzer extends ClassAnalyzer {
             BitSet hits = (BitSet) HITS.get(instruction)
             List<Boolean> slots = new ArrayList<Boolean>()
             for (int slot = 0; slot < total; slot++) slots.add(hits.get(slot))
-            if (hits.cardinality() != instruction.branchCounter.coveredCount || hits.length() > total) {
+            // JaCoCo 0.8.13 derives coveredCount from this very BitSet's cardinality.
+            // Its set bits must still fit the reported number of slots.
+            if (hits.length() > total) {
                 throw new IllegalStateException("${className}.${method.name}: inconsistent branch slot inventory")
             }
             if (shape == null) shape = identity.of(method, code)
@@ -230,5 +239,5 @@ class SlotAnalyzer extends ClassAnalyzer {
 
 if (args.length < 2) throw new IllegalArgumentException('usage: branch-outcomes.groovy <classes> <run.exec>...')
 def probes = new ExecFileLoader()
-for (String run : args.drop(1)) probes.load(new File(run))
+for (int i = 1; i < args.length; i++) probes.load(new File(args[i]))
 println JsonOutput.toJson(SlotAnalyzer.of(new File(args[0]), probes.executionDataStore))

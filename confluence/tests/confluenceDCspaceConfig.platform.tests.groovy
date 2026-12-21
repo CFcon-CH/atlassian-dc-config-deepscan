@@ -245,6 +245,7 @@ final class SpaceConfigPlatformSuite {
         lookAndFeelReportsStoredOverrides(endpoint, fixture, 'global', null)
         lookAndFeelReportsStoredOverrides(endpoint, fixture, 'global', 'null')
         lookAndFeelReportsStoredOverrides(endpoint, fixture, 'global', '{"colours":{"topbar":"#123456"}}')
+        brokenSpaceThemeDoesNotHideSiteTheme(endpoint, fixture)
         lookAndFeelWithoutSpaceDoesNotCallColourService(endpoint, fixture)
         sectionAcquisitionFailuresDoNotEraseStoredProperties(endpoint, fixture)
         rejectedExportsDoNotResolveWriteServices(endpoint, fixture)
@@ -2609,6 +2610,7 @@ final class SpaceConfigPlatformSuite {
         storeEstateCoreGapsAreNotEmptyEstates(endpoint, fixture)
         emptyEstateIsNotAFailedRead(endpoint, fixture)
         minimalReportKeepsIndependentDescriptionAndPageEvidence(endpoint, fixture)
+        minimalReportKeepsFactsAfterDescriptionStatementFails(endpoint, fixture)
         storeSpaceShapeGapDoesNotMeanMissing(endpoint, fixture)
         storeMinimalGrantsUseBestAvailableNames(endpoint, fixture)
         storeMinimalSideCapKeepsOtherFacts(endpoint, fixture)
@@ -2836,6 +2838,40 @@ final class SpaceConfigPlatformSuite {
         }
         assert limited.get('key') == [value: 'DOC']
         assertFinished(unavailable)
+
+        ReadOnly cleared = new ReadOnly(database(true, 'minimal.sql', 'minimal-cleared-description.sql'))
+        Map<?, ?> clearedReport = (Map<?, ?>) json(sendRequest(endpoint, fixture, 'GET', query, '', services(cleared)), 200)
+            .get('minimal')
+        assert clearedReport.get('description') == [state: 'absent']
+        assert clearedReport.get('category') == [value: ['docs', 'ops']]
+        assert clearedReport.get('pages') == [value: '1']
+        assertFinished(cleared)
+    }
+
+    private static void minimalReportKeepsFactsAfterDescriptionStatementFails(CustomEndpointDelegate endpoint,
+                                                                               RestFixture fixture) {
+        try (Connection actual = database(true, 'minimal.sql')) {
+            List<String> denied = new ArrayList<String>()
+            Connection restricted = (Connection) Proxy.newProxyInstance(Connection.class.classLoader,
+                [Connection] as Class<?>[], { Object proxy, Method method, Object[] args ->
+                    if (method.name == 'prepareStatement' && args[0].toString().contains('JOIN bodycontent')) {
+                        denied.add(args[0].toString())
+                        throw new SQLException('SELECT denied on BODYCONTENT', '42501')
+                    }
+                    return method.invoke(actual, args)
+                } as InvocationHandler)
+            ReadOnly read = new ReadOnly(restricted)
+            Map<String, String> query = [space: 'DOC', report: 'minimal', format: 'json']
+            Map<?, ?> values = (Map<?, ?>) json(sendRequest(endpoint, fixture, 'GET', query, '', services(read)), 200)
+                .get('minimal')
+            assert denied.size() == 1
+            Map<?, ?> description = (Map<?, ?>) values.get('description')
+            assert description.get('state') == 'failed' && !description.containsKey('value')
+            assert description.get('note').toString().contains('SELECT denied on BODYCONTENT')
+            assert values.get('key') == [value: 'DOC'] && values.get('pages') == [value: '1']
+            assert values.get('category') == [value: ['docs', 'ops']]
+            assertFinished(read)
+        }
     }
 
     private static void storeSpaceShapeGapDoesNotMeanMissing(CustomEndpointDelegate endpoint, RestFixture fixture) {
@@ -3029,6 +3065,31 @@ final class SpaceConfigPlatformSuite {
             assert override.get('state') == 'absent'
             assert override.get('value') == 'No. This space stores no colour values of its own.'
         }
+        assertFinished(read)
+    }
+
+    private static void brokenSpaceThemeDoesNotHideSiteTheme(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        ReadOnly read = new ReadOnly(database(true))
+        Components components = services(read)
+        List<String> calls = new ArrayList<String>()
+        components.values.put(ThemeManager, [getSpaceThemeKey: { String key ->
+            assert key == 'DOC'
+            calls.add('space')
+            throw new NoClassDefFoundError('fixture.space.ThemeProvider')
+        }, getGlobalThemeKey: { ->
+            calls.add('global')
+            return 'fixture:site-theme'
+        }, getAvailableThemeDescriptors: { ->
+            calls.add('catalogue')
+            return Collections.emptyList()
+        }] as ThemeManager)
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json'], '', components), 200)
+        List<Map<?, ?>> appearance = storeChildren(storeSection(report, 'spaceLookAndFeel'))
+        Map<?, ?> failed = appearance.find { Map<?, ?> item -> item.get('label') == 'Space theme' }
+        assert failed.get('state') == 'unreadable'
+        assert failed.get('diagnostics').toString().contains('NoClassDefFoundError - fixture.space.ThemeProvider')
+        assert appearance.find { Map<?, ?> item -> item.get('label') == 'Global theme' }.get('value') == 'fixture:site-theme'
+        assert calls == ['space', 'global', 'catalogue']
         assertFinished(read)
     }
 

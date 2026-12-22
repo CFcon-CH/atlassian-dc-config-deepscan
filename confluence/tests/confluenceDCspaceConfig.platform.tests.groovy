@@ -2242,10 +2242,7 @@ final class SpaceConfigPlatformSuite {
         // This retained reconciliation helper must not interpret an incomplete
         // catalogue as permission to mark every previously exported space gone.
         Method keys = Class.forName('MinimalScan').getMethod('existingKeys', Connection)
-        try (Connection seeded = database(true)) {
-            try (Statement statement = seeded.createStatement()) {
-                statement.executeUpdate("INSERT INTO spaces (spaceid, spacekey, spacename) VALUES (43, ' ', 'No usable key')")
-            }
+        try (Connection seeded = database(true, 'space-blank-key.sql')) {
             assert keys.invoke(null, seeded) == (['DOC'] as Set<String>)
         }
         try (Connection empty = database(false)) {

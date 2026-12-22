@@ -6,7 +6,7 @@ usage() {
     'Usage: ci/deepscan-test-run.sh candidate.tar baseline.tar NEW_EVIDENCE_DIR' \
     'Inputs must be trusted, unprefixed Git tree archives (git archive --format=tar).' \
     'Docker Desktop does not share the home directory: this runner uses docker create and docker cp for inputs and evidence, not bind mounts (-v).' \
-    'Build: /usr/local/bin/docker build -t deepscan-qa-t77473478:groovy3021 -f ci/deepscan-test.Dockerfile ci'
+    'Build: /usr/local/bin/docker build -t deepscan-qa-t77473478:groovy3021-nonroot -f ci/deepscan-test.Dockerfile ci'
 }
 
 run_gates() {
@@ -31,6 +31,8 @@ run_in_container() {
   {
     uname -m
     id -u
+    id -g
+    printf 'Image ID: %s\n' "$1"
     java -version
     "$JAVA_HOME_21_X64/bin/java" -version
     node --version
@@ -41,7 +43,7 @@ run_in_container() {
   for mode in candidate baseline; do
     printf 'Running %s suites\n' "$mode"
     mkdir "$mode"
-    tar -xf "$mode.tar" -C "$mode"
+    tar --no-same-owner -xf "$mode.tar" -C "$mode"
     (
       cd "$mode"
       git init -q
@@ -62,8 +64,8 @@ run_in_container() {
   done
 }
 
-if [[ $# == 1 && $1 == --in-container ]]; then
-  run_in_container
+if [[ $# == 2 && $1 == --in-container ]]; then
+  run_in_container "$2"
   exit
 fi
 if [[ $# == 1 && $1 == --help ]]; then
@@ -78,15 +80,22 @@ fi
 # Docker Desktop does not share the home directory. Stage files with docker cp
 # into a created container, and copy evidence back before removing it.
 docker=/usr/local/bin/docker
-image=deepscan-qa-t77473478:groovy3021
+image=deepscan-qa-t77473478:groovy3021-nonroot
+image_id=$("$docker" image inspect --format '{{.Id}}' "$image")
 mkdir -- "$3"
 evidence=$(cd -- "$3" && pwd -P)
+staging=$(mktemp -d "${TMPDIR:-/tmp}/deepscan-inputs.XXXXXXXX")
+container=
+trap 'if [[ -n $container ]]; then "$docker" rm -f "$container" >/dev/null; fi; rm -rf -- "$staging"' EXIT
+# docker cp preserves file modes but makes the destination files root-owned.
+cp -- "$1" "$staging/candidate.tar"
+cp -- "$2" "$staging/baseline.tar"
+chmod 0644 "$staging/candidate.tar" "$staging/baseline.tar"
 container=$("$docker" create --workdir /qa/evidence --entrypoint /bin/bash \
-  "$image" /qa/replay.sh --in-container)
-trap '"$docker" rm -f "$container" >/dev/null' EXIT
+  "$image_id" /qa/replay.sh --in-container "$image_id")
 "$docker" cp -- "$0" "$container:/qa/replay.sh"
-"$docker" cp -- "$1" "$container:/qa/candidate.tar"
-"$docker" cp -- "$2" "$container:/qa/baseline.tar"
+"$docker" cp -- "$staging/candidate.tar" "$container:/qa/candidate.tar"
+"$docker" cp -- "$staging/baseline.tar" "$container:/qa/baseline.tar"
 
 # Save the actual container status and keep partial evidence on test failure.
 start_status=0

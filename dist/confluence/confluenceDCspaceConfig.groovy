@@ -5250,7 +5250,8 @@ class Cx {
                 current.setLength(0)
             }
         }
-        if (current.length() > 0 && tokens.size() < MAX_TITLE_TOKENS) {
+        // Reaching the token cap clears current before the loop exits.
+        if (current.length() > 0) {
             tokens.add(current.toString())
         }
         return tokens
@@ -9116,8 +9117,8 @@ spaceConfig(
      * invoker, with the Confluence settings as the fallback for the two values it
      * shares with them. */
     try {
-        Object applicationProperties =
-            ComponentLocator.getComponent(Class.forName("com.atlassian.sal.api.ApplicationProperties"))
+        Class propertiesType = Class.forName("com.atlassian.sal.api.ApplicationProperties")
+        Object applicationProperties = ComponentLocator.getComponent(propertiesType)
         if (applicationProperties != null) {
             report.instanceBaseUrl = Pc.firstText(applicationProperties, ["getBaseUrl"])
             report.instanceTitle = Pc.firstText(applicationProperties, ["getDisplayName"])
@@ -9438,8 +9439,8 @@ class Cw {
         out.put("title", null)
         out.put("confluenceVersion", null)
         try {
-            Object applicationProperties =
-                ComponentLocator.getComponent(Class.forName("com.atlassian.sal.api.ApplicationProperties"))
+            Class propertiesType = Class.forName("com.atlassian.sal.api.ApplicationProperties")
+            Object applicationProperties = ComponentLocator.getComponent(propertiesType)
             if (applicationProperties != null) {
                 out.put("baseUrl", Pc.firstText(applicationProperties, ["getBaseUrl"]))
                 out.put("title", Pc.firstText(applicationProperties, ["getDisplayName"]))
@@ -9474,7 +9475,7 @@ class Cw {
      * costs the write, which has already happened by then. */
     static String pageUrl(String baseUrl, String pageId) {
         String prefix = Pc.trimBase(baseUrl)
-        if (prefix == null || prefix.isEmpty() || pageId == null || pageId.trim().isEmpty()) {
+        if (prefix.isEmpty() || pageId == null || pageId.trim().isEmpty()) {
             return null
         }
         return prefix + "/pages/viewpage.action?pageId=" + Pc.urlQuery(pageId.trim())

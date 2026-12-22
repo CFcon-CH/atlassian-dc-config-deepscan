@@ -104,10 +104,7 @@ class Probe {
         return duck(builder, "build", new Object[0])
     }
 
-    static String why(Throwable error) {
-        if (error == null) {
-            return null
-        }
+    private static String why(Throwable error) {
         String message = error.getMessage()
         String detail = error.getClass().getSimpleName() + (message == null ? "" : ": " + message)
         return detail.length() > 300 ? detail.substring(0, 300) + " [clamped]" : detail

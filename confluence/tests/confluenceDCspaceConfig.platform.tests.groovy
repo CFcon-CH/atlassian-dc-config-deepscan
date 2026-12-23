@@ -2713,6 +2713,7 @@ final class SpaceConfigPlatformSuite {
         storeGrantCapKeepsScopedOrderedPrefix(endpoint, fixture)
         storeGrantQueryGapIsNotAbsence(endpoint, fixture)
         storeEstateNamespaceCapsOmitOnlyAppConfig(endpoint, fixture)
+        storeEstateNamespacesUseSpaceSuffixNotPrefix(endpoint, fixture)
         storeEstateQueryGapsOmitOnlyFailedColumns(endpoint, fixture)
         storeEstateCoreGapsAreNotEmptyEstates(endpoint, fixture)
         emptyEstateIsNotAFailedRead(endpoint, fixture)
@@ -2874,6 +2875,16 @@ final class SpaceConfigPlatformSuite {
             }
             assertFinished(read)
         }
+    }
+
+    private static void storeEstateNamespacesUseSpaceSuffixNotPrefix(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        ReadOnly read = new ReadOnly(database(true, 'estate.sql', 'minimal.sql', 'store-estate-namespaces.sql'))
+        RestFixture.Reply reply = sendRequest(endpoint, fixture, 'GET', [:], '', services(read))
+        assert reply.status() == 200
+        String html = (String) reply.entity()
+        assert estateRow(html, 'ARCH').contains('<td class="col-appconfig" data-sort="0">')
+        assert estateRow(html, 'DOC').contains('<td class="col-appconfig" data-sort="2">plugin settings, Bandana</td>')
+        assertFinished(read)
     }
 
     private static void storeEstateQueryGapsOmitOnlyFailedColumns(CustomEndpointDelegate endpoint, RestFixture fixture) {

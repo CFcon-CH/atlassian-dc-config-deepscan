@@ -484,6 +484,7 @@ final class SpaceConfigPlatformSuite {
         String html = (String) reply.entity()
         assert html.contains('id="estateTable"')
         assert html.contains('ARCH: the stored value is not valid JSON.') == corruptEntry
+        assert !html.contains('<li></li>')
         assert journalReads == ['cfcon.cfgexport.confluence.ARCH', 'cfcon.cfgexport.confluence.DOC']
         String archived = estateRow(html, 'ARCH')
         String documented = estateRow(html, 'DOC')

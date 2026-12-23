@@ -138,6 +138,16 @@ fails('a decimal beyond the double range is an overflow, not a non-finite number
     'integral value exceeds signed long range') {
     CoreCanonical.normalize(new BigDecimal('1E+400'))
 }
+// Generator parameters may carry any other Number type; only its text is read.
+Number textOnly = new Number() {
+    @Override int intValue() { throw new UnsupportedOperationException('text only') }
+    @Override long longValue() { throw new UnsupportedOperationException('text only') }
+    @Override float floatValue() { throw new UnsupportedOperationException('text only') }
+    @Override double doubleValue() { throw new UnsupportedOperationException('text only') }
+    @Override String toString() { '1.25' }
+}
+check('a generator parameter of another number type is read from its text',
+    CoreCanonical.canonicalJson(CoreSupport.jsonSafe([rate: textOnly])), '{"rate":1.25}')
 
 // Read results and their coverage refuse impossible states.
 fails('negative coverage request', IllegalArgumentException, 'requested must not be negative') {

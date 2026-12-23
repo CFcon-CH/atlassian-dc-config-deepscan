@@ -40,7 +40,7 @@
  * INPUT jira/structuredoctor/LiveJiraGateway.groovy
  * INPUT jira/structuredoctor/LiveRepairInfrastructure.groovy
  * INPUT jira/structuredoctor/LiveStructureGateway.groovy
- * INPUT_SHA256 c817f7b9600823dfea85b6432aada4b9664f086a85547e43fcccb19b6576429c
+ * INPUT_SHA256 ccc29c60b1997ea3d2b88ffaf124c0a61630c2116526e99bdd26424c4ad1422b
  */
 
 import com.almworks.jira.structure.api.StructureComponents
@@ -687,10 +687,10 @@ final class CoreCanonical {
             }
             return integral.longValue()
         }
-        // Read before the type tests: after 'instanceof Double' the compiler coerces number
-        // to Double, and Groovy refuses that coercion for an infinite Float.
-        double binary = number.doubleValue()
-        if ((number instanceof Double || number instanceof Float) && !Double.isFinite(binary)) {
+        // Keep the type tests in their own statement: inside the condition the compiler coerces
+        // number to Double, and Groovy refuses that coercion for an infinite Float.
+        boolean binary = number instanceof Double || number instanceof Float
+        if (binary && !Double.isFinite(number.doubleValue())) {
             throw new IllegalArgumentException('non-finite number is not canonical')
         }
         BigDecimal decimal = new BigDecimal(number.toString()).stripTrailingZeros()

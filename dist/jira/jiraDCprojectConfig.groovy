@@ -603,7 +603,7 @@ class Dl {
         if (key.isEmpty()) {
             return null
         }
-        return base + "/plugins/servlet/project-config/" + key + (tail == null ? "" : "/" + tail)
+        return base + "/plugins/servlet/project-config/" + key + "/" + tail
     }
 
     /* ---- project pages -------------------------------------------------- */
@@ -5965,14 +5965,6 @@ class Scan {
             (message == null ? "" : " - " + message)
     }
 
-    private static String constantName(Object constant) {
-        if (constant == null) {
-            return Pc.NA
-        }
-        Object name = Pc.duck(constant, "getName", null)
-        return name == null ? constant.toString() : name.toString()
-    }
-
     private static String userLabel(ApplicationUser user) {
         if (user == null) {
             return null
@@ -6145,7 +6137,7 @@ class Scan {
                 Nd schemeNode = screenSchemeNode(entry.getValue())
                 List<String> users = usedBy.get(entry.getKey())
                 schemeNode.children.add(0, Nd.of("appliesTo", "Used by issue types")
-                    .val(users.isEmpty() ? "nothing" : users.join(", ")))
+                    .val(users.join(", ")))
                 self.add(schemeNode)
             }
 
@@ -6814,7 +6806,7 @@ class Scan {
              * all - reaching one through it means an unchecked cast back to
              * CustomField, which is the deprecated call with the warning removed. The
              * caller already holds the field, so nothing has to be asked for twice. */
-            CustomFieldType type = field == null ? null : field.getCustomFieldType()
+            CustomFieldType type = field.getCustomFieldType()
             if (type == null) {
                 self.failed("The field type of this context could not be resolved, " +
                     "so its default value was not read.")
@@ -7576,14 +7568,12 @@ class Scan {
              * means a new issue carries no security level at all. */
             Long defaultLevel = null
             boolean defaultLevelKnown = false
-            if (levelManager != null) {
-                try {
-                    defaultLevel = levelManager.getDefaultSecurityLevel(project)
-                    defaultLevelKnown = true
-                } catch (Exception error) {
-                    self.diagnostics.add("The default security level of this project could not be " +
-                        "read: " + describe(error))
-                }
+            try {
+                defaultLevel = levelManager.getDefaultSecurityLevel(project)
+                defaultLevelKnown = true
+            } catch (Exception error) {
+                self.diagnostics.add("The default security level of this project could not be " +
+                    "read: " + describe(error))
             }
             Nd defaultNode = Nd.of("issueSecurityDefault", "Default level for new issues")
             if (!defaultLevelKnown) {
@@ -7627,7 +7617,7 @@ class Scan {
                     levelNode.val(levelFacts.join(" - "))
                 }
                 List<SchemeEntity> members = byLevel.get(String.valueOf(level.getId()))
-                if (members == null || members.isEmpty()) {
+                if (members == null) {
                     levelNode.add(Nd.of("issueSecurityMember", "Members")
                         .absent("Nobody is granted this level."))
                 } else {
@@ -9238,7 +9228,7 @@ Map<String, Object> confluenceTarget(List<ApplicationLink> links, String applica
     result.put("link", null)
     result.put("factory", null)
 
-    if (applicationLinkId == null || applicationLinkId.trim().isEmpty()) {
+    if (Pc.text(applicationLinkId) == null) {
         result.put("error", "No target Confluence was selected, so there is nowhere to look and nothing is written.")
         return result
     }
@@ -9335,7 +9325,7 @@ Map<String, Object> confluenceCall(ApplicationLinkRequestFactory factory, Reques
          * the reading side waits. */
         request.setConnectionTimeout(Cx.CONNECT_TIMEOUT_MS)
         request.setSoTimeout(Cx.READ_TIMEOUT_MS)
-        if (jsonBody != null && !jsonBody.isEmpty()) {
+        if (jsonBody) {
             request.addHeader("Content-Type", "application/json")
             request.setRequestBody(jsonBody)
         }
@@ -9354,7 +9344,7 @@ Map<String, Object> confluenceCall(ApplicationLinkRequestFactory factory, Reques
          * Measured on a customer instance 2026-08-22: link found and preselected,
          * space call 401, user did not exist in Confluence. Saying so turns a dead
          * end into the next step. */
-        if (detail != null && detail.contains("401")) {
+        if (detail.contains("401")) {
             message = message + " A 401 here means Confluence refused the call, not that the address was wrong. " +
                 "The export calls Confluence as the Jira user who runs it, so check that this user exists in " +
                 "Confluence and may read spaces there."
@@ -10407,16 +10397,17 @@ Map<String, Object> confluenceWritePage(ApplicationLinkRequestFactory factory, S
     payload.put("body", bodyPayload)
 
     List<Map<String, Object>> ancestors = null
-    if (parentId != null && !parentId.trim().isEmpty()) {
+    String ancestorId = Pc.text(parentId)
+    if (ancestorId != null) {
         Map<String, Object> ancestor = new LinkedHashMap<String, Object>()
-        ancestor.put("id", parentId.trim())
+        ancestor.put("id", ancestorId)
         ancestors = new ArrayList<Map<String, Object>>()
         ancestors.add(ancestor)
     }
 
     String writeUrl = "/rest/api/content/" + existingId
     Map<String, Object> call = null
-    if (existingId == null || existingId.trim().isEmpty()) {
+    if (Pc.text(existingId) == null) {
         if (ancestors != null) {
             payload.put("ancestors", ancestors)
         }
@@ -10458,7 +10449,7 @@ Map<String, Object> confluenceWritePage(ApplicationLinkRequestFactory factory, S
 
     Map<String, Object> json = (Map<String, Object>) call.get("json")
     String writtenId = Cx.str(json, "id", existingId)
-    if (writtenId == null || writtenId.trim().isEmpty()) {
+    if (Pc.text(writtenId) == null) {
         result.put("error", "Confluence accepted the write but returned no page ID, so the result cannot be confirmed.")
         return result
     }
@@ -10706,7 +10697,7 @@ projectConfig(
                     return refuse(400, "minimal", "The overview page " + minimalParent + " sits in space \"" +
                         String.valueOf(picked.get("spaceKey")) + "\", not in \"" + minimalSpace + "\". Nothing is written.")
                 }
-                minimalParentName = picked.get("title") == null ? null : picked.get("title").toString()
+                minimalParentName = picked.get("title").toString()
             }
             ProjectManager minimalProjects = ComponentAccessor.getProjectManager()
             Map<String, Object> minimalCollect = minimalContext()
@@ -10943,7 +10934,9 @@ projectConfig(
         return refuse(400, "validate", "The export payload carries no configuration sections. " +
             "Nothing is written. Reload the report and press the button again.")
     }
-    if (Pc.text(Cx.str(Cx.sub(request, "project"), "key", null)) == null) {
+    Map<String, Object> projectIdentity = Cx.sub(request, "project")
+    String loggedKey = Cx.str(projectIdentity, "key", "")
+    if (loggedKey.isEmpty()) {
         return refuse(400, "validate", "The export payload names no project. Nothing is written.")
     }
 
@@ -10997,7 +10990,7 @@ projectConfig(
                 "\", not in \"" + spaceKey + "\". Nothing is written.")
         }
         parentId = parentRaw
-        parentTitle = parent.get("title") == null ? null : parent.get("title").toString()
+        parentTitle = parent.get("title").toString()
         parentAction = "found"
     }
 
@@ -11070,7 +11063,7 @@ projectConfig(
         return refuse(500, "write", "The Confluence page could not be written: " + String.valueOf(written.get("error")))
     }
 
-    String pageId = written.get("id") == null ? null : written.get("id").toString()
+    String pageId = written.get("id").toString()
     Object pageVersion = written.get("version")
     if (pageVersion == null) {
         outcome.warnings.add("The page was written, but its new version number could not be read back from Confluence.")
@@ -11090,8 +11083,7 @@ projectConfig(
         outcome.warnings.add(parentVerdict.get("reason").toString())
     }
 
-    Map<String, Object> projectIdentity = Cx.sub(request, "project")
-    String overviewLabel = Cx.str(projectIdentity, "name", Cx.str(projectIdentity, "key", title))
+    String overviewLabel = Cx.str(projectIdentity, "name", loggedKey)
     Map overview = OverviewExport.maintain("jira", parentId, pageId, title, spaceKey, overviewLabel,
         outcome.sections,
         { -> confluenceOverviewRead(factory, parentId) },
@@ -11101,26 +11093,21 @@ projectConfig(
      * overview did. A log that cannot be written is reported with the export; it
      * never turns a written page into a failed export. */
     Map<String, Object> exportLog
-    String loggedKey = Cx.str(projectIdentity, "key", "")
-    if (loggedKey.isEmpty()) {
-        exportLog = [state: "failed", reason: "The export named no project key, so it was not logged."] as Map<String, Object>
-    } else {
-        try {
-            Map<String, Object> logStore = exportLogStore()
-            if (logStore.get("ok") != Boolean.TRUE) {
-                exportLog = [state: "failed", reason: String.valueOf(logStore.get("error"))] as Map<String, Object>
-            } else {
-                ApplicationUser exporter = ComponentAccessor.getJiraAuthenticationContext().getLoggedInUser()
-                Map<String, Object> logEntry = ExportLog.entry("jira", loggedKey, ExportLog.stamp(),
-                    exporter == null ? null : exporter.getName(),
-                    [target: confluenceLinkName(link), spaceKey: spaceKey, pageId: pageId, title: title,
-                     parentPageId: parentId, parentTitle: parentTitle] as Map<String, Object>)
-                exportLog = ExportLog.write(logStore.get("settings"), "jira", loggedKey, logEntry)
-            }
-        } catch (Throwable error) {
-            exportLog = [state: "failed", reason: "The export log could not be written: " +
-                error.getClass().getSimpleName()] as Map<String, Object>
+    try {
+        Map<String, Object> logStore = exportLogStore()
+        if (logStore.get("ok") != Boolean.TRUE) {
+            exportLog = [state: "failed", reason: String.valueOf(logStore.get("error"))] as Map<String, Object>
+        } else {
+            ApplicationUser exporter = ComponentAccessor.getJiraAuthenticationContext().getLoggedInUser()
+            Map<String, Object> logEntry = ExportLog.entry("jira", loggedKey, ExportLog.stamp(),
+                exporter == null ? null : exporter.getName(),
+                [target: confluenceLinkName(link), spaceKey: spaceKey, pageId: pageId, title: title,
+                 parentPageId: parentId, parentTitle: parentTitle] as Map<String, Object>)
+            exportLog = ExportLog.write(logStore.get("settings"), "jira", loggedKey, logEntry)
         }
+    } catch (Throwable error) {
+        exportLog = [state: "failed", reason: "The export log could not be written: " +
+            error.getClass().getSimpleName()] as Map<String, Object>
     }
 
     Map<String, Object> response = new LinkedHashMap<String, Object>()

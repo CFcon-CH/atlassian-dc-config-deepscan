@@ -96,8 +96,10 @@ final class CoreCanonical {
             }
             return integral.longValue()
         }
-        if ((number instanceof Double && !Double.isFinite(number.doubleValue())) ||
-            (number instanceof Float && !Float.isFinite(number.floatValue()))) {
+        // Read before the type tests: after 'instanceof Double' the compiler coerces number
+        // to Double, and Groovy refuses that coercion for an infinite Float.
+        double binary = number.doubleValue()
+        if ((number instanceof Double || number instanceof Float) && !Double.isFinite(binary)) {
             throw new IllegalArgumentException('non-finite number is not canonical')
         }
         BigDecimal decimal = new BigDecimal(number.toString()).stripTrailingZeros()

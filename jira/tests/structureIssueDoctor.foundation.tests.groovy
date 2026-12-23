@@ -125,6 +125,19 @@ fails('negative integral overflow', IllegalArgumentException, 'integral value ex
 fails('decimal overflow', IllegalArgumentException, 'integral value exceeds signed long range') {
     CoreCanonical.normalize(new BigDecimal('1E+30'))
 }
+[Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NaN,
+ Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY].each { Number value ->
+    fails('non-finite ' + value.class.simpleName + ' ' + value, IllegalArgumentException,
+        'non-finite number is not canonical') {
+        CoreCanonical.normalize(value)
+    }
+}
+check('a float keeps its own decimal digits instead of those of the widened double',
+    CoreCanonical.normalize(0.1f), new BigDecimal('0.1'))
+fails('a decimal beyond the double range is an overflow, not a non-finite number', IllegalArgumentException,
+    'integral value exceeds signed long range') {
+    CoreCanonical.normalize(new BigDecimal('1E+400'))
+}
 
 // Read results and their coverage refuse impossible states.
 fails('negative coverage request', IllegalArgumentException, 'requested must not be negative') {

@@ -726,6 +726,14 @@ final class SpaceConfigPlatformSuite {
         assert missing.get('error') == 'No space with key DOC was found.'
         assertFinished(empty)
 
+        ReadOnly withoutSpaceAdmins = new ReadOnly(database(true, 'estate.sql', 'minimal.sql', 'minimal-no-space-admins.sql'))
+        Map<?, ?> scoped = json(sendRequest(endpoint, fixture, 'GET', query, '', services(withoutSpaceAdmins)), 200)
+        Map<?, ?> scopedValues = (Map<?, ?>) scoped.get('minimal')
+        // A global grant and a local view grant are not space administrators.
+        assert scopedValues.get('admins') == [state: 'absent']
+        assert scopedValues.get('category') == [value: ['docs', 'ops']]
+        assertFinished(withoutSpaceAdmins)
+
         ReadOnly executor = new ReadOnly(database(true, 'minimal.sql'))
         Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', query, '', services(executor)), 200)
         assert report.get('ok') == true

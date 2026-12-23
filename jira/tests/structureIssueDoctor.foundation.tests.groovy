@@ -92,6 +92,8 @@ check('unproven occurrence provenance withholds the planning fingerprint',
     snapshot.copyWith(occurrences: [occurrence.copyWith(provenanceComplete: false)]).planningFingerprint(), null)
 
 // Canonical normalisation of scalar, array and number shapes.
+check('sets sort lexicographically by canonical JSON, not by insertion or numeric order',
+    CoreCanonical.canonicalJson([2L, 10L, '1'] as LinkedHashSet), '["1",10,2]')
 check('characters, GStrings and enums become text',
     CoreCanonical.canonicalJson([c: (char) 'x', g: "v${1}", e: ReadState.FAILED]),
     '{"c":"x","e":"FAILED","g":"v1"}')

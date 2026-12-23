@@ -49,7 +49,9 @@ final class DcAutomationMapping {
         if (!(created instanceof Date)) throw new IllegalArgumentException('Missing audit date')
         List associated = list(property(bean, 'globalAssociatedItems'))
         boolean complete = true
-        for (Object component : list(property(bean, 'componentChanges'))) {
+        Iterator<?> components = list(property(bean, 'componentChanges')).iterator()
+        while (components.hasNext()) {
+            Object component = components.next()
             Object page = property(component, 'associatedItems')
             List results = list(property(page, 'results'))
             long total = CoreAutomationJsonSupport.flexibleLong(property(page, 'total'), 'total')
@@ -58,7 +60,9 @@ final class DcAutomationMapping {
             associated.addAll(results)
         }
         Set<Long> issueIds = new LinkedHashSet<>()
-        for (Object item : associated) {
+        Iterator<?> associatedItems = associated.iterator()
+        while (associatedItems.hasNext()) {
+            Object item = associatedItems.next()
             String type = String.valueOf(property(item, 'typeName'))
             if (type.equalsIgnoreCase('issue')) {
                 Object id = property(item, 'id')

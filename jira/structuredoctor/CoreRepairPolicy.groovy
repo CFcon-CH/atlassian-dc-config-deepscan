@@ -12,7 +12,9 @@ final class CoreRepairPolicy {
         }
         Set<String> sources = new LinkedHashSet<>(request.expectedFingerprints?.keySet() ?: [])
         sources.addAll(refresh.currentFingerprints?.keySet() ?: [])
-        for (String source : sources.sort()) {
+        Iterator<String> orderedSources = sources.sort().iterator()
+        while (orderedSources.hasNext()) {
+            String source = orderedSources.next()
             if (request.expectedFingerprints?.get(source) !=
                 refresh.currentFingerprints?.get(source)) blockers.add('stale:' + source)
         }

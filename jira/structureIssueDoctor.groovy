@@ -173,7 +173,9 @@ final class DoctorLiveAccess {
 
             boolean complete = true
             int unresolvedCreatorReferences = 0
-            for (Map<String, Object> row : rows) {
+            Iterator<Map<String, Object>> rowsToLink = rows.iterator()
+            while (rowsToLink.hasNext()) {
+                Map<String, Object> row = rowsToLink.next()
                 Long creatorReference = (Long) row.creatorReference
                 Long generatorId = LiveStructureGateway.resolveGeneratorId(
                     creatorReference, generatorIdsByRow, generatorIds)
@@ -186,7 +188,9 @@ final class DoctorLiveAccess {
             List<Map<String, Object>> generators = []
             Map<Long, String> moduleKeys = [:]
             int unreadableGenerators = 0
-            for (Long generatorId : generatorIds) {
+            Iterator<Long> generatorCursor = generatorIds.iterator()
+            while (generatorCursor.hasNext()) {
+                Long generatorId = generatorCursor.next()
                 try {
                     Object generator = components.getGeneratorManager().getGenerator(generatorId)
                     String moduleKey = String.valueOf(
@@ -213,7 +217,9 @@ final class DoctorLiveAccess {
                     complete = false
                 }
             }
-            for (Map<String, Object> row : rows) {
+            Iterator<Map<String, Object>> rowsToNormalize = rows.iterator()
+            while (rowsToNormalize.hasNext()) {
+                Map<String, Object> row = rowsToNormalize.next()
                 Long creatorReference = (Long) row.creatorReference
                 Long creatorId = (Long) row.creatorId
                 if (creatorReference == null) {
@@ -286,7 +292,9 @@ final class DoctorLiveAccess {
                 if (builtInParent != null) candidates.add(builtInParent.getId())
                 List<Long> parentLinkIds = []
                 List<Long> epicLinkIds = []
-                for (CustomField field : parentFields) {
+                Iterator<CustomField> parentFieldCursor = parentFields.iterator()
+                while (parentFieldCursor.hasNext()) {
+                    CustomField field = parentFieldCursor.next()
                     Object rawParentValue = issue.getCustomFieldValue(field)
                     List<Long> resolved = resolveIssueIds(service, actor, rawParentValue)
                     if (hasParentValue(rawParentValue) && resolved.isEmpty()) {
@@ -351,7 +359,9 @@ final class DoctorLiveAccess {
         } else if (rawReferences instanceof Object[]) {
             references = Arrays.asList((Object[]) rawReferences)
         }
-        for (Object reference : references) {
+        Iterator<?> referenceCursor = references.iterator()
+        while (referenceCursor.hasNext()) {
+            Object reference = referenceCursor.next()
             Object owner = InvokerHelper.invokeMethod(reference, 'getBundle', null)
             if (owner != bundle) continue
             Object service = InvokerHelper.invokeMethod(
@@ -430,7 +440,9 @@ final class DoctorLiveAccess {
 
     @CompileDynamic
     private static Collection<?> hierarchyPage(Object hierarchyApi, int pageSize) {
-        for (int page : [1, 0]) {
+        Iterator<Integer> firstPages = [1, 0].iterator()
+        while (firstPages.hasNext()) {
+            int page = firstPages.next()
             try {
                 Object value = InvokerHelper.invokeMethod(
                     hierarchyApi, 'findAll', [page, pageSize] as Object[])
@@ -451,7 +463,9 @@ final class DoctorLiveAccess {
         Collection<?> values = value instanceof Collection ?
             (Collection<?>) value : (value == null ? [] : [value])
         List<Long> result = []
-        for (Object item : values) {
+        Iterator<?> valueCursor = values.iterator()
+        while (valueCursor.hasNext()) {
+            Object item = valueCursor.next()
             Issue issue = item instanceof Issue ? (Issue) item : null
             Object issueResult = null
             if (issue == null && item instanceof Number) {
@@ -582,14 +596,18 @@ Closure<Map<String, Object>> errorDetails = { ErrorCollection errors ->
     List<String> messages = []
     Collection<?> rawMessages = errors.getErrorMessages()
     if (rawMessages != null) {
-        for (Object message : rawMessages) {
+        Iterator<?> messageCursor = rawMessages.iterator()
+        while (messageCursor.hasNext()) {
+            Object message = messageCursor.next()
             messages.add(String.valueOf(message))
         }
     }
     Map<String, String> fields = [:]
     Map<?, ?> rawFields = errors.getErrors()
     if (rawFields != null) {
-        for (Map.Entry<?, ?> entry : rawFields.entrySet()) {
+        Iterator<Map.Entry<?, ?>> fieldCursor = rawFields.entrySet().iterator()
+        while (fieldCursor.hasNext()) {
+            Map.Entry<?, ?> entry = fieldCursor.next()
             fields.put(String.valueOf(entry.getKey()), String.valueOf(entry.getValue()))
         }
     }
@@ -608,7 +626,9 @@ Closure<String> queryValue = { Object queryParams, String name ->
 Closure<List<Issue>> issueValues = { Object raw ->
     List<Issue> values = []
     Collection<?> items = raw instanceof Collection ? (Collection<?>) raw : (raw == null ? [] : [raw])
-    for (Object item : items) {
+    Iterator<?> itemCursor = items.iterator()
+    while (itemCursor.hasNext()) {
+        Object item = itemCursor.next()
         if (item instanceof Issue) {
             values.add((Issue) item)
         } else if (item != null) {
@@ -683,7 +703,9 @@ Closure<ParentUpdateCheck> validateParentUpdate = {
     String targetId = String.valueOf(target.getId())
     if (!candidateValues.contains(targetId)) candidateValues.add(targetId)
     List<Map<String, Object>> attempts = []
-    for (String candidateValue : candidateValues) {
+    Iterator<String> candidateCursor = candidateValues.iterator()
+    while (candidateCursor.hasNext()) {
+        String candidateValue = candidateCursor.next()
         IssueInputParameters input = issueService.newIssueInputParameters()
         input.setSkipScreenCheck(true)
         input.addCustomFieldValue(parentField.getId(), candidateValue)
@@ -824,7 +846,9 @@ Closure<InspectionResult> inspectStructure = { Long structureId, String rawIssue
             String jql = parameters.get(CoreGeneratorParameters.JQL)?.toString()
             if (!jql) {
                 Map.Entry<Object, Object> jqlEntry = null
-                for (Map.Entry<Object, Object> entry : parameters.entrySet()) {
+                Iterator<Map.Entry<Object, Object>> parameterCursor = parameters.entrySet().iterator()
+                while (parameterCursor.hasNext()) {
+                    Map.Entry<Object, Object> entry = parameterCursor.next()
                     if (String.valueOf(entry.getKey()).equalsIgnoreCase('jql')) {
                         jqlEntry = entry
                         break
@@ -854,7 +878,9 @@ Closure<InspectionResult> inspectStructure = { Long structureId, String rawIssue
     }
 
     Map<Long, Map<String, Object>> generatorsById = [:]
-    for (Map<String, Object> generator : generators) {
+    Iterator<Map<String, Object>> generatorCursor = generators.iterator()
+    while (generatorCursor.hasNext()) {
+        Map<String, Object> generator = generatorCursor.next()
         Object rawGeneratorId = generator.get('id')
         if (rawGeneratorId instanceof Number) {
             generatorsById.put(((Number) rawGeneratorId).longValue(), generator)
@@ -867,7 +893,9 @@ Closure<InspectionResult> inspectStructure = { Long structureId, String rawIssue
     boolean hasRootOccurrence = false
     boolean hasChildOccurrence = false
     boolean hasOccurrenceWithoutResolvedCreator = false
-    for (Map<String, Object> occurrence : issueOccurrenceRows) {
+    Iterator<Map<String, Object>> occurrenceCursor = issueOccurrenceRows.iterator()
+    while (occurrenceCursor.hasNext()) {
+        Map<String, Object> occurrence = occurrenceCursor.next()
         Long creatorId = occurrence.get('creatorId') instanceof Number ?
             ((Number) occurrence.get('creatorId')).longValue() : null
         Map<String, Object> creator = creatorId == null ? null : generatorsById.get(creatorId)
@@ -1070,11 +1098,15 @@ Closure<InspectionResult> inspectStructure = { Long structureId, String rawIssue
     if (prerequisitesForValidation && !validation.isValid()) fixBlockers.add('Jira validation rejected the update.')
 
     Map<String, Object> sourceLookupReport = [:]
-    for (Map.Entry<String, Object> entry : sourceLookup.entrySet()) {
+    Iterator<Map.Entry<String, Object>> sourceEntries = sourceLookup.entrySet().iterator()
+    while (sourceEntries.hasNext()) {
+        Map.Entry<String, Object> entry = sourceEntries.next()
         if (entry.getKey() != 'field') sourceLookupReport.put(entry.getKey(), entry.getValue())
     }
     Map<String, Object> parentLookupReport = [:]
-    for (Map.Entry<String, Object> entry : parentLookup.entrySet()) {
+    Iterator<Map.Entry<String, Object>> parentEntries = parentLookup.entrySet().iterator()
+    while (parentEntries.hasNext()) {
+        Map.Entry<String, Object> entry = parentEntries.next()
         if (entry.getKey() != 'field') parentLookupReport.put(entry.getKey(), entry.getValue())
     }
     Map<String, Object> payload = [

@@ -45,7 +45,9 @@ final class DoctorRepairApplication {
         }
         if (repairPackage == null) return result(404, 'REPAIR_PACKAGE_NOT_FOUND', [])
         Map<String, String> expected = new LinkedHashMap<>()
-        for (EvidenceRequirement requirement : repairPackage.requirements ?: []) {
+        Iterator<EvidenceRequirement> requirements = (repairPackage.requirements ?: []).iterator()
+        while (requirements.hasNext()) {
+            EvidenceRequirement requirement = requirements.next()
             String previous = expected.put(requirement.source, requirement.fingerprint)
             if (previous != null && previous != requirement.fingerprint) {
                 return result(409, 'CONFLICTING_REQUIREMENTS', [requirement.source])

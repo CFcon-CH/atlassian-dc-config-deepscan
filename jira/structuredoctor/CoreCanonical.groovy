@@ -69,7 +69,7 @@ final class CoreCanonical {
         if (value instanceof Set) {
             List<Object> normalized = ((Set<?>) value).collect { Object item -> normalize(item) }
             normalized.sort { Object left, Object right ->
-                JsonOutput.toJson(left) <=> JsonOutput.toJson(right)
+                JsonOutput.toJson(left).compareTo(JsonOutput.toJson(right))
             }
             return normalized
         }

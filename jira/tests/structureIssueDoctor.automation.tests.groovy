@@ -323,6 +323,13 @@ check('each conflict records both rule revisions',
 check('clear warnings are ordered by target even if rule action order is reversed',
     matching.findAll(AutomationConflictType.CLEAR_ON_EMPTY)*.target, ['field:parent', 'link:900'])
 
+// The analyzer also accepts typed snapshots directly, without the JSON parsers.
+def clearWarnings = analyzer.analyze(ReadResult.complete([
+    writerB.copyWith(clears: ['link:900', null, 'field:parent'])
+]), fullEmptyAudit, context).findAll(AutomationConflictType.CLEAR_ON_EMPTY)
+check('clear warnings from a direct snapshot sort a null target first',
+    clearWarnings*.target, [null, 'field:parent', 'link:900'])
+
 AutomationAnalysis separateProjects = analyzer.analyze(ReadResult.complete([
     writerA, writerB.copyWith(projectIds: [102L])
 ]), fullEmptyAudit, context.copyWith(scope: selectedScope.copyWith(projectIds: [101L, 102L])))

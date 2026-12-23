@@ -215,6 +215,7 @@ final class SpaceConfigPlatformSuite {
         minimalReportDistinguishesAbsentAndUnmeasured(endpoint, fixture)
         minimalReportDistinguishesPersonalLabelsFromSpaceCategories(endpoint, fixture)
         estateDoesNotCountTemplateLabelsAsSpaceCategories(endpoint, fixture)
+        minimalReportOmitsDescriptionWhenAssociationIsAbsent(endpoint, fixture)
         minimalReportFormatsCarryTheSelectedSpace(endpoint, fixture)
         parentPickerUsesCurrentPages(endpoint, fixture)
         parentPickerBoundsIndexReadsAndResults(endpoint, fixture)
@@ -729,6 +730,18 @@ final class SpaceConfigPlatformSuite {
         String row = estateRow((String) reply.entity(), 'DOC')
         assert row.contains('<td class="col-categories num" data-sort="0">0</td>')
         assert row.contains('<td class="col-stylesheet num" data-sort="1"><span class="muted">yes</span>')
+        assertFinished(read)
+    }
+
+    private static void minimalReportOmitsDescriptionWhenAssociationIsAbsent(CustomEndpointDelegate endpoint,
+                                                                                    RestFixture fixture) {
+        ReadOnly read = new ReadOnly(database(true, 'estate.sql', 'minimal.sql'))
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'ARCH', report: 'minimal', format: 'json'],
+            '', services(read)), 200)
+        assert report.get('space') == [key: 'ARCH', name: 'Archived']
+        Map<?, ?> values = (Map<?, ?>) report.get('minimal')
+        assert values.get('description') == [state: 'absent']
+        assert values.get('pages') == [value: '0']
         assertFinished(read)
     }
 

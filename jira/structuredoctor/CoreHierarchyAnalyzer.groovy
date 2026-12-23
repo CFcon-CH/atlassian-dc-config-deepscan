@@ -46,7 +46,9 @@ final class CoreHierarchyAnalyzer {
             analyzeRelation(snapshot, relation, relationsByIssue, levelsByIssueType,
                 topRank, findings, blockers)
         }
-        for (OccurrenceSnapshot occurrence : snapshot.occurrences) {
+        Iterator<OccurrenceSnapshot> occurrences = snapshot.occurrences.iterator()
+        while (occurrences.hasNext()) {
+            OccurrenceSnapshot occurrence = occurrences.next()
             analyzeOccurrence(snapshot, occurrence, relationsByIssue, findings, blockers)
         }
 

@@ -75,7 +75,7 @@ final class CoreAutomationJsonSupport {
         Map<String, Object> triggerNode = objectValue(value.trigger, 'trigger')
         List<Map<String, Object>> nodes = []
         flattenComponent(triggerNode, nodes)
-        for (Map<String, Object> component : objectList(value.components, 'components')) {
+        objectList(value.components, 'components').each { Map<String, Object> component ->
             flattenComponent(component, nodes)
         }
         List<String> reads = officialReads(nodes)
@@ -193,7 +193,8 @@ final class CoreAutomationJsonSupport {
             throw new IllegalArgumentException(name + ' must be an object')
         }
         Map<String, List<String>> result = new LinkedHashMap<>()
-        for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+        for (Iterator<Map.Entry<?, ?>> entries = ((Map<?, ?>) value).entrySet().iterator(); entries.hasNext();) {
+            Map.Entry<?, ?> entry = entries.next()
             String key = text(entry.key, name)
             result.put(key, stringList(entry.value, name))
         }
@@ -215,28 +216,31 @@ final class CoreAutomationJsonSupport {
                                          List<Map<String, Object>> result) {
         requireExactKeys(node, COMPONENT_KEYS, COMPONENT_REQUIRED_KEYS)
         result.add(node)
-        for (Map<String, Object> child : objectList(node.children, 'children')) {
+        for (Iterator<Map<String, Object>> children = objectList(node.children, 'children').iterator(); children.hasNext();) {
+            Map<String, Object> child = children.next()
             flattenComponent(child, result)
         }
-        for (Map<String, Object> condition : objectList(node.conditions, 'conditions')) {
+        for (Iterator<Map<String, Object>> conditions = objectList(node.conditions, 'conditions').iterator(); conditions.hasNext();) {
+            Map<String, Object> condition = conditions.next()
             flattenComponent(condition, result)
         }
     }
 
     private static List<String> officialReads(List<Map<String, Object>> nodes) {
         LinkedHashSet<String> reads = [] as LinkedHashSet<String>
-        for (Map<String, Object> node : nodes) {
+        for (Iterator<Map<String, Object>> nodeCursor = nodes.iterator(); nodeCursor.hasNext();) {
+            Map<String, Object> node = nodeCursor.next()
             Map<String, Object> componentValue = valueMap(node.value)
             Object fields = componentValue.fields
             if (fields instanceof List) {
-                for (Object field : (List<?>) fields) {
+                ((List<?>) fields).each { Object field ->
                     Map<String, Object> fieldValue = objectValue(field, 'field')
                     reads.add('field:' + text(fieldValue.value, 'field.value'))
                 }
             }
             Object linkTypes = componentValue.linkTypes
             if (linkTypes instanceof List) {
-                for (Object linkType : (List<?>) linkTypes) {
+                ((List<?>) linkTypes).each { Object linkType ->
                     reads.add('link:' + flexibleLong(linkType, 'linkType'))
                 }
             }

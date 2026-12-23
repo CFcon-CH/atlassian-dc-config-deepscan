@@ -18,6 +18,7 @@ import com.atlassian.confluence.pages.Page
 import com.atlassian.confluence.pages.PageManager
 import com.atlassian.confluence.pages.templates.PageTemplate
 import com.atlassian.confluence.pages.templates.PageTemplateManager
+import com.atlassian.confluence.plugin.descriptor.ThemeModuleDescriptor
 import com.atlassian.confluence.search.service.ContentTypeEnum
 import com.atlassian.confluence.search.v2.BooleanOperator
 import com.atlassian.confluence.search.v2.Index
@@ -44,6 +45,8 @@ import com.atlassian.plugin.Plugin
 import com.atlassian.plugin.PluginAccessor
 import com.atlassian.plugin.ModuleDescriptor
 import com.atlassian.plugin.metadata.PluginMetadataManager
+import com.atlassian.plugin.module.Element
+import com.atlassian.plugin.module.ModuleFactory
 import com.atlassian.sal.api.ApplicationProperties
 import com.atlassian.sal.api.component.ComponentLocator
 import com.atlassian.sal.api.pluginsettings.PluginSettings
@@ -253,6 +256,7 @@ final class SpaceConfigPlatformSuite {
         macroPrerequisiteFailuresDoNotScan(endpoint, fixture)
         macroBudgetSkipsUnstartedNames()
         templatesStaySeparatedByOwnership(endpoint, fixture)
+        lookAndFeelResolvesInstalledThemeDescriptors(endpoint, fixture)
         lookAndFeelReportsStoredOverrides(endpoint, fixture, 'custom', '{"colours":{"topbar":"#123456"}}')
         lookAndFeelReportsStoredOverrides(endpoint, fixture, 'global', null)
         lookAndFeelReportsStoredOverrides(endpoint, fixture, null, '{"colours":{"topbar":"#123456"}}')
@@ -3196,6 +3200,38 @@ final class SpaceConfigPlatformSuite {
         List<Map<?, ?>> styles = (List<Map<?, ?>>) style.get('children')
         assert styles.find { Map<?, ?> item -> item.get('label') == 'Space theme' }.get('value') == 'fixture:removed-theme'
         assert styles.find { Map<?, ?> item -> item.get('label') == 'Global theme' }.get('state') == 'absent'
+        assertFinished(read)
+    }
+
+    private static ThemeModuleDescriptor installedTheme(String key, String name) {
+        Plugin plugin = [getKey: { -> 'fixture.themes' }, getScopeKey: { -> Optional.empty() }] as Plugin
+        Map<String, String> attributes = [key: key, name: name, 'class': 'com.atlassian.confluence.themes.BasicTheme']
+        // Adapt the fixture's descriptor metadata; the actual descriptor builds its own complete key.
+        Element element = [attributeValue: { String attribute, Object... ignored -> attributes.get(attribute) },
+            element: { String ignored -> null }, elementTextTrim: { String ignored -> null },
+            elements: { Object... ignored -> Collections.emptyList() }] as Element
+        ThemeModuleDescriptor descriptor = new ThemeModuleDescriptor(ModuleFactory.LEGACY_MODULE_FACTORY, null, null)
+        descriptor.init(plugin, element)
+        return descriptor
+    }
+
+    private static void lookAndFeelResolvesInstalledThemeDescriptors(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        List<ThemeModuleDescriptor> descriptors = [installedTheme('other', 'Other theme'),
+            installedTheme('space-theme', 'Documentation theme'), installedTheme('site-theme', null)]
+        ReadOnly read = new ReadOnly(database(true))
+        Components components = services(read)
+        components.values.put(ThemeManager, [getSpaceThemeKey: { String key ->
+            assert key == 'DOC'
+            return 'fixture.themes:space-theme'
+        }, getGlobalThemeKey: { -> 'fixture.themes:site-theme' },
+            getAvailableThemeDescriptors: { -> descriptors }] as ThemeManager)
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json'], '', components), 200)
+        Map<?, ?> style = catalogueSection(report, 'spaceLookAndFeel')
+        List<Map<?, ?>> items = (List<Map<?, ?>>) style.get('children')
+        Map<?, ?> spaceTheme = items.find { Map<?, ?> item -> item.get('label') == 'Space theme' }
+        Map<?, ?> globalTheme = items.find { Map<?, ?> item -> item.get('label') == 'Global theme' }
+        assert spaceTheme.get('value') == 'Documentation theme (fixture.themes:space-theme)'
+        assert globalTheme.get('value') == 'site-theme (fixture.themes:site-theme)'
         assertFinished(read)
     }
 

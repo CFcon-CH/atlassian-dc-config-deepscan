@@ -220,6 +220,8 @@ final class SpaceConfigPlatformSuite {
         minimalReportDistinguishesAbsentAndUnmeasured(endpoint, fixture)
         minimalReportReturnsEmptyRowsForReadableEmptyEstate(endpoint, fixture)
         minimalReportOmitsMarkupOnlyDescription(endpoint, fixture)
+        minimalReportDistinguishesPersonalLabelsFromSpaceCategories(endpoint, fixture)
+        estateDoesNotCountTemplateLabelsAsSpaceCategories(endpoint, fixture)
         minimalReportFormatsCarryTheSelectedSpace(endpoint, fixture)
         parentPickerUsesCurrentPages(endpoint, fixture)
         parentPickerBoundsIndexReadsAndResults(endpoint, fixture)
@@ -755,6 +757,28 @@ final class SpaceConfigPlatformSuite {
         Map<?, ?> values = (Map<?, ?>) report.get('minimal')
         assert values.get('description') == [state: 'absent']
         assert values.get('category') == [value: ['docs', 'ops']]
+        assertFinished(read)
+    }
+
+    private static void minimalReportDistinguishesPersonalLabelsFromSpaceCategories(CustomEndpointDelegate endpoint,
+                                                                                     RestFixture fixture) {
+        ReadOnly read = new ReadOnly(database(true, 'minimal.sql', 'minimal-no-category.sql'))
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', report: 'minimal', format: 'json'],
+            '', services(read)), 200)
+        assert report.get('space') == [key: 'DOC', name: 'Documentation & Operations']
+        Map<?, ?> values = (Map<?, ?>) report.get('minimal')
+        assert values.get('category') == [state: 'absent']
+        assert values.get('description') == [value: 'Reference material']
+        assertFinished(read)
+    }
+
+    private static void estateDoesNotCountTemplateLabelsAsSpaceCategories(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        ReadOnly read = new ReadOnly(database(true, 'estate.sql', 'minimal.sql', 'minimal-no-category.sql'))
+        RestFixture.Reply reply = sendRequest(endpoint, fixture, 'GET', [:], '', services(read))
+        assert reply.status() == 200 && reply.type() == 'text/html; charset=UTF-8'
+        String row = estateRow((String) reply.entity(), 'DOC')
+        assert row.contains('<td class="col-categories num" data-sort="0">0</td>')
+        assert row.contains('<td class="col-stylesheet num" data-sort="1"><span class="muted">yes</span>')
         assertFinished(read)
     }
 

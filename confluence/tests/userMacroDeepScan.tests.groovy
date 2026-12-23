@@ -367,6 +367,9 @@ check("infoBox.contextObjects", a1.contextObjects, ["body"])
 check("infoBox.hasCss", a1.hasCss, true)
 check("infoBox.signalsAreFactsOnly", Uma.signalsOf(a1), ["context objects: body"])
 
+Map parameterReferences = Uma.analyze('<span>$param ${param} ${paramtitle}</span>')
+check("parameterRefs.barePrefixDoesNotInventAnUnnamedParameter", parameterReferences.parameterRefs, ["title"])
+
 Map a2 = Uma.analyze(hideIfAnon)
 check("hideIfAnon.hasConditionalLogic", a2.hasConditionalLogic, true)
 check("hideIfAnon.usesPermissionLogic", a2.usesPermissionLogic, true)

@@ -201,7 +201,8 @@ final class SpaceConfigPlatformSuite {
         exportIdentityUsesSettingsOnlyForMissingFields()
         unreadableSpaceSchemaPreservesIndependentIdentity(endpoint, fixture)
         estatePreservesReadableColumns(endpoint, fixture)
-        estateKeepsStoredColumnsAndJournalDiagnostics(endpoint, fixture)
+        estateKeepsStoredColumnsAndJournalDiagnostics(endpoint, fixture, true)
+        estateKeepsStoredColumnsAndJournalDiagnostics(endpoint, fixture, false)
         spaceHtmlDistinguishesJournalFromReportData(endpoint, fixture)
         expandedReportPreservesDepthInFormatLinks(endpoint, fixture)
         estateOmitsCappedColumnsRatherThanShowingZero(endpoint, fixture)
@@ -212,7 +213,10 @@ final class SpaceConfigPlatformSuite {
         optionalPageEvidenceDoesNotInventLinks()
         postInventoryDistinguishesInfrastructureFailures(endpoint, fixture)
         poolFailurePreservesReportContracts(endpoint, fixture)
+        poolFailureKeepsKnownSpaceDetailsUnreadable(endpoint, fixture)
         minimalReportDistinguishesAbsentAndUnmeasured(endpoint, fixture)
+        minimalReportReturnsEmptyRowsForReadableEmptyEstate(endpoint, fixture)
+        minimalReportOmitsMarkupOnlyDescription(endpoint, fixture)
         minimalReportFormatsCarryTheSelectedSpace(endpoint, fixture)
         parentPickerUsesCurrentPages(endpoint, fixture)
         parentPickerBoundsIndexReadsAndResults(endpoint, fixture)
@@ -225,6 +229,7 @@ final class SpaceConfigPlatformSuite {
         csvKeepsPartialReadsExplicit(endpoint, fixture)
         minimalExportDistinguishesUnreadCatalogueFromAbsentSelection(endpoint, fixture)
         minimalExportRejectsUnverifiedOverview(endpoint, fixture)
+        minimalExportRefusesDisappearingOverview(endpoint, fixture)
         for (MinimalExport result : MinimalExport.values()) minimalExportSavesOnlyItsOverview(endpoint, fixture, result)
         minimalExportCreatesOrRejectsOverview(endpoint, fixture, true)
         minimalExportCreatesOrRejectsOverview(endpoint, fixture, false)
@@ -242,6 +247,7 @@ final class SpaceConfigPlatformSuite {
         permissionGrantsStayScopedAndAttributed(endpoint, fixture)
         storeCapGrantAndLimitGroups(endpoint, fixture)
         templatesAndLabelsDistinguishMissingFromEmpty(endpoint, fixture)
+        incompleteCatalogueEntriesKeepTheirStoredIdentity(endpoint, fixture)
         templatesAndLabelsExposeCatalogueBoundaries(endpoint, fixture)
         macroCatalogueGapsPreserveOtherOwners(endpoint, fixture)
         macroPrerequisiteFailuresDoNotScan(endpoint, fixture)
@@ -460,13 +466,14 @@ final class SpaceConfigPlatformSuite {
         assertFinished(executor)
     }
 
-    private static void estateKeepsStoredColumnsAndJournalDiagnostics(CustomEndpointDelegate endpoint, RestFixture fixture) {
+    private static void estateKeepsStoredColumnsAndJournalDiagnostics(CustomEndpointDelegate endpoint, RestFixture fixture,
+                                                                     boolean corruptEntry) {
         ReadOnly executor = new ReadOnly(database(true, 'estate.sql', 'minimal.sql', 'properties.sql'))
         Components components = services(executor)
         List<String> journalReads = new ArrayList<String>()
         PluginSettings journal = [get: { String key ->
             journalReads.add(key)
-            if (key == 'cfcon.cfgexport.confluence.ARCH') return 'unreadable stored text'
+            if (key == 'cfcon.cfgexport.confluence.ARCH') return corruptEntry ? 'unreadable stored text' : null
             assert key == 'cfcon.cfgexport.confluence.DOC'
             return '{"product":"confluence","key":"DOC","exportedAt":"2026-12-20T00:00:00Z",' +
                 '"spaceKey":"DOC","title":"Saved snapshot","parentTitle":"Reports & Notes"}'
@@ -476,7 +483,7 @@ final class SpaceConfigPlatformSuite {
         assert reply.status() == 200
         String html = (String) reply.entity()
         assert html.contains('id="estateTable"')
-        assert html.contains('ARCH: the stored value is not valid JSON.')
+        assert html.contains('ARCH: the stored value is not valid JSON.') == corruptEntry
         assert journalReads == ['cfcon.cfgexport.confluence.ARCH', 'cfcon.cfgexport.confluence.DOC']
         String archived = estateRow(html, 'ARCH')
         String documented = estateRow(html, 'DOC')
@@ -686,6 +693,24 @@ final class SpaceConfigPlatformSuite {
         assert !components.requested.contains(TransactionTemplate)
     }
 
+    private static void poolFailureKeepsKnownSpaceDetailsUnreadable(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        Components components = new Components()
+        components.values.put(TransactionalExecutorFactory, new InventoryExecutor(InventoryFault.POOL_FAILURE))
+        Space available = new Space('DOC')
+        available.setName('Space directory identity')
+        components.values.put(SpaceService, [getKeySpaceLocator: { String key ->
+            assert key == 'DOC'
+            return { -> available } as SpaceLocator
+        }] as SpaceService)
+
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json'], '', components), 200)
+        assert ((Map<?, ?>) report.get('space')).get('name') == 'Space directory identity'
+        Map<?, ?> details = catalogueSection(report, 'spaceDetails')
+        assert details.get('state') == 'unreadable'
+        assert details.get('diagnostics').toString().contains('The database connection failed before the space details were read.')
+        assert report.get('diagnostics').toString().contains(InventoryFault.POOL_FAILURE.diagnostic)
+    }
+
     private static void minimalReportDistinguishesAbsentAndUnmeasured(CustomEndpointDelegate endpoint, RestFixture fixture) {
         Map<String, String> query = [space: 'DOC', report: 'minimal', format: 'json']
         ReadOnly empty = new ReadOnly(database(false))
@@ -706,6 +731,26 @@ final class SpaceConfigPlatformSuite {
         assert ((Map<?, ?>) values.get('appMacros')).get('state') == 'notMeasured'
         assert ((Map<?, ?>) report.get('macroScan')).get('state') == 'failed'
         assertFinished(executor)
+    }
+
+    private static void minimalReportReturnsEmptyRowsForReadableEmptyEstate(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        ReadOnly read = new ReadOnly(database(false))
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [report: 'minimal', format: 'json'],
+            '', services(read)), 200)
+        assert report.get('ok') == true && report.get('report') == 'minimal'
+        assert report.get('rows') == [] && !report.containsKey('space') && !report.containsKey('error')
+        assertFinished(read)
+    }
+
+    private static void minimalReportOmitsMarkupOnlyDescription(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        ReadOnly read = new ReadOnly(database(true, 'minimal.sql', 'minimal-blank-description.sql'))
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', report: 'minimal', format: 'json'],
+            '', services(read)), 200)
+        assert report.get('space') == [key: 'DOC', name: 'Documentation & Operations']
+        Map<?, ?> values = (Map<?, ?>) report.get('minimal')
+        assert values.get('description') == [state: 'absent']
+        assert values.get('category') == [value: ['docs', 'ops']]
+        assertFinished(read)
     }
 
     private static void minimalReportFormatsCarryTheSelectedSpace(CustomEndpointDelegate endpoint, RestFixture fixture) {
@@ -1129,6 +1174,37 @@ final class SpaceConfigPlatformSuite {
             assert transaction.committed == 0 && transaction.rejected == 1
             assertFinished(read)
         }
+    }
+
+    private static void minimalExportRefusesDisappearingOverview(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        ReadOnly read = new ReadOnly(database(true, 'minimal.sql'))
+        RecordingTransaction transaction = new RecordingTransaction(read)
+        Page overview = page(42L, 'DOC', 'Overview')
+        overview.setVersion(3)
+        overview.setBodyAsString('<p>Existing overview.</p>')
+        List<Long> reads = new ArrayList<Long>()
+        List<Page> writes = new ArrayList<Page>()
+        Components components = services(read)
+        components.values.put(TransactionTemplate, transaction)
+        components.values.put(SpaceService, [:] as SpaceService)
+        components.values.put(PageManager, [saveContentEntity: { Page updated, Object... args ->
+            writes.add(updated)
+            throw new AssertionError('A disappearing overview must not trigger a write')
+        }] as PageManager)
+        components.values.put(PageService, [getIdPageLocator: { long id ->
+            assert transaction.active && id == 42L
+            reads.add(id)
+            int lookup = reads.size()
+            return { -> lookup == 1 ? overview : null } as PageLocator
+        }] as PageService)
+        String request = '{"action":"minimal","spaceKey":"DOC","parentPageId":"42","keys":["DOC"]}'
+        Map<?, ?> reply = json(sendRequest(endpoint, fixture, 'POST', [:], request, components), 409)
+        assert reply.get('stage') == 'minimal' && reply.get('written') == false
+        assert reply.get('error').toString().contains('The overview page could not be read.')
+        assert reads == [42L, 42L] && writes.isEmpty()
+        assert overview.version == 3 && overview.bodyAsString == '<p>Existing overview.</p>'
+        assert transaction.committed == 0 && transaction.rejected == 1
+        assertFinished(read)
     }
 
     enum MinimalExport { NO_MACRO_INDEX, COMMIT_FAILED, MACRO_LOWER_BOUND, MACROS_MEASURED }
@@ -1897,9 +1973,11 @@ final class SpaceConfigPlatformSuite {
         Components components = services(executor)
         ModuleDescriptor<?> namedModule = fixtureMacroDescriptor('descriptor-key', 'declared-macro')
         ModuleDescriptor<?> fallbackModule = fixtureMacroDescriptor('fallback-macro', null)
+        ModuleDescriptor<?> keyOnly = fixtureMacroDescriptor('key-only-macro', null, false)
+        ModuleDescriptor<?> unidentified = fixtureMacroDescriptor(' ', null, false)
         ModuleDescriptor<?> unrelated = [getKey: { -> 'unrelated-module' }] as ModuleDescriptor
         Plugin unnamed = [getKey: { -> 'fixture.catalog' }, getName: { -> ' ' },
-            getModuleDescriptors: { -> [namedModule, fallbackModule, unrelated] }] as Plugin
+            getModuleDescriptors: { -> [namedModule, fallbackModule, keyOnly, unidentified, unrelated] }] as Plugin
         components.values.put(PluginAccessor, [getPlugins: { -> [unnamed] }] as PluginAccessor)
         Set<MacroMetadata> catalog = [
             MacroMetadata.builder().setMacroName('shared-name').setPluginKey('fixture.catalog').build(),
@@ -1909,9 +1987,11 @@ final class SpaceConfigPlatformSuite {
         UserMacroConfig sharedName = new UserMacroConfig()
         sharedName.setName('shared-name')
         UserMacroConfig unnamedMacro = new UserMacroConfig()
+        UserMacroConfig neverUsed = new UserMacroConfig()
+        neverUsed.setName('never-used')
         components.values.put(UserMacroLibrary, new UserMacroLibrary(null, null, null) {
             @Override Map<String, UserMacroConfig> getMacros() {
-                return ['shared-entry': sharedName, 'stored-name': unnamedMacro] as Map<String, UserMacroConfig>
+                return ['shared-entry': sharedName, 'stored-name': unnamedMacro, 'unused-entry': neverUsed] as Map<String, UserMacroConfig>
             }
         })
 
@@ -1922,6 +2002,7 @@ final class SpaceConfigPlatformSuite {
             assert indexes == [Index.CONTENT] && fields == ([field] as Set<String>)
             String name = ((MacroUsageQuery) query).macroName
             scanned.add(name)
+            if (name == 'never-used') return 0L
             String key = name == 'foreign-only' ? 'OTHER' : 'DOC'
             hits.accept([(field): [key] as String[]])
             hits.accept([(field): [key] as String[]])
@@ -1929,11 +2010,11 @@ final class SpaceConfigPlatformSuite {
         }] as SearchManager)
         Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', report: 'minimal', format: 'json'],
             '', components), 200)
-        assert scanned.sort() == ['declared-macro', 'fallback-macro', 'foreign-only', 'shared-name', 'stored-name']
+        assert scanned.sort() == ['declared-macro', 'fallback-macro', 'foreign-only', 'key-only-macro', 'never-used', 'shared-name', 'stored-name']
         assert ((Map<?, ?>) report.get('macroScan')).get('state') == 'measured'
         Map<?, ?> values = (Map<?, ?>) report.get('minimal')
         assert ((Map<?, ?>) values.get('apps')).get('value') == ['fixture.catalog']
-        assert ((Map<?, ?>) values.get('appMacros')).get('value') == '3'
+        assert ((Map<?, ?>) values.get('appMacros')).get('value') == '4'
         assert ((Map<?, ?>) values.get('userMacros')).get('value') == '2'
         assertFinished(executor)
     }
@@ -1994,12 +2075,15 @@ final class SpaceConfigPlatformSuite {
         }
     }
 
-    private static ModuleDescriptor<?> fixtureMacroDescriptor(String key, String declaredName) {
+    private static ModuleDescriptor<?> fixtureMacroDescriptor(String key, String declaredName, boolean metadataUnavailable = true) {
         return (ModuleDescriptor<?>) Proxy.newProxyInstance(SpaceConfigPlatformSuite.class.classLoader,
             [ModuleDescriptor, MacroMetadataSource] as Class<?>[], { Object proxy, Method method, Object[] args ->
                 if (method.name == 'getKey') return key
                 if (method.name == 'getMacroMetadata') {
-                    if (declaredName == null) throw new IllegalStateException('fixture descriptor metadata unavailable')
+                    if (declaredName == null) {
+                        if (metadataUnavailable) throw new IllegalStateException('fixture descriptor metadata unavailable')
+                        return null
+                    }
                     return MacroMetadata.builder().setMacroName(declaredName).setPluginKey('fixture.catalog').build()
                 }
                 throw new AssertionError('Unexpected descriptor call: ' + method.name)
@@ -2103,6 +2187,28 @@ final class SpaceConfigPlatformSuite {
             }
             assertFinished(read)
         }
+    }
+
+    private static void incompleteCatalogueEntriesKeepTheirStoredIdentity(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        Space space = new Space('DOC')
+        PageTemplate template = new PageTemplate()
+        template.setId(733L)
+        template.setDescription('Legacy template awaiting a title')
+        Label label = new Label(' ', (Namespace) null)
+        label.setId(734L)
+        ReadOnly read = new ReadOnly(database(true))
+        List<Space> labelReads = new ArrayList<Space>()
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json'], '',
+            catalogueServices(read, space, [template], [label], labelReads)), 200)
+        List<Map<?, ?>> groups = storeChildren(catalogueSection(report, 'spaceTemplates'))
+        Map<?, ?> globalTemplate = storeChildren(groups[1]).first()
+        assert globalTemplate.get('label') == 'Template without a name'
+        assert globalTemplate.get('id') == '733' && globalTemplate.get('value') == 'Legacy template awaiting a title'
+        Map<?, ?> category = storeChildren(catalogueSection(report, 'spaceCategories')).first()
+        assert category.get('label') == 'Category without a name'
+        assert category.get('id') == '734' && category.get('value') == null
+        assert labelReads == [space]
+        assertFinished(read)
     }
 
     private static void templatesAndLabelsExposeCatalogueBoundaries(CustomEndpointDelegate endpoint, RestFixture fixture) {

@@ -268,6 +268,8 @@ StructureSnapshot hierarchyInput = snapshotOf([], relations)
  hierarchyInput.copyWith(hierarchy: hierarchy.copyWith(levels: null)),
  hierarchyInput.copyWith(hierarchy: hierarchy.copyWith(levels: [])),
  hierarchyInput.copyWith(hierarchy: hierarchy.copyWith(fingerprint: null)),
+ hierarchyInput.copyWith(hierarchy: hierarchy.copyWith(
+     levels: [hierarchy.levels[0].copyWith(issueTypeIds: null), hierarchy.levels[1]])),
  hierarchyInput.copyWith(hierarchy: hierarchy.copyWith(fingerprint: ' ')),
  hierarchyInput.copyWith(hierarchy: hierarchy.copyWith(
      levels: [hierarchy.levels[0].copyWith(issueTypeIds: [null]), hierarchy.levels[1]]))

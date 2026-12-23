@@ -164,6 +164,13 @@ DuplicateAnalysis sameRow = duplicates.analyze(snapshotOf(
 ok('a repeated occurrence ID blocks the group',
     sameRow.groups[0].blockers.contains('physical-occurrence-identity'))
 ok('a repeated occurrence ID is not selectable', !sameRow.groups[0].selectable)
+DuplicateAnalysis missingIdentity = duplicates.analyze(snapshotOf([
+    twice[0], twice[1].copyWith(occurrenceId: null)
+], relations))
+check('a physical row without a stable occurrence ID stays visible but cannot be selected',
+    [missingIdentity.complete, missingIdentity.groups[0].selectable, missingIdentity.groups[0].occurrences*.rowId,
+     missingIdentity.groups[0].blockers],
+    [false, false, twice*.rowId, ['physical-occurrence-identity']])
 
 // ----------------------------------------------------------------- Hierarchy
 CoreHierarchyAnalyzer hierarchyAnalyzer = new CoreHierarchyAnalyzer()

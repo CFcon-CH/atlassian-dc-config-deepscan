@@ -6,6 +6,7 @@ import com.almworks.jira.structure.api.forest.ForestSource
 import com.almworks.jira.structure.api.forest.ForestSpec
 import com.almworks.jira.structure.api.forest.VersionedForest
 import com.almworks.jira.structure.api.forest.raw.ArrayForest
+import com.almworks.jira.structure.api.forest.raw.Forest
 import com.almworks.jira.structure.api.generator.CoreStructureGenerators
 import com.almworks.jira.structure.api.generator.GeneratorManager
 import com.almworks.jira.structure.api.generator.GeneratorSpec
@@ -141,7 +142,7 @@ void verifyCustomParents() {
         reads.add(lookup)
         if (m.getParameterTypes()[1] == String) {
             if (lookup == 'ABC-43') return new IssueService.IssueResult(initiative)
-            assert lookup == 'ABC-99'
+            assert lookup in ['ABC-99', '   ']
             return new IssueService.IssueResult(null, new SimpleErrorCollection('Issue is not visible'))
         }
         assert m.getParameterTypes()[1] == Long && lookup instanceof Long
@@ -168,6 +169,27 @@ void verifyCustomParents() {
     assert restricted.getValue()*.issueId == [44L, 42L]
     IssueRelationSnapshot retained = restricted.getValue().first()
     assert retained.nativeParentId == 42L && retained.leadingParentIds == [42L]
+
+    Object emptyParent = null
+    byId.put(45L, issue(45L, 'ABC-45', null, { CustomField field ->
+        assert field.is(parentLink) || field.is(epicLink)
+        return field.is(parentLink) ? emptyParent : null
+    }))
+    for (Object raw : [[], '   ', [null, 'ABC-43']]) {
+        emptyParent = raw
+        reads.clear()
+        ReadResult<List<IssueRelationSnapshot>> normalized = DoctorLiveAccess.readIssues(service, fields, actor, [45L])
+        assert normalized.complete(): normalized.getReason()
+        if (raw instanceof List && !((List<?>) raw).isEmpty()) {
+            assert reads == [45L, 'ABC-43', 43L]
+            assert normalized.getValue().first().leadingParentIds == [43L]
+        } else {
+            assert reads == (raw instanceof String ? [45L, '   '] : [45L])
+            assert normalized.getValue()*.issueId == [45L]
+            assert normalized.getValue().first().leadingParentIds == []
+            assert normalized.getValue().first().nativeParentId == null
+        }
+    }
     println 'Doctor custom parents: native/Parent Link/Epic Link precedence, visibility, and ancestor deduplication checked'
 }
 
@@ -212,11 +234,23 @@ MutableIssue issue(long id, String key, MutableIssue parent, Closure<?> fieldVal
 }
 
 @TypeChecked
+final class DoctorBrokenTopology implements Forest {
+    private final Forest delegate
+    DoctorBrokenTopology(Forest delegate) { this.delegate = delegate }
+    @Override int size() { delegate.size() }
+    @Override long getRow(int index) { delegate.getRow(index) }
+    @Override int getDepth(int index) { delegate.getDepth(index) }
+    @Override int getParentIndex(int index) { index == 1 ? size() : -1 }
+}
+
+@TypeChecked
 void verifyForest() {
     ArrayForest data = new ArrayForest(new LongArray([21L, 22L] as long[]), new IntArray([0, 1] as int[])).makeImmutable()
+    boolean corruptParentIndex = false
+    Forest inconsistent = new DoctorBrokenTopology(data)
     ForestSource forest = proxy(ForestSource) { Method method, Object[] args ->
         assert method.getName() == 'getLatest' && args.length == 0
-        return new VersionedForest(data, VersionedForest.EMPTY.getVersion())
+        return new VersionedForest(corruptParentIndex ? inconsistent : data, VersionedForest.EMPTY.getVersion())
     }
     ForestService forests = proxy(ForestService) { Method method, Object[] args ->
         assert method.getName() == 'getForestSource' && args.toList() == [ForestSpec.structure(7L)]
@@ -285,6 +319,15 @@ void verifyForest() {
         assert retained.first().provenanceComplete && !retained.last().provenanceComplete
         assert retained.last().creatorId == null
 
+        orphanedCreator = false
+        corruptParentIndex = true
+        ReadResult<StructureSnapshot> topology = DoctorLiveAccess.readStructure(components, 7L)
+        assert topology.getState() == ReadState.INCOMPLETE && !topology.getValue().complete: topology.getReason()
+        assert topology.getReason() == 'Structure snapshot has incomplete generator or provenance data'
+        assert topology.getValue().occurrences*.issueId == [121L, 122L]
+        assert topology.getValue().occurrences*.parentPath == [[], []]
+        corruptParentIndex = false
+
         access.clear()
         readIds.clear()
         ReadResult<StructureSnapshot> denied = DoctorLiveAccess.readStructure(components, 8L)
@@ -299,10 +342,11 @@ void verifyForest() {
 @TypeChecked
 void verifyGeneratorRead(boolean readable, boolean creatorPreviouslyRemoved = false,
                          String moduleKey = CoreStructureGenerators.EXTENDER_LINKS,
-                         String expectedType = 'EXTENDER', String expectedProvenance = 'JIRA_LINK') {
+                         String expectedType = 'EXTENDER', String expectedProvenance = 'JIRA_LINK',
+                         boolean firstGeneratorAtRoot = false) {
     ArrayForest data = new ArrayForest(
-        new LongArray([30L, 31L, 32L, 33L, 34L] as long[]),
-        new IntArray([0, 1, 2, 1, 2] as int[])).makeImmutable()
+        new LongArray((firstGeneratorAtRoot ? [31L, 30L, 32L, 33L, 34L] : [30L, 31L, 32L, 33L, 34L]) as long[]),
+        new IntArray((firstGeneratorAtRoot ? [0, 0, 1, 1, 2] : [0, 1, 2, 1, 2]) as int[])).makeImmutable()
     ForestSource source = proxy(ForestSource) { Method method, Object[] args ->
         assert method.getName() == 'getLatest' && args.length == 0
         return new VersionedForest(data, VersionedForest.EMPTY.getVersion())
@@ -375,8 +419,8 @@ void verifyGeneratorRead(boolean readable, boolean creatorPreviouslyRemoved = fa
     assert occurrences*.rowId == ['30', '32', '34']
     assert occurrences*.parentPath == [[], [130L], [130L]]
     assert occurrences*.parentIssueId == [null, 130L, 130L]
-    assert occurrences*.position == [0, 2, 4]
-    assert occurrences*.depth == [0, 2, 2]
+    assert occurrences*.position == (firstGeneratorAtRoot ? [1, 2, 4] : [0, 2, 4])
+    assert occurrences*.depth == (firstGeneratorAtRoot ? [0, 1, 2] : [0, 2, 2])
     assert occurrences.get(1).occurrenceId != occurrences.get(2).occurrenceId
     assert occurrences*.creatorId == [null, '71', creatorPreviouslyRemoved ? null : '71']
     assert occurrences*.provenanceComplete == [true, readable, readable && !creatorPreviouslyRemoved]
@@ -386,7 +430,7 @@ void verifyGeneratorRead(boolean readable, boolean creatorPreviouslyRemoved = fa
         assert snapshot.generators*.generatorId == [71L]
         GeneratorSnapshot definition = snapshot.generators.first()
         assert definition.moduleKey == moduleKey && definition.type == expectedType
-        assert definition.order == 1 && definition.enabled
+        assert definition.order == (firstGeneratorAtRoot ? 0 : 1) && definition.enabled
         assert definition.parameters == parameters && definition.complete
     } else {
         String reason = 'Structure snapshot is incomplete: ' +
@@ -465,11 +509,11 @@ final class DoctorServiceReference {
 
 @TypeChecked
 final class DoctorServiceContext {
-    DoctorServiceReference[] references
+    Object references
     final List<DoctorServiceReference> acquisitions = []
     final List<DoctorServiceReference> releases = []
 
-    DoctorServiceReference[] getAllServiceReferences(String filterClass, String filter) {
+    Object getAllServiceReferences(String filterClass, String filter) {
         assert filterClass == null && filter == null
         return references
     }
@@ -494,10 +538,13 @@ final class DoctorHierarchyService {
 
     long count() { total }
 
+    boolean nullFirstPage
+
     Collection<DoctorHierarchyRecord> findAll(int page, int size) {
         assert size == total
         pages.add(page)
         if (zeroBased && page == 1) throw new IndexOutOfBoundsException('No second page')
+        if (nullFirstPage && page == 1) return null
         return levels
     }
 }
@@ -567,7 +614,9 @@ final class DoctorPlatformServices extends ClassLoader {
     final DoctorHierarchyService hierarchy = new DoctorHierarchyService()
     final DoctorAutomationConfigService automation = new DoctorAutomationConfigService() {}
     boolean useDirectService
+    boolean bundleExported = true
     boolean administrator = true
+    Class<?> configType = DoctorAutomationConfigService
     ApplicationUser actor
 
     @Override
@@ -575,7 +624,7 @@ final class DoctorPlatformServices extends ClassLoader {
         loaded.add(name)
         switch (name) {
             case HIERARCHY_API: return DoctorHierarchyService
-            case AUTOMATION_CONFIG: return DoctorAutomationConfigService
+            case AUTOMATION_CONFIG: return configType
             case 'org.springframework.context.ApplicationContext': return DoctorSpringContext
             case 'com.codebarrel.jira.NativeTenant': return DoctorTenant
             case 'com.codebarrel.automation.api.audit.AuditItemFilter': return DoctorAutomationFilter
@@ -595,7 +644,7 @@ void verifyExportedServices() {
         assert args.length == 0
         if (m.name == 'getClassLoader') return platform
         assert m.name == 'getBundle'
-        return platform.bundle
+        return platform.bundleExported ? platform.bundle : null
     }
     PluginAccessor plugins = proxy(PluginAccessor) { Method m, Object[] args ->
         assert m.name == 'getPlugin' && args.length == 1
@@ -620,7 +669,7 @@ void verifyExportedServices() {
         assert args.length == 1 && args[0] instanceof Class
         if (m.name == 'getOSGiComponentInstanceOfType') {
             if (args[0] == DoctorHierarchyService) return platform.useDirectService ? platform.hierarchy : null
-            assert args[0] == DoctorAutomationConfigService
+            assert args[0] == platform.configType
             return null
         }
         assert m.name == 'getComponent' && components.containsKey(args[0])
@@ -650,6 +699,12 @@ void verifyHierarchyService(DoctorPlatformServices platform) {
     assert platform.context.acquisitions.isEmpty()
 
     platform.useDirectService = false
+    platform.bundleExported = false
+    ReadResult<HierarchySnapshot> noBundle = DoctorLiveAccess.readHierarchy()
+    assert noBundle.getState() == ReadState.UNAVAILABLE && noBundle.getValue() == null
+    assert noBundle.getReason() == 'Advanced Roadmaps hierarchy API is unavailable'
+    assert platform.context.acquisitions.isEmpty() && platform.context.releases.isEmpty()
+    platform.bundleExported = true
     platform.bundle.bundleContext = null
     assert DoctorLiveAccess.readHierarchy().getState() == ReadState.UNAVAILABLE
     platform.bundle.bundleContext = platform.context
@@ -667,9 +722,22 @@ void verifyHierarchyService(DoctorPlatformServices platform) {
     assert platform.context.acquisitions == [expired, unrelated, usable]
     assert platform.context.releases == [unrelated, usable]
 
+    platform.context.references = [foreign, usable]
+    platform.context.acquisitions.clear()
+    platform.context.releases.clear()
+    assert DoctorLiveAccess.readHierarchy().getValue()?.fingerprint == direct.getValue().fingerprint
+    assert platform.context.acquisitions == [usable]
+    assert platform.context.releases == [usable]
+
     platform.useDirectService = true
     service.pages.clear()
     service.zeroBased = false
+    service.nullFirstPage = true
+    ReadResult<HierarchySnapshot> emptyFirstPage = DoctorLiveAccess.readHierarchy()
+    assert emptyFirstPage.complete() && emptyFirstPage.getValue().fingerprint == direct.getValue().fingerprint
+    assert service.pages == [1, 0]
+    service.nullFirstPage = false
+    service.pages.clear()
     for (long invalidCount : [0L, 1001L]) {
         service.total = invalidCount
         ReadResult<HierarchySnapshot> failed = DoctorLiveAccess.readHierarchy()
@@ -721,6 +789,13 @@ void verifyAutomationService(DoctorPlatformServices platform, ApplicationUser ac
 
     DoctorSpringContext spring = new DoctorSpringContext()
     DoctorServiceReference reference = new DoctorServiceReference(bundle: platform.bundle, service: spring)
+    DoctorServiceReference unrelated = new DoctorServiceReference(bundle: platform.bundle, service: new Object())
+    platform.context.references = [unrelated] as DoctorServiceReference[]
+    platform.context.acquisitions.clear()
+    platform.context.releases.clear()
+    assert DoctorLiveAccess.withAutomationService(DoctorPlatformServices.AUTOMATION_CONFIG, reader) == null
+    assert platform.context.acquisitions == [unrelated] && platform.context.releases == [unrelated]
+
     platform.context.references = [reference] as DoctorServiceReference[]
     platform.context.acquisitions.clear()
     platform.context.releases.clear()
@@ -742,7 +817,30 @@ void verifyAutomationService(DoctorPlatformServices platform, ApplicationUser ac
     java.time.Instant end = java.time.Instant.parse('2026-04-11T00:00:00Z')
     DoctorAutomationFilter filter = (DoctorAutomationFilter) DoctorLiveAccess.automationAuditFilter(345L, start, end)
     assert filter.ruleId == 345L && filter.from == start && filter.to == end
-    assert platform.pluginLookups == Collections.nCopies(5, 'com.codebarrel.addons.automation')
+    assert platform.pluginLookups == Collections.nCopies(6, 'com.codebarrel.addons.automation')
+
+    // Simulate a service from a separate loader with the same exported API name.
+    String source = 'package com.codebarrel.automation.api.service; class AutomationConfigService {}'
+    GroovyClassLoader firstLoader = new GroovyClassLoader(DoctorPlatformServices.classLoader)
+    GroovyClassLoader secondLoader = new GroovyClassLoader(DoctorPlatformServices.classLoader)
+    try {
+        platform.configType = firstLoader.parseClass(source)
+        Object reboundService = secondLoader.parseClass(source).getDeclaredConstructor().newInstance()
+        assert !platform.configType.isInstance(reboundService)
+        DoctorServiceReference rebound = new DoctorServiceReference(bundle: platform.bundle, service: reboundService)
+        platform.context.references = [rebound] as DoctorServiceReference[]
+        platform.context.acquisitions.clear()
+        platform.context.releases.clear()
+        assert DoctorLiveAccess.withAutomationService(DoctorPlatformServices.AUTOMATION_CONFIG, { Object selected, Object tenant ->
+            assert selected.is(reboundService) && tenant.is(DoctorTenant.GLOBAL_TENANT)
+            return 'matching exported name'
+        }) == 'matching exported name'
+        assert platform.context.acquisitions == [rebound] && platform.context.releases == [rebound]
+    } finally {
+        platform.configType = DoctorAutomationConfigService
+        firstLoader.close()
+        secondLoader.close()
+    }
     println 'Doctor plugin discovery: OSGi ownership, paging, authorized Automation read and release verified'
 }
 
@@ -757,3 +855,5 @@ verifyGeneratorRead(false, true)
 verifyGeneratorRead(true, false, CoreStructureGenerators.EXTENDER_PORTFOLIO_CHILDREN, 'EXTENDER', 'ADVANCED_ROADMAPS')
 verifyGeneratorRead(true, false, CoreStructureGenerators.INSERTER_JQL, 'INSERTER', 'GENERATOR')
 verifyGeneratorRead(true, false, CoreStructureGenerators.FILTER_JQL, 'FILTER', 'GENERATOR')
+verifyGeneratorRead(true, false, 'synthetic:duplicates-filter', 'DUPLICATES_FILTER', 'GENERATOR', true)
+verifyGeneratorRead(true, false, 'synthetic:roadmap-reconcile', 'OTHER', 'ADVANCED_ROADMAPS')

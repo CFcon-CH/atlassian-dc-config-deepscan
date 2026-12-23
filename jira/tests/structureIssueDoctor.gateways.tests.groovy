@@ -56,6 +56,7 @@ def read = { String name, ReadResult<?> result, ReadState state, String reason -
 /* The DC Automation audit service as the provider calls it. */
 class SyntheticAuditService {
     Object detail
+    Closure detailResponse = { -> Optional.of(detail) }
     List<String> calls = []
 
     long getAuditLogRetentionPeriodDays(Object environment) {
@@ -66,9 +67,9 @@ class SyntheticAuditService {
         calls << ('items ' + offset + ' ' + limit)
         [items: offset == 0L ? [[id: 10L]] : [], total: 1L] as Map<String, Object>
     }
-    Optional<Object> getItem(Object tenant, Object filter, long id) {
+    Object getItem(Object tenant, Object filter, long id) {
         calls << ('item ' + id)
-        Optional.of(detail)
+        detailResponse.call()
     }
 }
 
@@ -159,6 +160,12 @@ fails('missing issue records', IllegalArgumentException, 'Jira issue records are
 fails('non-numeric issue ID', IllegalArgumentException, 'issueId is invalid') {
     LiveJiraGateway.mapIssues([[issueId: 'DEMO-1', issueTypeId: 200] as Map<String, Object>])
 }
+IssueRelationSnapshot numericRelation = LiveJiraGateway.mapIssues([
+    [issueId: '1000', issueTypeId: 200L, projectId: '10', leadingParentIds: ['23', 22L, 23L]]
+])[0]
+check('numeric Jira IDs can arrive as numbers or strings and parent IDs are deduplicated',
+    [numericRelation.issueId, numericRelation.issueTypeId, numericRelation.projectId, numericRelation.leadingParentIds],
+    [1000L, 200L, 10L, [22L, 23L]])
 
 // ------------------------------------------------------------ Structure
 read('unproven catalog API', new LiveStructureGateway(null, null).listStructures(), ReadState.UNAVAILABLE,
@@ -197,6 +204,10 @@ fails('non-numeric generator', IllegalArgumentException, 'generatorId is invalid
 fails('generator order overflow', IllegalArgumentException, 'order is outside the supported range') {
     LiveStructureGateway.mapStructure(9L, 'r1', [generator(21, 3000000000L)], [], true)
 }
+check('generators at the same position are ordered by ID', LiveStructureGateway.mapStructure(9L, 'r1',
+    [generator(23, 1), generator(22, 2), generator(21, 1)], [], true).generators*.generatorId, [21L, 23L, 22L])
+check('zero is not a generator reference even if present in the row map',
+    LiveStructureGateway.resolveGeneratorId(0L, [(0L): 21L], [21L]), null)
 
 LiveStructureGateway noResult = new LiveStructureGateway({ -> null }, { long id ->
     assert id == 9L
@@ -272,13 +283,35 @@ ok('the unscoped rule read is complete', unscopedRules.complete())
 read('audit export for another window', exports.readAudit(auditRequest.copyWith(requestedDays: 7)),
     ReadState.FAILED, 'Automation audit export was rejected')
 read('audit export without request', exports.readAudit(null), ReadState.FAILED, 'Automation audit export was rejected')
+JsonAutomationProvider zeroDayExport = new JsonAutomationProvider(null,
+    json(auditValue + [requestedDays: 0, actualDays: 0]), 100000)
+read('a matching zero-day export still cannot provide audit evidence', zeroDayExport.readAudit(auditRequest.copyWith(requestedDays: 0)),
+    ReadState.FAILED, 'Automation audit export was rejected')
 check('matching audit window is complete', exports.readAudit(auditRequest).state, ReadState.COMPLETE)
+Map matchingEntry = [ruleId: 9001L, issueId: 201L, occurredAt: '2026-09-18T11:59:00Z',
+    action: 'edit', target: 'field:parent', successful: false, revision: 'audit-10']
+JsonAutomationProvider cappedExport = new JsonAutomationProvider(null, json(auditValue + [
+    actualDays: 7, capped: true, fromInclusive: '2026-09-12', entries: [
+        matchingEntry, matchingEntry + [ruleId: 9002L], matchingEntry + [issueId: 202L]]]), 100000)
+ReadResult<List<AutomationAuditSnapshot>> partialExport = cappedExport.readAudit(auditRequest)
+read('a capped export cannot establish complete audit coverage', partialExport,
+    ReadState.INCOMPLETE, 'Automation audit coverage is incomplete')
+check('the partial export preserves the evidenced interval and cap',
+    [partialExport.coverage.requested, partialExport.coverage.actual, partialExport.coverage.capped,
+     partialExport.coverage.fromInclusive, partialExport.coverage.toInclusive],
+    [30L, 7L, true, '2026-09-12', '2026-09-18'])
+check('only executions for the requested rule and issue survive, including failures',
+    partialExport.value.collect { [it.ruleId, it.issueId, it.target, it.successful, it.revision] },
+    [[9001L, 201L, 'field:parent', false, 'audit-10']])
 read('rule export over the byte limit', new JsonAutomationProvider(json([exportVersion: '1', rules: [ruleValue]]),
     null, 10).readRules(scope), ReadState.FAILED, 'Automation rule export was rejected')
 read('rule export that is no object', new JsonAutomationProvider('[]'.getBytes(StandardCharsets.UTF_8),
     null, 10).readRules(scope), ReadState.FAILED, 'Automation rule export was rejected')
 
 // --------------------------------------------- DC Automation bean mapping
+fails('a missing rule bean is not treated as a rule with empty fields', IllegalArgumentException, 'Missing Automation bean') {
+    DcAutomationMapping.rule(null)
+}
 Map<String, Object> textValueTrigger = [id: 1, component: 'TRIGGER', type: 'jira.manual.trigger',
     schemaVersion: 1, value: ' {"fields":[{"value":"parent"}]}', children: [], conditions: []] as Map<String, Object>
 Map<String, Object> ruleBean = [id: 9001L, state: 'ENABLED', updated: new Date(0L), trigger: textValueTrigger,
@@ -343,6 +376,28 @@ check('nothing is attributed from an unreadable detail', foreignRule.value, [])
 ok('an unreadable detail caps the coverage', foreignRule.coverage.capped)
 check('the provider read retention, one page and the detail', auditService.calls,
     ['retention test', 'items 0 10', 'item 10'])
+SyntheticAuditService missingRule = new SyntheticAuditService(detail: auditBean + [objectItem: null])
+DcAutomationProvider missingRuleProvider = new DcAutomationProvider(
+    { String api, Closure reader -> reader.call(missingRule, tenant) }, filters, clock, 10)
+ReadResult<List<AutomationAuditSnapshot>> unattributed = missingRuleProvider.readAudit(auditRequest)
+read('missing rule identity in a visible detail makes the audit incomplete', unattributed, ReadState.INCOMPLETE,
+    'Audit-Datenformat nicht vollst\u00E4ndig lesbar (IllegalArgumentException)')
+check('the requested rule is not imputed into a detail without rule identity', [unattributed.value, unattributed.coverage.capped], [[], true])
+[auditRequest.copyWith(requestedDays: 0), auditRequest.copyWith(requestedDays: 366),
+ auditRequest.copyWith(issueIds: [])].each { AuditRequest outOfScope ->
+    int beforeCalls = auditService.calls.size()
+    read('audit without a bounded nonempty issue scope', dc.readAudit(outOfScope), ReadState.INCOMPLETE,
+        'Automation-Audit: Vorgangsumfang oder g\u00FCltiges Zeitfenster fehlt')
+    check('invalid window does not query the audit service', auditService.calls.size(), beforeCalls)
+}
+['empty Optional': Optional.empty(), 'unexpected bare detail': auditBean].each { String label, Object response ->
+    SyntheticAuditService detailsMissing = new SyntheticAuditService(detailResponse: { -> response })
+    DcAutomationProvider provider = new DcAutomationProvider(
+        { String api, Closure reader -> reader.call(detailsMissing, tenant) }, filters, clock, 10)
+    ReadResult<List<AutomationAuditSnapshot>> missing = provider.readAudit(auditRequest)
+    read(label + ' cannot establish successful automation', missing, ReadState.INCOMPLETE, 'Audit-Details fehlen')
+    check(label + ' yields no attributed execution and caps coverage', [missing.value, missing.coverage.capped], [[], true])
+}
 Closure<Object> failingConnection = { String api, Closure<Object> reader -> throw new IllegalStateException('down') }
 read('audit service failure', new DcAutomationProvider(failingConnection, filters, clock, 10).readAudit(auditRequest),
     ReadState.FAILED, 'Automation-Audit konnte nicht gelesen werden (IllegalStateException)')
@@ -367,17 +422,24 @@ Map<String, Object> scopedValue = ruleValue + [projects: [10L], issueTypes: [200
 JsonAutomationProvider scopedExport = new JsonAutomationProvider(json([exportVersion: '1', rules: [scopedValue]]), null, 100000)
 check('an unspecified project selection does not hide an otherwise matching scoped rule', scopedExport.readRules(
     scope.copyWith(projectIds: null, fieldIds: ['field:parent'])).value*.ruleId, [541L])
+check('an empty project selection does not hide an otherwise matching scoped rule', scopedExport.readRules(
+    scope.copyWith(projectIds: [], fieldIds: ['field:parent'])).value*.ruleId, [541L])
 check('an empty project selection still preserves the field filter', scopedExport.readRules(
     scope.copyWith(projectIds: [], fieldIds: ['field:unrelated'])).value*.ruleId, [])
+check('a disjoint project excludes the same rule even when issue type and field match', scopedExport.readRules(
+    scope.copyWith(projectIds: [11L], fieldIds: ['field:parent'])).value*.ruleId, [])
 read('official export with a textual cloud flag',
     new JsonAutomationProvider(json([cloud: 'false', rules: []]), null, 1000).readRules(scope),
     ReadState.FAILED, 'Automation rule export was rejected')
 
 // An incomplete association page must not discard the visible matching issue.
-Map offsetAudit = DcAutomationMapping.audit(auditBean + [globalAssociatedItems: [], componentChanges: [
-    [associatedItems: [offset: 1L, total: 2L, results: [[id: '201', typeName: 'issue']]]]]], [201L] as Set<Long>, 9001L)
-check('an offset association page cannot prove a full audit result', [offsetAudit.complete, offsetAudit.entries*.issueId],
-    [false, [201L]])
+[0L, 1L].each { long offset ->
+    Map page = [offset: offset, total: 1L, results: [[id: '201', typeName: 'issue']]]
+    Map result = DcAutomationMapping.audit(auditBean + [globalAssociatedItems: [], componentChanges: [
+        [associatedItems: page]]], [201L] as Set<Long>, 9001L)
+    check('association page completeness at offset ' + offset,
+        [result.complete, result.entries*.issueId], [offset == 0L, [201L]])
+}
 fails('an audit record with no execution timestamp is not accepted', IllegalArgumentException, 'Missing audit date') {
     DcAutomationMapping.audit(auditBean + [created: null], [201L] as Set<Long>, 9001L)
 }

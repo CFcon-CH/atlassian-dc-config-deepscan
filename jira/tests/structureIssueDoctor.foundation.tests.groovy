@@ -71,6 +71,11 @@ ok('deterministic ID carries a SHA-256 digest', id ==~ /finding:[0-9a-f]{64}/)
 // Planning fingerprints exist only for a fully provenanced snapshot.
 HierarchySnapshot hierarchy = new HierarchySnapshot(levels: [
     new HierarchyLevel(rank: 1L, levelId: 'story', name: 'Story', issueTypeIds: [200L])], fingerprint: 'h1')
+HierarchySnapshot noAssignments = hierarchy.copyWith(levels: [hierarchy.levels[0].copyWith(issueTypeIds: [])])
+check('a named level without issue types does not establish a hierarchy mapping',
+    [CoreDuplicateSupport.validHierarchyMapping(noAssignments), CoreDuplicateSupport.hierarchyIndex(noAssignments)],
+    [false, [:]])
+check('a missing hierarchy cannot establish a mapping either', CoreDuplicateSupport.validHierarchyMapping(null), false)
 GeneratorSnapshot generator = new GeneratorSnapshot(generatorId: 21L, moduleKey: 'm', type: 'EXTENDER',
     order: 1, enabled: true, parameters: [:], revision: 'g1', complete: true)
 OccurrenceSnapshot occurrence = new OccurrenceSnapshot(occurrenceId: 'o1', issueId: 1000L, rowId: 'r1',
@@ -79,6 +84,8 @@ OccurrenceSnapshot occurrence = new OccurrenceSnapshot(occurrenceId: 'o1', issue
 StructureSnapshot snapshot = new StructureSnapshot(structureId: 9L, revision: 'r1', hierarchy: hierarchy,
     generators: [generator], occurrences: [occurrence], relations: [], fingerprint: 'f1', complete: true)
 ok('complete snapshot has a planning fingerprint', snapshot.planningFingerprint() ==~ /[0-9a-f]{64}/)
+check('no snapshot cannot supply a planning fingerprint', CoreCanonical.planningFingerprint(null), null)
+check('missing hierarchy withholds the planning fingerprint', snapshot.copyWith(hierarchy: null).planningFingerprint(), null)
 check('incomplete generator withholds the planning fingerprint',
     snapshot.copyWith(generators: [generator.copyWith(complete: false)]).planningFingerprint(), null)
 check('unproven occurrence provenance withholds the planning fingerprint',
@@ -93,6 +100,9 @@ fails('colliding map keys', IllegalArgumentException, 'canonical map key collisi
 }
 check('primitive arrays become lists of longs', CoreCanonical.normalize([3, 1] as int[]), [3L, 1L])
 check('object arrays keep their order', CoreCanonical.normalize(['b', 'a'] as String[]), ['b', 'a'])
+check('missing values in generator parameters are preserved rather than serialized as the string null',
+    CoreSupport.jsonSafe([filter: [null, true, 'status'], retired: null]),
+    [filter: [null, true, 'status'], retired: null])
 fails('integral overflow', IllegalArgumentException, 'integral value exceeds signed long range') {
     CoreCanonical.normalize(new BigInteger('9223372036854775808'))
 }
@@ -159,6 +169,9 @@ ok('incomplete read is not complete', !partial.complete())
 fails('missing rule keys', IllegalArgumentException, 'JSON object does not match schema') {
     CoreAutomationJsonSupport.rule([id: 1] as Map<String, Object>, '1')
 }
+fails('null rule cannot produce a rule snapshot', IllegalArgumentException, 'JSON object does not match schema') {
+    CoreAutomationJsonSupport.rule(null, '1')
+}
 fails('object array', IllegalArgumentException, 'components must be an object array') {
     CoreAutomationJsonSupport.objectList([[id: 1], 'text'], 'components')
 }
@@ -174,6 +187,9 @@ fails('identifier overflow', IllegalArgumentException, 'id exceeds signed long r
 }
 fails('non-numeric identifier', IllegalArgumentException, 'id must be a numeric identifier') {
     CoreAutomationJsonSupport.flexibleLong('A-1', 'id')
+}
+fails('a boolean in a DC identifier field is not converted to an ID', IllegalArgumentException, 'id must be a numeric identifier') {
+    CoreAutomationJsonSupport.flexibleLong(true, 'id')
 }
 fails('boolean text', IllegalArgumentException, 'enabled must be boolean') {
     CoreAutomationJsonSupport.booleanValue('true', 'enabled')

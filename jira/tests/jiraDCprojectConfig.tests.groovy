@@ -763,6 +763,7 @@ check("storage escaping", Cx.esc("<b>&\"x\"</b>"), "&lt;b&gt;&amp;&quot;x&quot;&
 check("a normal space key passes", Cx.spaceKeyProblem("DOCS"), "")
 check("a personal space key passes", Cx.spaceKeyProblem("~cfaysal"), "")
 ok("an empty key is refused with a reason", Cx.spaceKeyProblem("  ").length() > 0)
+check("a missing space key is an empty key, not a searchable space", Cx.spaceKeyProblem(null), "it is empty")
 ok("a lone tilde is refused with a reason", Cx.spaceKeyProblem("~").length() > 0)
 ok("a quote in a key is refused", Cx.spaceKeyProblem("DO\"CS").length() > 0)
 
@@ -874,6 +875,13 @@ String withEmptyBodyAndRow = "<table><tbody> </tbody></table>" + edited.replaceF
 RemarkRead afterEmptyRows = Cx.parseRemarks(withEmptyBodyAndRow)
 check("empty editor placeholders do not block an export", afterEmptyRows.outcome, RemarkRead.PARSED)
 check("empty editor placeholders do not change the keyed remarks", afterEmptyRows.remarks, afterEdit.remarks)
+
+String withClearedRemark = edited.replaceFirst("</tbody>",
+    "<tr><td>Retired configuration</td><td>Note</td><td></td><td></td><td></td>" +
+    "<td><p>&nbsp;</p></td></tr></tbody>")
+RemarkRead clearedRemark = Cx.parseRemarks(withClearedRemark)
+check("a cleared remark cell is not a failed read", clearedRemark.outcome, RemarkRead.PARSED)
+check("a cleared remark adds no carried or orphaned note", clearedRemark.remarks, afterEdit.remarks)
 
 /* A row that lost its remark cell means the table was edited out of shape. */
 String shortened = fresh.storage.substring(0, lastSeed) + fresh.storage.substring(lastSeed + seedCell.length())

@@ -374,6 +374,8 @@ final class JiraProjectExport {
         assertSearchRequiresMeasuredSpace(rest, script)
         assertChildListingIsBounded(rest, script)
         links(rest, script)
+        assertPrimaryPrecedesAlphabeticOrder(rest, script)
+        assertUnreadableLinkDoesNotPreventVerifiedTarget(rest, script)
         spaces(rest, script)
         pages(rest, script)
         String storage = detailWrites(rest, script)
@@ -513,34 +515,44 @@ final class JiraProjectExport {
 
     private static void minimalArchiveReadback(RestFixture rest, CustomEndpointDelegate script, String previous) {
         Map input = stage('minimal', [spaceKey: SPACE, parentPageId: '20', keys: ['NEXT']])
-        for (boolean archived : [true, false]) {
+        for (String inventory : ['archived', 'removed', 'unavailable']) {
+            boolean archived = inventory == 'archived'
+            boolean unavailable = inventory == 'unavailable'
             ExportWire wire = new ExportWire(rest, script)
             wire.target()
             wire.get(PARENT, page('20', 'Team overview'))
             Project active = minimalDeliveryProject(wire.jira, 'NEXT', 'Next release')
             Project retired = wire.jira.proxy(Project)
             wire.jira.expect('ProjectManager.getProjectObjects', [], [active])
-            wire.jira.expect('ProjectManager.getArchivedProjects', [], archived ? [retired] : [])
-            wire.jira.expect('Project.getKey', [], 'NEXT')
-            wire.jira.expect('Project.getKey', [], 'NEXT')
+            wire.jira.expect('ProjectManager.getArchivedProjects', [], unavailable ?
+                new IllegalStateException('Archive catalogue unavailable') : archived ? [retired] : [])
+            if (!unavailable) {
+                wire.jira.expect('Project.getKey', [], 'NEXT')
+                wire.jira.expect('Project.getKey', [], 'NEXT')
+            }
             if (archived) {
                 wire.jira.expect('Project.getKey', [], 'DEV')
                 wire.jira.expect('Project.getKey', [], 'DEV')
             }
             wire.jira.expect('Worker.getComponent', [ApplicationProperties], wire.jira.proxy(ApplicationProperties))
-            wire.jira.expect('ApplicationProperties.getJiraBaseUrl', [], 'https://jira.example.invalid/jira')
+            wire.jira.expect('ApplicationProperties.getJiraBaseUrl', [], unavailable ?
+                new IllegalStateException('Base URL unavailable') : 'https://jira.example.invalid/jira')
             wire.get(overview('20'), page('20', 'Team overview', 2, previous))
             Map<String, String> saved = [:]
             wire.put(CONTENT + '/20', { Map body ->
                 assert body.get('version') == [number: 3, minorEdit: true]
                 String storage = storageOf(body)
                 assert storage.contains('Development &amp; Delivery') && storage.contains('Next release')
-                assert storage.contains('NO LONGER EXISTS') == !archived
+                assert storage.contains('NO LONGER EXISTS') == (inventory == 'removed')
+                assert storage.contains(unavailable ? 'NEXT</td>' : '/projects/NEXT/issues">NEXT</a>')
+                assert storage.contains('/projects/NEXT/issues') == !unavailable
                 saved.put('overview', storage)
             }, [id: '20'])
             wire.readBack(overview('20'), { -> JsonOutput.toJson(page('20', 'Team overview', 3, saved.get('overview'))) })
             Map reply = wire.send(input)
-            assert reply.get('written') == true && reply.get('keys') == ['NEXT'] && reply.get('warnings') == []
+            assert reply.get('written') == true && reply.get('keys') == ['NEXT']
+            assert reply.get('warnings') == (unavailable ?
+                ['The project list could not be read completely, so no row was marked as no longer existing.'] : [])
         }
     }
 
@@ -668,6 +680,17 @@ final class JiraProjectExport {
         }
     }
 
+    private static void assertPrimaryPrecedesAlphabeticOrder(RestFixture rest, CustomEndpointDelegate script) {
+        ExportWire wire = new ExportWire(rest, script)
+        ApplicationLink primary = ExportWire.link(TARGET, 'Zulu', wire.factory, true)
+        ApplicationLink archive = ExportWire.link(ExportWire.OTHER, 'Alpha archive', null)
+        wire.untyped([primary, archive])
+        Map reply = wire.send(stage('links'))
+        List<Map> rows = (List<Map>) reply.get('links')
+        assert rows.collect { Map row -> row.get('id') } == [TARGET, ExportWire.OTHER]
+        assert rows.collect { Map row -> row.get('primary') } == [true, false]
+    }
+
     private static void spaces(RestFixture rest, CustomEndpointDelegate script) {
         ExportWire wire = new ExportWire(rest, script)
         wire.target()
@@ -712,6 +735,17 @@ final class JiraProjectExport {
         wire.target()
         wire.requireCredentials(SPACES + '0')
         refused(wire.send(stage('spaces'), 500), 'spaces', 'has not authorised')
+    }
+
+    private static void assertUnreadableLinkDoesNotPreventVerifiedTarget(RestFixture rest, CustomEndpointDelegate script) {
+        ExportWire wire = new ExportWire(rest, script)
+        ApplicationLink unindexed = ExportWire.link(new IllegalStateException('link id unavailable'), 'Archive', null)
+        ApplicationLink verified = ExportWire.link(TARGET, 'Documentation', wire.factory)
+        wire.untyped([unindexed, verified])
+        wire.get(SPACES + '0', [results: [[key: SPACE, name: 'Documentation']]])
+        Map reply = wire.send(stage('spaces'))
+        assert reply.get('ok') == true
+        assert reply.get('spaces') == [[key: SPACE, name: 'Documentation']]
     }
 
     private static void pages(RestFixture rest, CustomEndpointDelegate script) {
@@ -1224,12 +1258,15 @@ final class ProjectConfigPlatformSuite {
         assertInventoryBoundaries(rest, script)
         assertPickerExportHistory(rest, script)
         assertMigratedReferenceResolution(rest, script)
+        assertCompleteScreenMappings(script)
         assertCustomFieldInventoryBoundaries(rest, script)
         assertCustomFieldRenderingDuringMigration(script)
         assertDraftWorkflowWithoutStatuses(rest, script)
         assertWorkflowDescriptorBoundaries(rest, script)
         assertProjectMetadataReadFailures(rest, script)
         assertNotificationCatalogueFailure(script)
+        assertPermissionWithoutTranslations(script)
+        assertMissingFormConfiguration(script)
         assertNoAppProperties(rest, script)
         assertFullReportRepresentations(rest, script)
         assertPreviousExport(rest, script, false)
@@ -2329,7 +2366,7 @@ final class ProjectConfigPlatformSuite {
         assert children[0].get('id') == '31' && children[0].get('value') == 'Internal'
         assert children[1].get('id') == '31' && children[1].get('value') == 'default for new issues - Restricted to delivery'
         List<Map> grants = (List<Map>) children[1].get('children')
-        assert grants.collect { Map node -> node.get('label') } == ['reporter', 'custom-holder', 'group', 'group', 'group']
+        assert grants.collect { Map node -> node.get('label') } == ['reporter', 'custom-holder', 'group', 'group', 'group', 'group']
         assert !grants[0].containsKey('value')
         assert grants[1].get('value') == 'External approvers'
         assert ((List<String>) grants[1].get('notes')).first().contains('raw type and parameter are shown')
@@ -2350,17 +2387,19 @@ final class ProjectConfigPlatformSuite {
 
     private static void assertIssueSecurityUserGrants(RestFixture rest, CustomEndpointDelegate script) {
         Deque<String> expected = new ArrayDeque<String>(['key:current-id', 'key:legacy-name', 'name:legacy-name',
-            'key:retired', 'name:retired'])
+            'key:retired', 'name:retired', 'key:directory-only'])
         ApplicationUser current = getters(ApplicationUser, [getDisplayName: 'Current reviewer', getName: 'current-reviewer'])
         ApplicationUser legacy = getters(ApplicationUser, [getDisplayName: 'Legacy reviewer', getName: 'legacy-name'])
+        ApplicationUser directoryOnly = getters(ApplicationUser, [getDisplayName: ' ', getName: 'directory-reviewer'])
         BiFunction<String, String, ApplicationUser> resolver = { String kind, String token ->
             String operation = kind + ':' + token
             assert expected.pollFirst() == operation: operation
             if (operation == 'key:current-id') return current
             if (operation == 'name:legacy-name') return legacy
+            if (operation == 'key:directory-only') return directoryOnly
             return null
         } as BiFunction<String, String, ApplicationUser>
-        List<SchemeEntity> extra = ['current-id', 'legacy-name', 'retired'].collect { String token ->
+        List<SchemeEntity> extra = ['current-id', 'legacy-name', 'retired', 'directory-only'].collect { String token ->
             new SchemeEntity('user', token, 31L)
         }
         try (AutoCloseable scope = Users.install(resolver)) {
@@ -2368,7 +2407,7 @@ final class ProjectConfigPlatformSuite {
             Map level = nodesOfKind(scheme, 'issueSecurityLevel').first()
             List<Map> userGrants = nodesOfKind(level, 'grant').findAll { Map node -> node.get('label') == 'user' }
             assert userGrants.collect { Map node -> node.get('value') } ==
-                ['Current reviewer (current-reviewer)', 'Legacy reviewer (legacy-name)', 'retired']
+                ['Current reviewer (current-reviewer)', 'Legacy reviewer (legacy-name)', 'retired', 'directory-reviewer']
             assert expected.isEmpty(): expected
         }
     }
@@ -2382,7 +2421,7 @@ final class ProjectConfigPlatformSuite {
         List<SchemeEntity> grants = [new SchemeEntity('reporter', null, 31L), new SchemeEntity('custom-holder', 'External approvers', 31L)]
         grants.addAll(extra)
         if (includeGroups) {
-            grants.addAll(['operators', 'empty-group', 'listing-failed'].collect { String group -> new SchemeEntity('group', group, 31L) })
+            grants.addAll(['operators', 'empty-group', 'listing-failed', 'release-captains'].collect { String group -> new SchemeEntity('group', group, 31L) })
         }
         Scheme scheme = new Scheme(71L, 'IssueSecurityScheme', 'Confidentiality', 'Internal visibility', grants)
         List<IssueSecurityLevel> levels = [
@@ -2406,28 +2445,33 @@ final class ProjectConfigPlatformSuite {
             getters(ApplicationUser, [getDisplayName: "Operator ${n}".toString(), getName: "operator${n}".toString(), isActive: n != 2])
         }
         Page page = getters(Page, [getValues: members])
-        for (String group : ['operators', 'empty-group', 'listing-failed']) {
+        Page small = getters(Page, [getValues: [members.first()]])
+        for (String group : ['operators', 'empty-group', 'listing-failed', 'release-captains']) {
             fixture.expect('Worker.getComponent', [GroupManager], manager)
-            fixture.expect('GroupManager.getUsersInGroupCount', [group], group == 'empty-group' ? 0 : 80)
+            int count = group == 'empty-group' ? 0 : group == 'release-captains' ? 1 : 80
+            fixture.expect('GroupManager.getUsersInGroupCount', [group], count)
             if (group == 'empty-group') continue
             String expectedGroup = group
             fixture.expectMatching('GroupManager.getUsersInGroup', { List<?> args ->
                 args.size() == 3 && args[0] == expectedGroup && args[1] == true && args[2] instanceof PageRequest &&
                     ((PageRequest) args[2]).getStart() == 0L && ((PageRequest) args[2]).getLimit() == 25
-            }, group == 'operators' ? page : null)
+            }, group == 'operators' ? page : group == 'release-captains' ? small : null)
         }
     }
 
     private static void assertGroupGrants(List<Map> grants) {
-        assert grants.collect { Map row -> row.get('value') } == ['operators', 'empty-group', 'listing-failed']
+        assert grants.collect { Map row -> row.get('value') } == ['operators', 'empty-group', 'listing-failed', 'release-captains']
         List<Map> groups = grants.collect { Map row -> ((List<Map>) row.get('children')).first() }
-        assert groups.collect { Map row -> row.get('state') } == ['truncated', 'absent', 'unreadable']
+        assert groups.collect { Map row -> row.get('state') } == ['truncated', 'absent', 'unreadable', 'read']
         assert groups[0].get('value') == '80 members'
         assert ((List<String>) groups[0].get('notes')).first().contains('Only the first 25 of 80 members are listed')
         List<Map> people = (List<Map>) groups[0].get('children')
         assert people.size() == 25
         assert people[0].get('label') == 'Operator 1 (operator1)' && people[0].get('value') == 'active'
         assert people[1].get('label') == 'Operator 2 (operator2)' && people[1].get('value') == 'inactive'
+        Map complete = groups.last()
+        assert complete.get('value') == '1 member' && !complete.containsKey('notes')
+        assert nodesOfKind(complete, 'grantGroupMember').collect { Map row -> row.get('label') } == ['Operator 1 (operator1)']
     }
 
     private static JiraProjectRead fullProjectFixture(String projectType, Closure serviceDesk, Closure issueSecurity,
@@ -2781,6 +2825,28 @@ final class ProjectConfigPlatformSuite {
         assert nodesOfKind(report.versions, 'filtered').isEmpty()
     }
 
+    private static void assertCompleteScreenMappings(CustomEndpointDelegate script) {
+        JiraProjectRead jira = new JiraProjectRead()
+        Project project = getters(Project, [getKey: 'DEV'])
+        IssueType incident = getters(IssueType, [getName: 'Incident'])
+        FieldScreenScheme screens = getters(FieldScreenScheme, [getId: 811L, getName: 'Service screens',
+            getDescription: null, getFieldScreenSchemeItems: Collections.emptyList()])
+        List<IssueTypeScreenSchemeEntity> entries = [
+            getters(IssueTypeScreenSchemeEntity, [getIssueTypeId: '17', getIssueTypeObject: incident, getFieldScreenScheme: screens]),
+            getters(IssueTypeScreenSchemeEntity, [getIssueTypeId: null, getIssueTypeObject: null, getFieldScreenScheme: screens])]
+        IssueTypeScreenScheme mapping = getters(IssueTypeScreenScheme,
+            [getId: 810L, getName: 'Service mappings', getDescription: null, getEntities: entries])
+        jira.expect('Worker.getComponent', [IssueTypeScreenSchemeManager], jira.proxy(IssueTypeScreenSchemeManager))
+        jira.expect('IssueTypeScreenSchemeManager.getIssueTypeScreenScheme', [project], mapping)
+
+        Map section = scanSection(script, 'issueTypeScreenScheme', project, jira)
+        assert section.get('id') == '810' && section.get('value') == '1 screen scheme, 0 screens, 2 issue type entries'
+        assert nodesOfKind(section, 'issueTypeScreenSchemeEntry').isEmpty()
+        List<Map> schemes = nodesOfKind(section, 'screenScheme')
+        assert schemes.collect { Map node -> node.get('id') } == ['811']
+        assert nodesOfKind(schemes.first(), 'appliesTo').first().get('value') == 'Default (every other issue type), Incident'
+    }
+
     private static void expectImportedScreens(JiraProjectRead fixture, Project project, IssueType task) {
         FieldScreenScheme pending = getters(FieldScreenScheme, [getId: 811L, getName: 'Pending mapping',
             getDescription: null, getFieldScreenSchemeItems: Collections.emptyList()])
@@ -3045,9 +3111,13 @@ final class ProjectConfigPlatformSuite {
         FieldConfigScheme elsewhere = getters(FieldConfigScheme, [isGlobal: false, isAllProjects: false, getAssociatedProjectIds: [73L]])
         FieldConfigScheme global = getters(FieldConfigScheme, [getId: 302L, getName: 'Fallback', getDescription: null,
             isGlobal: true, isAllIssueTypes: true, getConfigs: [defaultType: general, restrictedType: restricted]])
+        FieldConfig taskDefault = getters(FieldConfig, [getId: 204L, getName: 'Task fallback', getDescription: null])
+        FieldConfigScheme acrossProjects = getters(FieldConfigScheme, [getId: 303L, getName: 'Task-only fallback',
+            getDescription: null, isGlobal: false, isAllProjects: true, isAllIssueTypes: false,
+            getAssociatedIssueTypes: [task], getConfigs: [task: taskDefault]])
         CustomField delivery = getters(CustomField, [getId: 'customfield_876', getIdAsLong: 876L, getName: 'Delivery channel',
             getDescription: 'Choose a channel', getCustomFieldType: type, getCustomFieldSearcher: null,
-            getConfigurationSchemes: [elsewhere, local, global]])
+            getConfigurationSchemes: [elsewhere, local, global, acrossProjects]])
         CustomField onlyGlobal = getters(CustomField, [getName: 'Global field', getConfigurationSchemes: [global]])
         fixture.expect('CustomFieldManager.getCustomFieldObjects', [54L, ['task', 'story', 'orphan', 'failed']], [onlyGlobal, delivery])
 
@@ -3060,6 +3130,8 @@ final class ProjectConfigPlatformSuite {
         fixture.expect('OptionsManager.getOptions', [general], new OptionsImpl(Collections.emptyList(), general, options))
         fixture.expect('CustomFieldType.getDefaultValue', [restricted], preferred)
         fixture.expect('OptionsManager.getOptions', [restricted], new IllegalStateException('options unavailable'))
+        fixture.expect('CustomFieldType.getDefaultValue', [taskDefault], preferred)
+        fixture.expect('OptionsManager.getOptions', [taskDefault], new OptionsImpl([preferred], taskDefault, options))
     }
 
     private static void assertCustomFieldInventoryBoundaries(RestFixture rest, CustomEndpointDelegate script) {
@@ -3179,7 +3251,7 @@ final class ProjectConfigPlatformSuite {
         assert field.get('id') == 'customfield_876'
         assert field.get('value') == 'Delivery selector'
         List<Map> contexts = nodesOfKind(field, 'customFieldContext')
-        assert contexts.collect { Map node -> node.get('id') } == ['301', '302']
+        assert contexts.collect { Map node -> node.get('id') } == ['301', '302', '303']
         Map local = contexts.first()
         Map scope = nodesOfKind(local, 'contextScope').first()
         assert nodesOfKind(scope, 'contextProject').collect { Map node -> node.get('value') } == ['Development - this project', 'Operations']
@@ -3190,13 +3262,19 @@ final class ProjectConfigPlatformSuite {
         Map option = nodesOfKind(nodesOfKind(configs.first(), 'contextOptions').first(), 'contextOption').first()
         assert option.get('id') == '901'
         assert nodesOfKind(option, 'contextOption').first().get('value') == 'disabled'
-        List<Map> fallback = nodesOfKind(contexts.last(), 'contextConfig')
+        List<Map> fallback = nodesOfKind(contexts[1], 'contextConfig')
         assert nodesOfKind(fallback.first(), 'contextDefault').first().get('state') == 'absent'
         assert nodesOfKind(fallback.first(), 'contextOptions').first().get('state') == 'absent'
         assert nodesOfKind(fallback.last(), 'contextDefault').first().get('value') == 'Priority lane'
         Map failedOptions = nodesOfKind(fallback.last(), 'contextOptions').first()
         assert failedOptions.get('state') == 'unreadable'
         assert failedOptions.get('diagnostics') == ['Read failed: IllegalStateException - options unavailable']
+        Map taskOnly = contexts.last()
+        assert nodesOfKind(taskOnly, 'contextScope').first().get('value') == 'every project on this instance, not only this one'
+        assert nodesOfKind(taskOnly, 'contextIssueTypes').first().get('value') == 'Task'
+        Map taskConfiguration = nodesOfKind(taskOnly, 'contextConfig').first()
+        assert taskConfiguration.get('id') == '204'
+        assert nodesOfKind(taskConfiguration, 'contextDefault').first().get('value') == 'Priority lane'
     }
 
     private static List<Map> nodesOfKind(Map parent, String kind) {
@@ -3266,6 +3344,53 @@ final class ProjectConfigPlatformSuite {
         assert nodesOfKind(permissions[1], 'grant').first().get('label') == 'assignee'
     }
 
+    private static void assertPermissionWithoutTranslations(CustomEndpointDelegate script) {
+        JiraProjectRead jira = new JiraProjectRead()
+        Project project = getters(Project, [getId: 54L, getKey: 'DEV'])
+        SchemeEntity retained = new SchemeEntity(951L, 'lead', null, 'BROWSE_PROJECTS', null, 950L)
+        Scheme scheme = new Scheme(950L, 'PermissionScheme', 'Imported grants', null, [retained])
+        jira.expect('Worker.getComponent', [PermissionSchemeManager], jira.proxy(PermissionSchemeManager))
+        jira.expect('SchemeManager.getSchemeFor', [project], scheme)
+        jira.expect('Worker.getComponent', [PermissionTypeManager], null)
+        jira.expect('Worker.getComponent', [ProjectPermissionTypesManager], jira.proxy(ProjectPermissionTypesManager))
+
+        Map report = scanSection(script, 'permissionScheme', project, jira)
+        List<Map> permissions = nodesOfKind(report, 'permission')
+        assert permissions.size() == 1
+        assert permissions.first().get('label') == 'BROWSE_PROJECTS'
+        assert permissions.first().get('id') == 'BROWSE_PROJECTS'
+        assert nodesOfKind(permissions.first(), 'grant').collect { Map grant -> grant.get('label') } == ['lead']
+    }
+
+    private static Map scanSection(CustomEndpointDelegate script, String section, Project project, JiraProjectRead jira,
+                                   I18nHelper i18n = null, Object[] args = [] as Object[]) {
+        ClassLoader classes = script.getClass().getClassLoader()
+        Object links = InvokerHelper.invokeConstructorOf(classes.loadClass('Dl'), ['https://jira.example.invalid'] as Object[])
+        Object scan = InvokerHelper.invokeConstructorOf(classes.loadClass('Scan'), [project, links, i18n] as Object[])
+        ComponentAccessor.Worker previous = ComponentAccessor.initialiseWorker(jira.proxy(ComponentAccessor.Worker))
+        try {
+            Object result = InvokerHelper.invokeMethod(scan, section, args)
+            return (Map) InvokerHelper.invokeMethod(result, 'toMap', null)
+        } finally {
+            ComponentAccessor.initialiseWorker(previous)
+            jira.assertSettled()
+        }
+    }
+
+    private static void assertMissingFormConfiguration(CustomEndpointDelegate script) {
+        JiraProjectRead jira = new JiraProjectRead()
+        Project project = getters(Project, [getId: 54L, getKey: 'DEV'])
+        FieldLayoutItem item = getters(FieldLayoutItem, [getOrderableField: null,
+            isRequired: false, isHidden: false, getRendererType: 'retired-renderer', getRawFieldDescription: null])
+        FieldLayout layout = getters(FieldLayout, [getId: null, getName: null, getDescription: null,
+            getFieldLayoutItems: [item]])
+        jira.expect('Worker.getComponent', [RendererManager], null)
+        Map fields = scanSection(script, 'fieldConfigurationNode', project, jira, null, [layout] as Object[])
+        List<Map> fieldRows = nodesOfKind(fields, 'fieldBehaviour')
+        assert fieldRows.size() == 1 && fieldRows.first().get('label') == 'unknown field'
+        assert fieldRows.first().get('value') == 'optional, visible, renderer retired-renderer'
+    }
+
     private static void expectNotifications(JiraProjectRead fixture, Project project, boolean available) {
         NotificationSchemeManager manager = available ? fixture.proxy(NotificationSchemeManager) : null
         fixture.expect('Worker.getComponent', [NotificationSchemeManager], manager)
@@ -3307,10 +3432,12 @@ final class ProjectConfigPlatformSuite {
             if (catalogueUnavailable) {
                 Long eventId = EventType.ISSUE_CREATED_ID
                 SchemeEntity reporter = new SchemeEntity(942L, 'Reporter', null, eventId, null, 940L)
+                SchemeEntity role = new SchemeEntity(943L, 'Project_Role', '17', eventId, null, 940L)
                 jira.expect('SchemeManager.getSchemeFor', [project],
-                    new Scheme(940L, 'NotificationScheme', 'Delivery events', 'Notification routing', [reporter]))
+                    new Scheme(940L, 'NotificationScheme', 'Delivery events', 'Notification routing', [reporter, role]))
                 jira.expect('Worker.getComponent', [NotificationTypeManager], null)
                 jira.expect('Worker.getComponent', [EventTypeManager], null)
+                jira.expect('Worker.getComponent', [ProjectRoleManager], null)
             } else {
                 jira.expect('SchemeManager.getSchemeFor', [project], new IllegalStateException())
             }
@@ -3321,8 +3448,10 @@ final class ProjectConfigPlatformSuite {
                 if (catalogueUnavailable) {
                     Map event = nodesOfKind(scheme, 'event').first()
                     assert event.get('label') == 'event ' + EventType.ISSUE_CREATED_ID
-                    assert event.get('value') == '1 recipient'
-                    assert nodesOfKind(event, 'grant').first().get('label') == 'Reporter'
+                    assert event.get('value') == '2 recipients'
+                    List<Map> grants = nodesOfKind(event, 'grant')
+                    assert grants.collect { Map grant -> grant.get('label') } == ['Reporter', 'Project_Role']
+                    assert grants.last().get('value') == '17'
                 } else {
                     assert scheme.get('state') == 'unreadable'
                     assert scheme.get('diagnostics') == ['Read failed: IllegalStateException']

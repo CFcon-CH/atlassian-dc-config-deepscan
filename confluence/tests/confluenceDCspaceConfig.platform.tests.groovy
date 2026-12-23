@@ -31,6 +31,7 @@ import com.atlassian.confluence.search.v2.query.MacroUsageQuery
 import com.atlassian.confluence.search.v2.query.TextFieldQuery
 import com.atlassian.confluence.search.v2.query.WildcardTextFieldQuery
 import com.atlassian.confluence.setup.settings.SettingsManager
+import com.atlassian.confluence.setup.settings.Settings
 import com.atlassian.confluence.spaces.Space
 import com.atlassian.confluence.renderer.UserMacroConfig
 import com.atlassian.confluence.renderer.UserMacroLibrary
@@ -197,6 +198,7 @@ final class SpaceConfigPlatformSuite {
         readableCatalogDistinguishesMissingAndPresent(endpoint, fixture)
         spaceIdentitySurvivesMissingReadExecutor(endpoint, fixture)
         reportIdentityPreservesAuthoritativeValues(endpoint, fixture)
+        exportIdentityUsesSettingsOnlyForMissingFields()
         unreadableSpaceSchemaPreservesIndependentIdentity(endpoint, fixture)
         estatePreservesReadableColumns(endpoint, fixture)
         estateKeepsStoredColumnsAndJournalDiagnostics(endpoint, fixture)
@@ -353,6 +355,35 @@ final class SpaceConfigPlatformSuite {
             assert diagnostics.contains('global settings unavailable') == (state == 'sal-failed')
             assert diagnostics.contains('no deep link could be built') == !hasAddress
             assertFinished(read)
+        }
+    }
+
+    private static void exportIdentityUsesSettingsOnlyForMissingFields() {
+        Method identity = Class.forName('Cw').getMethod('instanceIdentity')
+        String salUrl = 'https://sal.example.invalid/wiki'
+        String settingsUrl = 'https://settings.example.invalid/wiki'
+        Settings settings = new Settings()
+        settings.setBaseUrl(settingsUrl)
+        settings.setSiteTitle('Settings title')
+        for (String missing : ['', 'title', 'baseUrl']) {
+            Components components = new Components()
+            components.values.put(ApplicationProperties, [
+                getBaseUrl: { -> missing == 'baseUrl' ? null : salUrl },
+                getDisplayName: { -> missing == 'title' ? null : 'SAL title' },
+                getVersion: { -> '10.2.15' }
+            ] as ApplicationProperties)
+            components.values.put(SettingsManager, [getGlobalSettings: { -> settings }] as SettingsManager)
+            ComponentLocator.setComponentLocator(components)
+            try {
+                assert identity.invoke(null) == [
+                    baseUrl: missing == 'baseUrl' ? settingsUrl : salUrl,
+                    title: missing == 'title' ? 'Settings title' : 'SAL title',
+                    confluenceVersion: '10.2.15'
+                ]
+                assert components.requested.count(SettingsManager) == (missing.isEmpty() ? 0 : 1)
+            } finally {
+                ComponentLocator.setComponentLocator(null)
+            }
         }
     }
 

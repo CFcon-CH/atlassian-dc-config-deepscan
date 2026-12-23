@@ -286,11 +286,11 @@ class Rest {
     }
 
     static Object build(Class type, int status, String entity, String contentType) {
-        return build(type, status, entity, contentType, null, null)
+        return build(type, status, entity, contentType, null)
     }
 
     static Object build(Class type, int status, String entity, String contentType,
-                        String headerName, String headerValue) {
+                        String attachment) {
         Object builder
         if (status == 200) {
             builder = P.duck(type, "ok", [entity] as Object[])
@@ -299,8 +299,8 @@ class Rest {
             builder = P.duck(builder, "entity", [entity] as Object[])
         }
         builder = P.duck(builder, "type", [contentType] as Object[])
-        if (headerName != null && headerValue != null) {
-            builder = P.duck(builder, "header", [headerName, headerValue] as Object[])
+        if (attachment != null) {
+            builder = P.duck(builder, "header", ["Content-Disposition", attachment] as Object[])
         }
         return P.duck(builder, "build", new Object[0])
     }
@@ -996,7 +996,7 @@ spaceInfo(
         }
         String name = "space-pages-" + P.orNa(P.cell(space, "spacekey")).replaceAll("[^A-Za-z0-9_-]", "_") + ".csv"
         return Rest.build(rest, 200, csv, Rest.CSV,
-            "Content-Disposition", "attachment; filename=\"" + name + "\"")
+            "attachment; filename=\"" + name + "\"")
     }
 
     if (format == "json") {

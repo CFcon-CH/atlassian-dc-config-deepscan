@@ -858,8 +858,8 @@ class Uma {
             return unknown
         }
 
-        Object rawValueOf = handle.get("valueOf")
-        Closure valueOf = rawValueOf instanceof Closure ? (Closure) rawValueOf : { String key -> null }
+        // A non-null handle comes from bandanaEnumeration with its reader attached.
+        Closure valueOf = (Closure) handle.get("valueOf")
         Map discovered = shadowScan(listOf(handle, "keys"), valueOf, visibleNames)
         discovered.readVia = "BandanaManager (deprecated, removed in 11.0)"
         List<String> discoveredNotes = listOf(discovered, "notes")
@@ -898,7 +898,7 @@ class Uma {
         Iterator<Object> entryKeyCursor = documented.keySet().iterator()
         while (entryKeyCursor.hasNext()) {
             Object entryKey = entryKeyCursor.next()
-            String value = documented.get(entryKey) == null ? "" : documented.get(entryKey).toString()
+            String value = documented.get(entryKey).toString()
             if (HEADER_PLACEHOLDERS.contains(value)) {
                 warnings.add(entryKey.toString() + " still holds the placeholder from the Atlassian template")
             }

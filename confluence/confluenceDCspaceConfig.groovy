@@ -74,12 +74,12 @@
  *   never surface as an empty result.
  *
  * Platform
- *   javax / jakarta neutral. The JAX-RS Response class is resolved at runtime and
- *   the closure parameter is untyped, so no jakarta.* or javax.* import is
- *   present. The namespace a ScriptRunner script needs follows the SCRIPTRUNNER
- *   version, not the Confluence version: ScriptRunner 10.x and above use
- *   jakarta.ws.rs.*, 8.x to 9.x use javax.ws.rs.*. This file runs on either line
- *   without being edited.
+ *   Requires Confluence Data Center 10.0 or later and a compatible ScriptRunner
+ *   release. The extended plugin settings API is not available on older hosts.
+ *   JAX-RS is resolved at runtime, and the closure parameter is untyped; neither
+ *   javax.ws.rs nor jakarta.ws.rs is imported. Exercising both REST namespaces
+ *   in tests does not imply support for an older Confluence or ScriptRunner host
+ *   combination.
  *
  *   Measured on Confluence DC 10.2.14 with groovyrunner 10.16.0: the ScriptRunner
  *   Import-Package header does NOT predict what a script can reach. The boundary
@@ -606,9 +606,7 @@ class Nd {
      * succeeded and the report is choosing not to print what it found. */
     Nd redacted(String reason) {
         this.state = Pc.REDACTED
-        if (Pc.text(reason) != null) {
-            this.value = reason
-        }
+        this.value = reason
         return this
     }
 
@@ -687,7 +685,7 @@ class Render {
      * parameters rather than passed separately, so it can never disagree with
      * what the toolbar above shows. */
     private static String exportCardFor(Report report, Map<String, Object> activeParams) {
-        return exportCard(report, activeParams != null && activeParams.get("values") != null)
+        return exportCard(report, activeParams.get("values") != null)
     }
 
     private static String productVersion(Report report) {
@@ -2738,11 +2736,10 @@ class Cx {
      * bricking itself, which is the exact failure makePathsUnique exists to
      * prevent, reintroduced one layer up. */
     private static void suffixLevels(Map<String, Object> row, String suffix) {
+        // Detail rows always include the section itself as their first level.
         List<String> levels = textsOf(row, "levels")
-        if (!levels.isEmpty()) {
-            levels.set(levels.size() - 1, levels.get(levels.size() - 1) + suffix)
-            row.put("levels", levels)
-        }
+        levels.set(levels.size() - 1, levels.get(levels.size() - 1) + suffix)
+        row.put("levels", levels)
     }
 
     static final String COL_LINK = "In Confluence"
@@ -3362,12 +3359,11 @@ class Cx {
     }
 
     /* The header of one level, the same rule the table view applies to the same
-     * data. Level zero is the section node itself and has no ancestor among these
-     * rows, so it has nothing to strip against and its own kind is the honest
-     * header for it. A level whose nodes do not agree on a kind is a mixed level:
+     * data. The section at level zero is not an exported column; exported levels
+     * always have a parent. A level whose nodes do not agree on a kind is a mixed level:
      * COL_ASPECT is what such a level IS, and inventing a more specific word for
      * it would be a guess. */
-    static String exportLevelHeader(List<Map<String, Object>> rows, int level) {
+    private static String exportLevelHeader(List<Map<String, Object>> rows, int level) {
         String kind = null
         String parent = null
         boolean mixed = false
@@ -3385,13 +3381,11 @@ class Cx {
             } else if (!kind.equals(here)) {
                 mixed = true
             }
-            if (level > 0) {
-                String above = kinds.get(level - 1)
-                if (parent == null) {
-                    parent = above
-                } else if (!parent.equals(above)) {
-                    parentMixed = true
-                }
+            String above = kinds.get(level - 1)
+            if (parent == null) {
+                parent = above
+            } else if (!parent.equals(above)) {
+                parentMixed = true
             }
         }
         if (kind == null || mixed) {
@@ -3602,7 +3596,8 @@ class Db {
             return failure + " The columns this section reads could not be verified, so nothing was read."
         }
         List<String> missing = (List<String>) shape.get("missing")
-        if (missing == null || missing.isEmpty()) {
+        // A successful Db.shape always supplies the list of missing columns.
+        if (missing.isEmpty()) {
             return null
         }
         return "The table " + Pc.orNa(shape.get("table")) + " does not carry " +
@@ -4284,12 +4279,7 @@ class Scan {
         if (value == null) {
             return null
         }
-        String type
-        try {
-            type = value.getClass().getName()
-        } catch (Throwable ignored) {
-            type = "unknown type"
-        }
+        String type = value.getClass().getName()
         String text
         try {
             text = String.valueOf(value)
@@ -5104,7 +5094,8 @@ class MinimalScan {
     }
 
     static Map<String, Object> listValue(List<String> values) {
-        return values == null || values.isEmpty() ? [state: "absent"] as Map<String, Object> : [value: values] as Map<String, Object>
+        // addTo creates entries only for actual category or administrator values.
+        return values == null ? [state: "absent"] as Map<String, Object> : [value: values] as Map<String, Object>
     }
 
     /* ---- the macro usage scan ------------------------------------------------ */
@@ -5391,7 +5382,7 @@ class MinimalScan {
         Set<String> appMacros = ((Map<String, Set<String>>) scan.get("appMacros")).get(key)
         Set<String> userMacros = ((Map<String, Set<String>>) scan.get("userMacros")).get(key)
         String shownState = state == "partial" ? "partial" : "read"
-        values.put("apps", apps == null || apps.isEmpty()
+        values.put("apps", apps == null
             ? [state: state == "partial" ? "partial" : "absent", value: ""] as Map<String, Object>
             : [state: shownState, value: new ArrayList<String>(apps), note: scan.get("note")] as Map<String, Object>)
         values.put("appMacros", [state: shownState, value: String.valueOf(appMacros == null ? 0 : appMacros.size()),
@@ -5597,7 +5588,7 @@ spaceConfig(
          * A log that cannot be read is said on the page; it never shows every space
          * as not exported. */
         List<Map<String, String>> logRows = (List<Map<String, String>>) estate.get("rows")
-        if (estate.get("failure") == null && logRows != null && !logRows.isEmpty()) {
+        if (estate.get("failure") == null && !logRows.isEmpty()) {
             Map<String, Object> logStore = exportLogStore()
             if (logStore.get("ok") != Boolean.TRUE) {
                 report.globalDiagnostics.add("The export log is not available, so no space is marked from it: " +
@@ -6027,7 +6018,8 @@ class Cw {
          * always the first thing offered. */
         try {
             Page exact = pageService.getTitleAndSpaceKeyPageLocator(spaceKey, query).getPage()
-            if (exact != null && takenIds.add(exact.getIdAsString())) {
+            if (exact != null) {
+                takenIds.add(exact.getIdAsString())
                 pages.add(pageRow(exact))
             }
         } catch (Exception error) {
@@ -6200,11 +6192,9 @@ class PageExportTransaction {
         Class callbackType = Class.forName("com.atlassian.sal.api.transaction.TransactionCallback")
         Object callback = { ->
             Object response = body.call()
-            Object status = InvokerHelper.invokeMethod(response, "getStatus", new Object[0])
-            if (!(status instanceof Number)) {
-                throw new IllegalStateException("The export response status could not be read.")
-            }
-            if (((Number) status).intValue() >= 400) {
+            // Response.getStatus() returns int in both JAX-RS namespaces.
+            Number status = (Number) InvokerHelper.invokeMethod(response, "getStatus", new Object[0])
+            if (status.intValue() >= 400) {
                 throw new PageExportRejected(response)
             }
             return response
@@ -6759,7 +6749,7 @@ spaceConfig(
      * reason an export is lost. The transaction hands its response map out through
      * committed; a refusal leaves it null and is returned as it is. */
     def recordExport = { String loggedKey, Map<String, Object> written ->
-        if (loggedKey == null || loggedKey.isEmpty()) {
+        if (loggedKey.isEmpty()) {
             return [state: "failed", reason: "The export named no space key, so it was not logged."] as Map<String, Object>
         }
         try {

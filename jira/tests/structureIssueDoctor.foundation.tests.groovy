@@ -109,6 +109,9 @@ fails('integral overflow', IllegalArgumentException, 'integral value exceeds sig
 fails('NaN', IllegalArgumentException, 'non-finite number is not canonical') {
     CoreCanonical.normalize(Double.NaN)
 }
+fails('a NaN float', IllegalArgumentException, 'non-finite number is not canonical') {
+    CoreCanonical.normalize(Float.NaN)
+}
 check('finite floats are decimals', CoreCanonical.normalize(1.5f), new BigDecimal('1.5'))
 check('whole decimals become longs', CoreCanonical.normalize(new BigDecimal('3.000')), 3L)
 check('fractional decimals drop trailing zeros', CoreCanonical.normalize(new BigDecimal('2.50')),

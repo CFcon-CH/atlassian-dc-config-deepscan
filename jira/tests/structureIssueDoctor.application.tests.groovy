@@ -187,7 +187,7 @@ def selected = new PlanRequest(
     selectedPermanentRowIds: [])
 def plan = application.plan(selected)
 ok('valid plan request accepted', !plan.blockers.any { it.startsWith('invalid-') })
-check('omitting the permanent row selection cannot add a selection',
+check('omitting the permanent row selection yields the same plan as an empty selection',
     application.plan(selected.copyWith(selectedPermanentRowIds: null)), plan)
 
 auditRevision = 'audit-r2'

@@ -480,6 +480,8 @@ check('detects wrong Structure path', wrongPathAnalysis.findings*.type,
     [FindingType.WRONG_PATH])
 check('wrong path identifies occurrence', wrongPathAnalysis.findings[0].occurrenceIds,
     ['wrong-path-occurrence'])
+check('a fully evidenced wrong path is complete but not clean',
+    [wrongPathAnalysis.complete, wrongPathAnalysis.clean()], [true, false])
 
 HierarchyAnalysis incompleteHierarchyAnalysis = new CoreHierarchyAnalyzer().analyze(
     hierarchySnapshotFor([relationFor(1000L, 200L, null, [])], [], false))

@@ -63,6 +63,7 @@ class ScriptedInfrastructure implements RepairInfrastructure {
     RepairAvailability available = RepairAvailability.enabled()
     Map<String, RepairOperation> journal = [:]
     List<RepairOperation> scriptedFinds = []
+    RepairOperation pendingForTarget
     RepairRefresh context
     RuntimeException lockFailure
     List<String> calls = []
@@ -74,7 +75,7 @@ class ScriptedInfrastructure implements RepairInfrastructure {
     }
     RepairOperation findPending(long structureId, List<Long> issueIds) {
         calls << 'findPending'
-        null
+        pendingForTarget
     }
     Object withLocks(long structureId, List<Long> issueIds, Closure<Object> work) {
         calls << ('lock:' + structureId + ':' + issueIds)
@@ -129,6 +130,33 @@ Closure<ScriptedInfrastructure> infrastructure = { RepairRefresh context ->
 }
 
 // --------------------------------------------------------- Raced apply path
+fails('coordinator requires an infrastructure', IllegalArgumentException, 'infrastructure is required') {
+    new CoreRepairCoordinator(null)
+}
+
+ScriptedInfrastructure occupiedTarget = infrastructure(permitted)
+RepairOperation previousOperation = pending.copyWith(operationId: '00000000-0000-4000-8000-000000000002')
+occupiedTarget.pendingForTarget = previousOperation
+RepairCoordinatorResult occupied = new CoreRepairCoordinator(occupiedTarget).apply(request)
+check('a pending operation on the same target blocks a different operation',
+    [occupied.status, occupied.code, occupied.operation, occupied.blockers],
+    [409, 'PENDING_OPERATION', previousOperation, [previousOperation.operationId]])
+check('the pending target is checked under lock before refreshing or writing',
+    occupiedTarget.calls, ['find', 'lock:9:[1000]', 'find', 'findPending'])
+
+ScriptedInfrastructure disabledResume = infrastructure(permitted)
+disabledResume.available = RepairAvailability.disabled([RepairCapability.CLUSTER_JOURNAL])
+RepairCoordinatorResult unavailableResume = new CoreRepairCoordinator(disabledResume).resume(operationId, 'admin')
+check('resume cannot look up a pending operation when the journal is unavailable',
+    [unavailableResume.status, unavailableResume.code, disabledResume.calls], [409, 'APPLY_UNAVAILABLE', []])
+
+ScriptedInfrastructure noKnownCapabilities = infrastructure(permitted)
+noKnownCapabilities.available = RepairAvailability.disabled(null)
+RepairCoordinatorResult capabilityUnknown = new CoreRepairCoordinator(noKnownCapabilities).apply(request)
+check('an explicitly disabled repair without a capability list is still refused',
+    [capabilityUnknown.status, capabilityUnknown.code, capabilityUnknown.blockers, noKnownCapabilities.calls],
+    [409, 'APPLY_UNAVAILABLE', [], []])
+
 // Another node journals the same request as PENDING between the unlocked
 // and the locked read: the locked path resumes it instead of mutating again.
 ScriptedInfrastructure raced = infrastructure(permitted)
@@ -299,6 +327,13 @@ check('every live operation received its arguments', received, [
     'find ' + operationId, 'findPending 9 [1000]', 'withLocks 9 [1000]', 'refresh ' + operationId,
     'resumeContext PENDING', 'persist PENDING package-1', 'mutate package-1', 'verify true',
     'restore package-1'])
+LiveRepairInfrastructure unprovenLive = new LiveRepairInfrastructure([], operations)
+received.clear()
+RepairCoordinatorResult unprovenRepair = new CoreRepairCoordinator(unprovenLive).apply(request)
+check('having callables does not prove any live repair capability',
+    [unprovenRepair.status, unprovenRepair.code, unprovenRepair.blockers],
+    [409, 'APPLY_UNAVAILABLE', RepairCapability.values()*.name().sort()])
+check('the unproven infrastructure did not call any operation', received, [])
 LiveRepairInfrastructure partial = new LiveRepairInfrastructure(RepairCapability.values().toList(),
     [mutate: operations.mutate] as Map<String, Closure<?>>)
 check('missing operations disable the capability classes they back', partial.availability().missing*.name(), [
@@ -358,6 +393,41 @@ application.registerPlan(analysis, plan.copyWith(packages: [twice]))
 RepairCoordinatorResult contradictory = application.apply(payload('analysis-1', 'package-2'), 'admin')
 check('contradictory package requirements', [contradictory.status, contradictory.code, contradictory.blockers],
     [409, 'CONFLICTING_REQUIREMENTS', ['structure:9']])
+
+RepairPackage repeatedEvidence = repairPackage.copyWith(requirements: repairPackage.requirements * 2)
+ScriptedInfrastructure repeatedEvidenceInfrastructure = infrastructure(permitted)
+DoctorRepairApplication withRepeatedEvidence = new DoctorRepairApplication(repeatedEvidenceInfrastructure)
+withRepeatedEvidence.registerPlan(analysis, plan.copyWith(packages: [repeatedEvidence]))
+RepairCoordinatorResult repeatedEvidenceResult = withRepeatedEvidence.apply(payload('analysis-1', 'package-1'), 'admin')
+check('identical requirements from two sources of evidence still permit the same verified repair',
+    [repeatedEvidenceResult.status, repeatedEvidenceResult.code, repeatedEvidenceResult.operation?.fingerprint],
+    [200, 'VERIFIED', appliedResult.operation.fingerprint])
+check('repeated evidence does not duplicate mutation', repeatedEvidenceInfrastructure.calls.count('mutate'), 1)
+
+// Generator-only changes must still lock the Structure even without Jira issue locks.
+RepairPackage structureOnly = repairPackage.copyWith(affectedIssueIds: [])
+ScriptedInfrastructure generatorChange = infrastructure(permitted.copyWith(repairPackage: structureOnly))
+DoctorRepairApplication generatorApplication = new DoctorRepairApplication(generatorChange)
+generatorApplication.registerPlan(analysis, plan.copyWith(packages: [structureOnly]))
+RepairCoordinatorResult generatorResult = generatorApplication.apply(payload('analysis-1', 'package-1'), 'admin')
+check('generator-only repair verifies with a Structure-level lock and no issue locks',
+    [generatorResult.code, generatorChange.calls.findAll { it.startsWith('lock:') }, generatorChange.calls.count('mutate')],
+    ['VERIFIED', ['lock:9:[]'], 1])
+
+ScriptedInfrastructure generatorResume = infrastructure(permitted.copyWith(repairPackage: structureOnly))
+generatorResume.journal[operationId] = pending
+RepairCoordinatorResult resumedGenerator = new CoreRepairCoordinator(generatorResume).resume(operationId, 'admin')
+check('resuming generator-only repair verifies under a Structure lock without replaying the mutation',
+    [resumedGenerator.code, generatorResume.calls.findAll { it.startsWith('lock:') }, generatorResume.calls.count('mutate')],
+    ['VERIFIED', ['lock:9:[]'], 0])
+
+ScriptedInfrastructure noPriorFingerprints = infrastructure(permitted)
+DoctorRepairApplication withoutPriorEvidence = new DoctorRepairApplication(noPriorFingerprints)
+withoutPriorEvidence.registerPlan(analysis, plan.copyWith(packages: [repairPackage.copyWith(requirements: [])]))
+RepairCoordinatorResult staleEvidence = withoutPriorEvidence.apply(payload('analysis-1', 'package-1'), 'admin')
+check('fresh evidence cannot retroactively authorize a request without the prior fingerprints',
+    [staleEvidence.code, staleEvidence.blockers, noPriorFingerprints.calls.count('mutate')],
+    ['STALE_PLAN', ['stale:structure:9'], 0])
 
 // The plan registry keeps the latest 100 snapshots.
 DoctorRepairApplication bounded = new DoctorRepairApplication(infrastructure(permitted))

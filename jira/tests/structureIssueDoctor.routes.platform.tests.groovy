@@ -11,6 +11,7 @@ import com.almworks.jira.structure.api.generator.CoreStructureGenerators
 import com.almworks.jira.structure.api.generator.GeneratorManager
 import com.almworks.jira.structure.api.generator.GeneratorSpec
 import com.almworks.jira.structure.api.item.CoreIdentities
+import com.almworks.jira.structure.api.item.ItemIdentity
 import com.almworks.jira.structure.api.permissions.PermissionLevel
 import com.almworks.jira.structure.api.row.RowManager
 import com.almworks.jira.structure.api.row.StructureRow
@@ -35,7 +36,9 @@ import com.atlassian.jira.security.JiraAuthenticationContext
 import com.atlassian.jira.security.PermissionManager
 import com.atlassian.jira.security.groups.GroupManager
 import com.atlassian.jira.user.ApplicationUser
+import com.atlassian.jira.util.ErrorCollection
 import com.atlassian.jira.util.SimpleErrorCollection
+import com.atlassian.plugin.Plugin
 import com.atlassian.plugin.PluginAccessor
 import com.onresolve.scriptrunner.runner.rest.common.CustomEndpointDelegate
 import groovy.json.JsonOutput
@@ -47,6 +50,9 @@ import java.lang.reflect.Field
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
+import java.time.Duration
+import java.time.Instant
+import java.time.LocalDate
 import java.util.regex.Matcher
 
 /** Add Doctor's DSL names locally; declaration metadata and handlers come from the shipped run(). */
@@ -87,6 +93,67 @@ final class DoctorRouteRequest {
 }
 
 @TypeChecked
+final class DoctorRouteHierarchy {
+    long count() { 1L }
+    List<DoctorRouteLevel> findAll(int page, int size) {
+        assert page == 1 && size == 1
+        [new DoctorRouteLevel()]
+    }
+}
+
+@TypeChecked
+final class DoctorRouteLevel {
+    DoctorRouteValue<Integer> getId() { new DoctorRouteValue<Integer>(1) }
+    DoctorRouteValue<String> getTitle() { new DoctorRouteValue<String>('Task') }
+    DoctorRouteValue<List<Long>> getIssueTypeIds() { new DoctorRouteValue<List<Long>>([10001L]) }
+}
+
+@TypeChecked
+final class DoctorRouteValue<T> {
+    private final T value
+    DoctorRouteValue(T value) { this.value = value }
+    T or(T fallback) { value == null ? fallback : value }
+}
+
+@TypeChecked
+final class DoctorRouteAuditTenant {
+    public static final DoctorRouteAuditTenant GLOBAL_TENANT = new DoctorRouteAuditTenant()
+    String getEnvironment() { 'jira' }
+}
+
+@TypeChecked
+final class DoctorRouteAuditFilter {
+    DoctorRouteAuditFilter(Set<?> issues, Long rule, Set<?> statuses, LocalDate first, LocalDate last,
+                           Instant from, Instant to) {
+        assert issues.isEmpty() && statuses.isEmpty() && rule == null && first == null && last == null
+        assert Duration.between(from, to) == Duration.ofDays(3)
+    }
+}
+
+@TypeChecked
+final class DoctorRouteRuleService {
+    List<Object> getRules(DoctorRouteAuditTenant tenant, String project) {
+        assert tenant.is(DoctorRouteAuditTenant.GLOBAL_TENANT) && project == '101'
+        []
+    }
+}
+
+@TypeChecked
+final class DoctorRouteAuditService {
+    int reads
+    long getAuditLogRetentionPeriodDays(String environment) {
+        assert environment == 'jira'
+        3L
+    }
+    Map<String, Object> getItems(DoctorRouteAuditTenant tenant, DoctorRouteAuditFilter filter,
+                                 long offset, long limit) {
+        assert tenant.is(DoctorRouteAuditTenant.GLOBAL_TENANT) && filter != null && offset == 0L && limit == 50L
+        reads++
+        [items: [], total: 0L]
+    }
+}
+
+@TypeChecked
 final class DoctorRouteSuite {
     private final DoctorRouteScript script = new DoctorRouteScript()
     private final RestFixture rest
@@ -94,10 +161,14 @@ final class DoctorRouteSuite {
     private final List<String> effects = []
     private final RouteWarningLog repairLog = new RouteWarningLog()
     private boolean authenticated
+    private int authenticatedReadsRemaining = -1
     private boolean catalogUnavailable
+    private boolean issueResultWithoutIssue
+    private boolean fieldOnlyIssueError
+    private boolean parentNotReadable
     private boolean duplicateForest
-    private boolean forestUnavailable
-    private boolean structureUnavailable
+    private RuntimeException forestFailure
+    private RuntimeException structureFailure
     private CustomField sourceField
     private CustomField parentLink
     private Object strategicGoals = []
@@ -105,6 +176,7 @@ final class DoctorRouteSuite {
     private boolean editPermission = true
     private boolean sourceConfigUnreadable
     private boolean parentConfigUnreadable
+    private boolean parentTypeUnreadable
     private boolean fieldsConfigured
     private boolean sourceInContext
     private boolean parentLinkInContext
@@ -114,10 +186,14 @@ final class DoctorRouteSuite {
     private boolean goalVisible = true
     private boolean editable = true
     private boolean automationReport
+    private boolean exportedReportServices
+    private final DoctorRouteAuditService audit = new DoctorRouteAuditService()
     private LegacyUpdateScenario updateScenario
     private ArrayForest generatedForest
     private Map<Long, Long> creatorByRow = [:]
     private Map<Long, GeneratorSpec> fixtureGenerators = [:]
+    private final ItemIdentity groupingRow = CoreIdentities.folder(53L)
+    private RuntimeException generatorFailure = new IllegalStateException('Generator definition unavailable')
 
     DoctorRouteSuite(RestFixture rest) { this.rest = rest }
 
@@ -169,6 +245,8 @@ final class DoctorRouteSuite {
         Map<Class<?>, Object> jira = [:]
         jira.put(JiraAuthenticationContext, api(JiraAuthenticationContext) { Method method, Object[] args ->
             assert method.name == 'getLoggedInUser' && args.length == 0
+            if (authenticatedReadsRemaining == 0) return null
+            if (authenticatedReadsRemaining > 0) authenticatedReadsRemaining--
             return authenticated ? actor : null
         })
         jira.put(IssueService, api(IssueService) { Method method, Object[] args ->
@@ -191,14 +269,23 @@ final class DoctorRouteSuite {
                 updateScenario.issueReads++
                 if (updateScenario.issueReads == 2) {
                     if (updateScenario.issueDisappears) {
-                        return new IssueService.IssueResult(null, new SimpleErrorCollection('Issue is not visible'))
+                        return new IssueService.IssueResult(null, updateScenario.emptyResultWithoutErrors ?
+                            new SimpleErrorCollection() : new SimpleErrorCollection('Issue is not visible'))
                     }
                     if (updateScenario.contextChanges) parentLinkInContext = false
                     if (updateScenario.goalContextChanges) sourceInContext = false
                     if (updateScenario.goalRemoved) strategicGoals = []
                 }
             }
-            if (args[1] == 'ABC-17') return new IssueService.IssueResult(issue, new SimpleErrorCollection())
+            if (args[1] == 'ABC-17') {
+                return new IssueService.IssueResult(issueResultWithoutIssue ? null : issue, new SimpleErrorCollection())
+            }
+            if (fieldOnlyIssueError) {
+                SimpleErrorCollection fieldsOnly = new SimpleErrorCollection((List<String>) null,
+                    Collections.<ErrorCollection.Reason>emptySet())
+                fieldsOnly.addError('issueKey', 'Issue selection is unavailable')
+                return new IssueService.IssueResult(null, fieldsOnly)
+            }
             return new IssueService.IssueResult(null, new SimpleErrorCollection('Issue is not visible'))
         })
         jira.put(IssueManager, api(IssueManager) { Method method, Object[] args ->
@@ -216,7 +303,7 @@ final class DoctorRouteSuite {
             }
             assert method.name == 'getIssueObject' && args.toList() == [18L]
             effects.add('parent:18')
-            return parent
+            return parentNotReadable ? null : parent
         })
         jira.put(PermissionManager, api(PermissionManager) { Method method, Object[] args ->
             assert method.name == 'hasPermission' && args.length == 3
@@ -247,9 +334,16 @@ final class DoctorRouteSuite {
             assert method.name == 'getPlugin' && args.length == 1
             assert args[0] in ['com.atlassian.jpo', 'com.codebarrel.addons.automation']
             if (automationReport) effects.add('plugin:' + args[0])
-            return null
+            return exportedReportServices ? reportPlugin((String) args[0]) : null
         })
         ComponentAccessor.Worker worker = api(ComponentAccessor.Worker) { Method method, Object[] args ->
+            if (exportedReportServices && method.name == 'getOSGiComponentInstanceOfType') {
+                assert args.length == 1
+                if (args[0] == DoctorRouteHierarchy) return new DoctorRouteHierarchy()
+                if (args[0] == DoctorRouteAuditService) return audit
+                assert args[0] == DoctorRouteRuleService
+                return new DoctorRouteRuleService()
+            }
             assert method.name == 'getComponent' && args.length == 1 && jira.containsKey(args[0])
             return jira.get(args[0])
         }
@@ -262,6 +356,7 @@ final class DoctorRouteSuite {
             wirePluginModule()
             verifyCatalogAndReports()
             verifyAutomationFallback()
+            verifyAuditAndProposalRoutes()
             verifyRepairRoutes()
             verifyLegacyInspectionRefusesWrites()
             verifyLegacyParentDiagnosis(parent)
@@ -271,6 +366,26 @@ final class DoctorRouteSuite {
         } finally {
             ComponentAccessor.initialiseWorker(previous)
             assert unexpected.isEmpty(): unexpected
+        }
+    }
+
+    private Plugin reportPlugin(String pluginKey) {
+        Map<String, Class<?>> exported = [
+            'com.atlassian.rm.portfolio.publicapi.hierarchy.ExportedHierarchyLevelApi': DoctorRouteHierarchy,
+            'com.codebarrel.automation.api.service.AutomationConfigService': DoctorRouteRuleService,
+            'com.codebarrel.automation.api.service.AuditService': DoctorRouteAuditService,
+            'com.codebarrel.automation.api.audit.AuditItemFilter': DoctorRouteAuditFilter,
+            'com.codebarrel.jira.NativeTenant': DoctorRouteAuditTenant
+        ]
+        ClassLoader loader = new ClassLoader() {
+            @Override Class<?> loadClass(String name) {
+                assert exported.containsKey(name) && (pluginKey == 'com.atlassian.jpo') == name.startsWith('com.atlassian.rm.')
+                return exported.get(name)
+            }
+        }
+        api(Plugin) { Method method, Object[] args ->
+            assert method.name == 'getClassLoader' && args.length == 0
+            return loader
         }
     }
 
@@ -305,6 +420,9 @@ final class DoctorRouteSuite {
     private CustomField customField(Issue issue, String id, String name, String typeKey, Closure<Boolean> inContext) {
         CustomFieldType type = api(CustomFieldType) { Method method, Object[] args ->
             assert method.name == 'getKey' && args.length == 0
+            if (id == LegacyUpdateScenario.PARENT_FIELD && parentTypeUnreadable) {
+                throw new IllegalStateException('Parent Link field type unavailable')
+            }
             return typeKey
         }
         long configId = (id - 'customfield_').toLong()
@@ -376,7 +494,7 @@ final class DoctorRouteSuite {
             }
             assert method.name == 'getStructure' && args.toList() == [7L, PermissionLevel.VIEW]
             effects.add('structure:7:VIEW')
-            if (structureUnavailable) throw new IllegalStateException('Structure unavailable')
+            if (structureFailure != null) throw structureFailure
             return choice
         }
         ArrayForest empty = new ArrayForest(new LongArray(), new IntArray()).makeImmutable()
@@ -384,7 +502,7 @@ final class DoctorRouteSuite {
             new IntArray([0, 0, 1] as int[])).makeImmutable()
         ForestSource source = api(ForestSource) { Method method, Object[] args ->
             assert method.name == 'getLatest' && args.length == 0
-            if (forestUnavailable) throw new IllegalStateException('Forest unavailable')
+            if (forestFailure != null) throw forestFailure
             ArrayForest forest = duplicateForest ? duplicate : empty
             if (roadmapsExtender || includeGoal || includeIssue) {
                 LongArray ids = new LongArray()
@@ -404,12 +522,13 @@ final class DoctorRouteSuite {
         RowManager rows = api(RowManager) { Method method, Object[] args ->
             assert method.name == 'getRow' && args.length == 1
             long rowId = (long) args[0]
-            assert rowId in [21L, 22L, 23L, 24L] || fixtureGenerators.containsKey(rowId)
+            assert rowId in [21L, 22L, 23L, 24L, 53L] || fixtureGenerators.containsKey(rowId)
             long issueId = rowId == 22L ? 18L : 17L
             Long generatorId = rowId == 24L ? 31L : fixtureGenerators.containsKey(rowId) ? rowId : (Long) null
             effects.add('row:' + rowId)
             StructureRow row = api(StructureRow) { Method member, Object[] rowArgs ->
                 assert member.name == 'getItemId' && rowArgs.length == 0
+                if (rowId == 53L) return groupingRow
                 return generatorId == null ? CoreIdentities.issue(issueId) : CoreIdentities.generator(generatorId)
             }
             Long creator = creatorByRow.get(rowId)
@@ -422,7 +541,7 @@ final class DoctorRouteSuite {
             effects.add('generator:' + id)
             if (id != 31L) {
                 GeneratorSpec spec = fixtureGenerators.get(id)
-                if (spec == null) throw new IllegalStateException('Generator definition unavailable')
+                if (spec == null) throw generatorFailure
                 return spec
             }
             return new GeneratorSpec(CoreStructureGenerators.EXTENDER_PORTFOLIO_CHILDREN, [:], 7L)
@@ -470,6 +589,18 @@ final class DoctorRouteSuite {
         error('structureIssueDoctorAnalyze', 'POST', 404, 'STRUCTURE_NOT_VISIBLE', [:], analyzeBody(8L))
         error('structureIssueDoctorAnalyze', 'POST', 404, 'ISSUE_NOT_VISIBLE', [:], analyzeBody(7L, 'abc-404'))
         assert effects == ['catalog:VIEW', 'catalog:VIEW', 'issue:ABC-404']
+        effects.clear()
+
+        String withIssue = analyzeBody(7L, 'abc-17')
+        authenticatedReadsRemaining = 1
+        error('structureIssueDoctorAnalyze', 'POST', 404, 'ISSUE_NOT_VISIBLE', [:], withIssue)
+        assert authenticatedReadsRemaining == 0 && effects == ['catalog:VIEW']
+        authenticatedReadsRemaining = -1
+        effects.clear()
+        issueResultWithoutIssue = true
+        error('structureIssueDoctorAnalyze', 'POST', 404, 'ISSUE_NOT_VISIBLE', [:], withIssue)
+        assert effects == ['catalog:VIEW', 'issue:ABC-17']
+        issueResultWithoutIssue = false
         effects.clear()
 
         DoctorRouteRequest jsonWithCharset = new DoctorRouteRequest('Application/JSON; charset=utf-8')
@@ -531,6 +662,47 @@ final class DoctorRouteSuite {
         }
     }
 
+    private void verifyAuditAndProposalRoutes() {
+        automationReport = true
+        exportedReportServices = true
+        // A Structure folder is traversed but is not a Jira work item or a generator.
+        generatedForest = new ArrayForest(new LongArray([53L, 21L, 23L] as long[]),
+            new IntArray([0, 1, 0] as int[])).makeImmutable()
+        try {
+            String live = html(send('structureIssueDoctorAnalyze', 'POST', [:], analyzeBody(7L)), 200)
+            assert audit.reads == 1 && live.contains('Aufbewahrung nur 3 Tage')
+            assert live.contains('Ausf\u00FChrungen nicht vollst\u00E4ndig gepr\u00FCft')
+            assert live.contains('2 Vorkommen desselben Jira-Vorgangs')
+            assert live.contains('Gelesene Structure-Vorkommen: 2.')
+            assert effects.findAll { String effect -> effect.startsWith('row:') } == ['row:53', 'row:21', 'row:23']
+            assert effects.findAll { String effect -> effect.startsWith('relation:') } == ['relation:17']
+
+            String export = JsonOutput.toJson([exportVersion: '1', requestedDays: 12, actualDays: 12, capped: false,
+                fromInclusive: '2026-09-08', toInclusive: '2026-09-20', entries: []])
+            String body = JsonOutput.toJson([structureId: 7, issueKeyFilter: '', requestedAuditDays: 12,
+                ruleExportRef: null, auditExportRef: null, ruleExportJson: null, auditExportJson: export])
+            String page = html(send('structureIssueDoctorAnalyze', 'POST', [:], body), 200)
+            assert audit.reads == 2 && !page.contains('Aufbewahrung nur 3 Tage')
+            Matcher snapshot = (page =~ /data-snapshot-id="(analysis-[a-f0-9]{24})"/)
+            Matcher group = (page =~ /class="finding" type="checkbox" value="(duplicate-group:[a-f0-9]{64})">/)
+            assert snapshot.find() && group.find(): page
+            Matcher retain = (page =~ /name="retain-[^"]+" value="([^"]+)"/)
+            assert retain.find()
+            String planBody = JsonOutput.toJson([snapshotId: snapshot.group(1), findingGroupIds: [group.group(1)],
+                retainOccurrenceByGroup: [(group.group(1)): retain.group(1)], selectedPermanentRowIds: ['23']])
+            String plan = html(send('structureIssueDoctorPlan', 'POST', [:], planBody), 200)
+            assert plan.contains('Reparaturplan') && plan.contains('proposal-source')
+            assert plan.contains('Keine ausf\u00FChrbare Reparatur ausgew\u00E4hlt.')
+            assert !plan.contains('stale-snapshot') && !plan.contains('blocked-finding-group')
+            assert audit.reads == 2: 'Planning must reuse the bounded JSON audit evidence'
+        } finally {
+            automationReport = false
+            exportedReportServices = false
+            generatedForest = null
+            effects.clear()
+        }
+    }
+
     private void verifyRepairRoutes() {
         error('structureIssueDoctorApply', 'POST', 400, 'INVALID_APPLY_REQUEST', [:], '{}')
         for (String body : [(String) null, '   ']) {
@@ -562,23 +734,51 @@ final class DoctorRouteSuite {
         assert legacy.get('details') == [messages: ['Issue is not visible'], fields: [:]]
         assert effects == ['issue:ABC-404']
         effects.clear()
+        fieldOnlyIssueError = true
+        Map fieldOnly = error('structureIssueDoctorFix', 'POST', 404, 'ISSUE_NOT_FOUND_OR_NOT_VISIBLE',
+            [:], fixBody('7', 'SET_PARENT_LINK'))
+        assert fieldOnly.get('details') == [messages: [], fields: [issueKey: 'Issue selection is unavailable']]
+        assert effects == ['issue:ABC-404']
+        fieldOnlyIssueError = false
+        effects.clear()
     }
 
     private void verifyLegacyInspectionRefusesWrites() {
         String request = JsonOutput.toJson([structureId: 7, issueKey: ' abc-17 ', confirm: 'SET_PARENT_LINK'])
         String route = 'structureIssueDoctorFix'
-        structureUnavailable = true
-        error(route, 'POST', 404, 'STRUCTURE_NOT_FOUND_OR_NOT_VISIBLE', [:], request)
-        assert effects == ['issue:ABC-17', 'structure:7:VIEW']
-        effects.clear()
+        // The actor may disappear after the route guard or before the inspection.
+        for (int successfulReads : [1, 2]) {
+            authenticatedReadsRemaining = successfulReads
+            error(route, 'POST', 401, 'AUTHENTICATION_REQUIRED', [:], request)
+            assert authenticatedReadsRemaining == 0 && effects.isEmpty()
+        }
+        authenticatedReadsRemaining = -1
 
-        structureUnavailable = false
-        forestUnavailable = true
-        error(route, 'POST', 500, 'STRUCTURE_FOREST_READ_FAILED', [:], request)
-        assert effects == ['issue:ABC-17', 'structure:7:VIEW', 'forest:7']
+        issueResultWithoutIssue = true
+        Map missing = error(route, 'POST', 404, 'ISSUE_NOT_FOUND_OR_NOT_VISIBLE', [:], request)
+        assert missing.get('details') == [messages: [], fields: [:]]
+        assert effects == ['issue:ABC-17']
         effects.clear()
+        issueResultWithoutIssue = false
 
-        forestUnavailable = false
+        for (String message : ['Structure unavailable', (String) null]) {
+            structureFailure = message == null ? new IllegalStateException() : new IllegalStateException(message)
+            Map refused = error(route, 'POST', 404, 'STRUCTURE_NOT_FOUND_OR_NOT_VISIBLE', [:], request)
+            assert refused.get('message') == (message ?: 'IllegalStateException')
+            assert effects == ['issue:ABC-17', 'structure:7:VIEW']
+            effects.clear()
+        }
+        structureFailure = null
+
+        for (String message : ['Forest unavailable', (String) null]) {
+            forestFailure = message == null ? new IllegalStateException() : new IllegalStateException(message)
+            Map refused = error(route, 'POST', 500, 'STRUCTURE_FOREST_READ_FAILED', [:], request)
+            assert refused.get('message') == (message ?: 'IllegalStateException')
+            assert effects == ['issue:ABC-17', 'structure:7:VIEW', 'forest:7']
+            effects.clear()
+        }
+        forestFailure = null
+
         duplicateForest = true
         Map payload = error(route, 'POST', 409, 'FIX_NOT_AVAILABLE', [:], request)
         Map diagnosis = (Map) payload.get('diagnosis')
@@ -595,6 +795,13 @@ final class DoctorRouteSuite {
         assert effects == ['issue:ABC-17', 'structure:7:VIEW', 'forest:7', 'row:21', 'row:22', 'row:23',
                            'row:22', 'parent:18',
                            'editable', 'permission:EDIT_ISSUES']
+        parentNotReadable = true
+        effects.clear()
+        Map unreadable = (Map) error(route, 'POST', 409, 'FIX_NOT_AVAILABLE', [:], request).get('diagnosis')
+        List<Map> occurrencesWithMissingParent = (List<Map>) ((Map) unreadable.get('duplicates')).get('occurrences')
+        assert occurrencesWithMissingParent*.get('parentIssueId') == [null, 18]
+        assert occurrencesWithMissingParent*.get('parentLabel') == ['ROOT', 'Issue ID 18']
+        parentNotReadable = false
         duplicateForest = false
         effects.clear()
     }
@@ -674,7 +881,7 @@ final class DoctorRouteSuite {
 
     private void verifyLegacyFieldEvidence(Issue issue, Issue parent) {
         includeGoal = true
-        strategicGoals = ['ABC-18', 'ABC-404', parent]
+        strategicGoals = ['ABC-18', null, 'ABC-404', parent]
         Map keyed = legacyDiagnosis('RELATION_CORRECT_BUT_ISSUE_ABSENT', ['Parent Link is already correct.'])
         assert ((Map) ((Map) keyed.get('fields')).get('source')).get('value') == ['ABC-18']
         assert effects.findAll { String effect -> effect.startsWith('parent-key:') } ==
@@ -699,6 +906,13 @@ final class DoctorRouteSuite {
         assert ((Map) ((Map) unknownLink.get('fields')).get('parentLink')).get('lookup') ==
             [typedCount: 1, relevantCount: 0, candidates: []]
         parentConfigUnreadable = false
+
+        parentTypeUnreadable = true
+        Map unreadableType = legacyDiagnosis('PARENT_LINK_FIELD_NOT_UNIQUE_OR_NOT_IN_CONTEXT',
+            ['The Parent Link field is ambiguous or outside the field context.'])
+        assert ((Map) ((Map) unreadableType.get('fields')).get('parentLink')).get('lookup') ==
+            [typedCount: 0, relevantCount: 0, candidates: []]
+        parentTypeUnreadable = false
 
         configuredParent = null
         editPermission = false
@@ -729,10 +943,13 @@ final class DoctorRouteSuite {
         assert fix.get('validationErrors') == invalidField
         updateScenario.verify(1, 0, 0)
 
-        updateScenario = new LegacyUpdateScenario(['ABC-18'], [1])
-        updateScenario.issueDisappears = true
-        error(route, 'POST', 409, 'FIX_PRECONDITION_CHANGED', [:], body)
-        updateScenario.verify(2, 0, 0)
+        for (boolean withoutErrors : [false, true]) {
+            updateScenario = new LegacyUpdateScenario(['ABC-18'], [1])
+            updateScenario.issueDisappears = true
+            updateScenario.emptyResultWithoutErrors = withoutErrors
+            error(route, 'POST', 409, 'FIX_PRECONDITION_CHANGED', [:], body)
+            updateScenario.verify(2, 0, 0)
+        }
 
         updateScenario = new LegacyUpdateScenario(['ABC-18'], [1])
         updateScenario.contextChanges = true
@@ -840,6 +1057,24 @@ final class DoctorRouteSuite {
         assert ((List<Map>) mixed.get('occurrences'))*.get('sourceLabel') ==
             ['jql-inserter #41', 'Unresolved generator or transform #46']
 
+        // A group is not a Jira or generator parent. Creator evidence still comes
+        // from the generators, not from the type of the visible parent row.
+        generatedForest = new ArrayForest(new LongArray([24L, 41L, 21L, 22L, 53L, 23L, 45L] as long[]),
+            new IntArray([0, 0, 0, 0, 0, 1, 0] as int[])).makeImmutable()
+        creatorByRow = [(21L): 41L, (23L): 31L]
+        generatorFailure = new IllegalStateException()
+        Map grouped = generatedDiagnosis()
+        Map groupedDuplicates = (Map) grouped.get('duplicates')
+        assert duplicateCodes(groupedDuplicates) == ['INSERT_EXTEND_OVERLAP', 'MULTIPLE_HIERARCHY_PATHS',
+            'MULTIPLE_GENERATORS', 'NO_DUPLICATES_FILTER']
+        List<Map> groupedRows = (List<Map>) groupedDuplicates.get('occurrences')
+        assert groupedRows*.get('parentType') == ['root', 'other']
+        assert groupedRows*.get('parentRowId') == [null, 53]
+        assert groupedRows*.get('parentLabel') == ['ROOT', groupingRow.toString()]
+        assert groupedRows*.get('creatorKind') == ['jql-inserter', 'advanced-roadmaps-children']
+        assert ((List<Map>) grouped.get('generators')).last().get('error') ==
+            'IllegalStateException: Generator could not be read'
+
         // The active duplicate filter does not prove why sibling rows remain.
         fixtureGenerators = [
             (47L): new GeneratorSpec('synthetic:duplicates-filter', [:], 7L),
@@ -877,6 +1112,23 @@ final class DoctorRouteSuite {
         assert discovered[1].get('jql') == null && discovered[1].get('issueMatch') == null
         assert ((List<Map>) unconfigured.get('diagnosis'))*.get('code') == ['ISSUE_PRESENT']
         assert effects.findAll { String effect -> effect.startsWith('jql:') } == ['jql:' + included]
+
+        fixtureGenerators.put(49L, new GeneratorSpec(CoreStructureGenerators.FILTER_JQL,
+            [(CoreGeneratorParameters.JQL): RouteHapiIssues.JQL_WITHOUT_ERROR_DETAIL], 7L))
+        Map unreadableQuery = ((List<Map>) generatedDiagnosis().get('generators'))[1]
+        assert unreadableQuery.get('issueMatch') == [valid: false, matches: null,
+            errors: [messages: ['IllegalStateException: JQL execution failed'], fields: [:]]]
+
+        // Duplicated root rows are not an insert/extend overlap.
+        fixtureGenerators = [:]
+        creatorByRow = [:]
+        generatedForest = new ArrayForest(new LongArray([24L, 22L, 21L, 23L] as long[]),
+            new IntArray([0, 0, 0, 0] as int[])).makeImmutable()
+        Map rootDuplicates = (Map) generatedDiagnosis().get('duplicates')
+        assert rootDuplicates.get('detected') == true && rootDuplicates.get('occurrenceCount') == 2
+        assert duplicateCodes(rootDuplicates) == ['NO_DUPLICATES_FILTER']
+        assert ((List<Map>) rootDuplicates.get('occurrences'))*.get('parentLabel') == ['ROOT', 'ROOT']
+        assert rootDuplicates.get('recommendedAction').toString().startsWith('Review the listed generator sources')
     }
 
     private Map generatedDiagnosis() {
@@ -965,6 +1217,7 @@ final class RouteHapiIssues {
     static final String JQL_INCLUDED = 'project = ABC'
     static final String JQL_EXCLUDED = 'project = OTHER'
     static final String JQL_INVALID = 'project ='
+    static final String JQL_WITHOUT_ERROR_DETAIL = 'status = Unknown'
     private final Issue issue
     private final List<String> effects
 
@@ -984,6 +1237,7 @@ final class RouteHapiIssues {
         case JQL_INCLUDED: return true
         case JQL_EXCLUDED: return false
         case JQL_INVALID: throw new IllegalArgumentException('Invalid JQL')
+        case JQL_WITHOUT_ERROR_DETAIL: throw new IllegalStateException()
         default: throw new AssertionError((Object) jql)
         }
     }
@@ -1009,6 +1263,7 @@ final class LegacyUpdateScenario {
     private IssueService.UpdateValidationResult lastValidation
     boolean rejectWrite
     boolean issueDisappears
+    boolean emptyResultWithoutErrors
     boolean contextChanges
     boolean goalContextChanges
     boolean goalRemoved

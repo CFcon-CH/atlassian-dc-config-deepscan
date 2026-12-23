@@ -42,6 +42,12 @@ DoctorHttpDecision exactLimit = DoctorHttpGuard.requireJson(
     'APPLICATION/JSON', 'x' * DoctorHttpGuard.MAX_JSON_BYTES)
 check('exact request limit is accepted', exactLimit.allowed, true)
 
+[0, -1].each { int limit ->
+    DoctorHttpDecision disabledLimit = DoctorHttpGuard.requireJson('application/json', '', limit)
+    check('an empty body is still rejected when the byte budget is ' + limit,
+        [disabledLimit.allowed, disabledLimit.status, disabledLimit.error], [false, 413, 'REQUEST_TOO_LARGE'])
+}
+
 DoctorHttpDecision analyzeLimit = DoctorHttpGuard.requireJson(
     'application/json', 'x' * (DoctorHttpGuard.MAX_JSON_BYTES + 1),
     DoctorHttpGuard.MAX_ANALYZE_JSON_BYTES)

@@ -206,6 +206,46 @@ check('package dependencies include affected Jira issue revisions',
     sharedPlan.packages[0].requirements*.source.containsAll(
         ['jira-issue:1000', 'jira-issue:1001']), true)
 
+ProposalPlan repeatedSelection = planner.plan(beforeSnapshot, duplicates,
+    groupOneSelection.copyWith(findingGroupIds: ['g1', 'g1']),
+    { StructureSnapshot ignored -> throw new AssertionError('duplicate selection reached proposal source') } as ProposalSource)
+check('a repeated finding selection is rejected before asking for proposals',
+    [repeatedSelection.complete, repeatedSelection.packages, repeatedSelection.blockers],
+    [false, [], ['duplicate-finding-selection']])
+
+ProposalSource unexpectedProposalRead = { StructureSnapshot ignored ->
+    throw new AssertionError((Object) 'the planner cannot consult proposals for unproven findings')
+} as ProposalSource
+ProposalPlan noFindingEvidence = planner.plan(beforeSnapshot, null, groupOneSelection, unexpectedProposalRead)
+check('a requested group cannot be selected without duplicate analysis',
+    [noFindingEvidence.complete, noFindingEvidence.packages, noFindingEvidence.blockers],
+    [false, [], ['duplicate-analysis', 'unknown-finding-group:g1']])
+
+ProposalCandidate unsafeGenerator = sharedGeneratorCandidate.copyWith(
+    affectedIssueIds: [], blockers: ['generator-scope-not-proven'])
+RepairPackage blockedPackage = planner.plan(beforeSnapshot, duplicates, groupOneSelection,
+    new FakeProposalSource(result: ReadResult.complete([unsafeGenerator]))).packages[0]
+check('a generator-only proposal preserves the source blocker and needs no Jira issue revisions',
+    [blockedPackage.selectable, blockedPackage.blockers,
+     blockedPackage.requirements*.source.findAll { it.startsWith('jira-issue:') }],
+    [false, ['generator-scope-not-proven'], []])
+
+Closure<RepairPackage> issuePackage = { Map<String, String> labels ->
+    StructureSnapshot evidence = beforeSnapshot.copyWith(relations: relations.collect {
+        it.issueId == 1000L ? it.copyWith(revisions: labels) : it
+    })
+    planner.plan(evidence, duplicates, groupOneSelection,
+        new FakeProposalSource(result: ReadResult.complete([jiraCandidate.copyWith(requirements: [])]))).packages[0]
+}
+RepairPackage withoutIssueRevision = issuePackage(null)
+RepairPackage withParentRevision = issuePackage([parents: 'parents-r1'])
+check('fallback evidence does not drop the required Jira issue dependency',
+    [withoutIssueRevision.selectable, withoutIssueRevision.requirements.find { it.source == 'jira-issue:1000' }?.required],
+    [true, true])
+ok('changing the available parental revision changes the fallback issue dependency',
+    withoutIssueRevision.requirements.find { it.source == 'jira-issue:1000' }?.fingerprint !=
+        withParentRevision.requirements.find { it.source == 'jira-issue:1000' }?.fingerprint)
+
 ProposalPlan jiraPlan = planner.plan(
     beforeSnapshot, duplicates, groupOneSelection,
     new FakeProposalSource(result: ReadResult.complete([jiraCandidate])))
@@ -269,6 +309,18 @@ SimulationRequest safeRequest = new SimulationRequest(
 )
 CoreImpactSimulator simulator = new CoreImpactSimulator()
 ImpactResult safeImpact = simulator.simulate(safeRequest)
+ImpactResult nonDuplicateImpact = simulator.simulate(safeRequest.copyWith(
+    repairPackage: safeRequest.repairPackage.copyWith(findingGroupIds: ['g1']),
+    beforeFindings: [duplicateFindingOne.copyWith(type: FindingType.ORPHAN)],
+    retainOccurrenceByGroup: [:]))
+check('a hierarchy-only finding needs no keep choice for duplicate occurrences',
+    [nonDuplicateImpact.complete, nonDuplicateImpact.safeToApply, nonDuplicateImpact.blockers],
+    [true, true, []])
+ImpactResult missingFindingDetails = simulator.simulate(safeRequest.copyWith(
+    beforeFindings: [duplicateFindingOne], retainOccurrenceByGroup: [:]))
+check('a missing finding record must not hide the retain requirement for a known duplicate',
+    [missingFindingDetails.safeToApply, missingFindingDetails.blockers],
+    [false, ['retain-occurrence-required:g1']])
 check('complete De-Dupe simulation is safe', safeImpact.safeToApply, true)
 check('simulation preserves selected occurrences', safeImpact.unchanged, ['keep-1', 'keep-2'])
 check('simulation removes only duplicate occurrences', safeImpact.removed, ['remove-1', 'remove-2'])

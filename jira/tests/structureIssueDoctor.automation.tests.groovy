@@ -338,10 +338,18 @@ check('a global rule competes with the local writer',
 check('a missing source set is distinct from the local rule source',
     globalAndLocal.findAll(AutomationConflictType.CONFLICTING_SOURCES)*.target, ['field:parent'])
 
-AutomationAnalysis emptyLevel = analyzer.analyze(ReadResult.complete([invalidTypeWriter]), fullEmptyAudit,
-    context.copyWith(hierarchy: hierarchy.copyWith(levels: [hierarchy.levels[0].copyWith(issueTypeIds: [])])))
+ReadResult<List<AutomationRuleSnapshot>> writerRules = ReadResult.complete([writerA])
+check('the writer has a valid target in the original hierarchy',
+    analyzer.analyze(writerRules, fullEmptyAudit, context).findAll(AutomationConflictType.INVALID_TARGET_LEVEL), [])
+AutomationAnalysis emptyLevel = analyzer.analyze(writerRules, fullEmptyAudit,
+    context.copyWith(hierarchy: hierarchy.copyWith(levels: [hierarchy.levels[1].copyWith(issueTypeIds: [])])))
 check('a hierarchy level without assignments does not validate a rule target',
     emptyLevel.findAll(AutomationConflictType.INVALID_TARGET_LEVEL)*.target, ['field:parent'])
+
+AutomationRuleSnapshot nonChainingReader = chainReader.copyWith(allowOtherRuleTrigger: false)
+AutomationAnalysis unchained = analyzer.analyze(ReadResult.complete([writerA, nonChainingReader]), fullEmptyAudit, context)
+check('a downstream rule that disallows other rule triggers is not reported as an automation chain',
+    [unchained.rules*.ruleId, unchained.findAll(AutomationConflictType.POSSIBLE_CHAIN)], [[541L, 600L], []])
 
 Set<String> providerMethods = JsonAutomationProvider.declaredMethods*.name as Set<String>
 ok('JSON provider exposes readRules', providerMethods.contains('readRules'))

@@ -26,6 +26,7 @@ import structuredoctor.ReadResult
 import structuredoctor.ReadState
 import structuredoctor.RepairKind
 import structuredoctor.RepairStrategy
+import structuredoctor.StructureCatalogProvider
 import structuredoctor.StructureChoice
 import structuredoctor.StructureSnapshot
 
@@ -156,6 +157,17 @@ check('invisible Structure is indistinguishable from absent',
     invisibleStructure?.status, 404)
 check('invisible Structure is not scanned', forestReads, readsBeforeInvisible)
 
+StructureCatalogProvider emptyCatalog = { -> ReadResult.complete([] as List<StructureChoice>) } as StructureCatalogProvider
+DoctorApplication withoutVisibleStructures = new DoctorApplication(emptyCatalog, configuration, structures,
+    jira, liveAutomation, fallback, proposals)
+try {
+    withoutVisibleStructures.analyze(new AnalyzeRequest(structureId: 9L))
+    assert false: 'a complete but empty catalog must not authorize a forest scan'
+} catch (DoctorBoundaryException rejected) {
+    check('empty readable catalog gives not visible, not unavailable',
+        [rejected.status, rejected.code, forestReads], [404, 'STRUCTURE_NOT_VISIBLE', readsBeforeInvisible])
+}
+
 DoctorBoundaryException invisibleIssue
 try {
     application.analyze(new AnalyzeRequest(
@@ -175,6 +187,8 @@ def selected = new PlanRequest(
     selectedPermanentRowIds: [])
 def plan = application.plan(selected)
 ok('valid plan request accepted', !plan.blockers.any { it.startsWith('invalid-') })
+check('omitting the permanent row selection cannot add a selection',
+    application.plan(selected.copyWith(selectedPermanentRowIds: null)), plan)
 
 auditRevision = 'audit-r2'
 def automationStale = application.plan(selected)
@@ -292,6 +306,41 @@ check('partial forest preserves the observed population', partialForest.snapshot
     currentSnapshot.occurrences*.occurrenceId)
 ok('incomplete forest cannot produce complete analysis evidence',
     !partialForest.snapshot.complete && partialForest.blockers.contains('structure-snapshot'))
+
+DoctorApplication incompleteProvenance = new DoctorApplication(structures, configuration,
+    new LiveStructureGateway(null, { long ignored ->
+        ReadResult.complete(currentSnapshot.copyWith(complete: false))
+    }), jira, liveAutomation, fallback, proposals)
+DoctorAnalysis reportedIncomplete = incompleteProvenance.analyze(new AnalyzeRequest(structureId: 9L))
+check('a successful transport cannot make an incomplete structure snapshot safe for planning',
+    [reportedIncomplete.coverage.find { it.source == 'structure-snapshot' }.state,
+     reportedIncomplete.snapshot.complete, reportedIncomplete.dependencyFingerprint,
+     reportedIncomplete.duplicates.blockers.contains('structure-snapshot')],
+    [ReadState.COMPLETE, false, null, true])
+
+DoctorApplication emptyForest = new DoctorApplication(structures, configuration,
+    new LiveStructureGateway({ ReadResult.complete([]) }, { long ignored ->
+        ReadResult.complete(currentSnapshot.copyWith(occurrences: [], generators: []))
+    }), new LiveJiraGateway({ Collection<Long> issueIds ->
+        assert issueIds.isEmpty(): 'An empty forest must not query unrelated issues'
+        ReadResult.complete([] as List<IssueRelationSnapshot>)
+    }), liveAutomation, fallback, proposals)
+DoctorAnalysis empty = emptyForest.analyze(new AnalyzeRequest(structureId: 9L))
+check('a complete empty forest remains complete and has no hierarchy or duplicate findings',
+    [empty.snapshot.complete, empty.snapshot.occurrences, empty.hierarchy.findings, empty.duplicates.groups],
+    [true, [], [], []])
+
+DoctorApplication noHierarchyResponse = new DoctorApplication(structures,
+    { -> null } as HierarchyProvider, new LiveStructureGateway(null, { long ignored ->
+        ReadResult.complete(currentSnapshot.copyWith(fingerprint: null))
+    }), jira, liveAutomation, fallback, proposals)
+DoctorAnalysis noResponse = noHierarchyResponse.analyze(new AnalyzeRequest(structureId: 9L))
+check('a hierarchy provider that returns no response cannot mark hierarchy evidence complete',
+    [noResponse.coverage.find { it.source == 'jira-hierarchy' }.state,
+     noResponse.snapshot.complete, noResponse.complete], [ReadState.FAILED, false, false])
+check('the observed duplicate is still shown but its claim has no invented dependency fingerprint',
+    [noResponse.duplicates.groups*.issueId, noResponse.causalClaims*.requirements, noResponse.dependencyFingerprint],
+    [[1000L], [[]], null])
 
 Map<String, Object> validPlanBody = [snapshotId: analysis.snapshotId, findingGroupIds: [group.id],
     retainOccurrenceByGroup: [(group.id): group.occurrences[0].occurrenceId], selectedPermanentRowIds: []]

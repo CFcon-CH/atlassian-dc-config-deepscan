@@ -55,6 +55,15 @@ check('unavailable rules do not become a total of zero', page.contains('Gesamtza
 check('unavailable audit does not become an absence claim', page.contains('kein Nachweis f\u00FCr ausgebliebene Ausf\u00FChrungen'))
 check('duplicate choice is opt-in', page.contains('De-Dupe f\u00FCr diese Gruppe'))
 check('duplicate evidence remains understandable', page.contains('Die Vorkommen liegen auf unterschiedlichen Structure-Pfaden.'))
+def wrongLevel = snapshot.copyWith(occurrences: snapshot.occurrences.collect {
+    it.occurrenceId == 'remove' ? occurrence('remove', 3L, null, 'PERMANENT') : it
+})
+String mixedLevels = renderer.render(catalogue, analysis.copyWith(snapshot: wrongLevel,
+    hierarchy: new CoreHierarchyAnalyzer().analyze(wrongLevel),
+    duplicates: new CoreDuplicateAnalyzer().analyze(wrongLevel)), null)
+check('a misplaced root row is shown as a measured hierarchy mismatch, not missing evidence',
+    (mixedLevels =~ /Direkte Hierarchiestufe: <strong>passt<\/strong>/).count == 1 &&
+    (mixedLevels =~ /Direkte Hierarchiestufe: <strong>passt nicht<\/strong>/).count == 1)
 check('only duplicate groups have finding checkboxes', (page =~ /class="finding"/).count == 1)
 check('hierarchy findings have issue-specific cards', (page =~ /class="finding-card"/).count == 2)
 check('no selection is prechecked', !(page =~ /<input[^>]+\schecked(?:\s|>)/).find())
@@ -177,9 +186,44 @@ check('Jira-only ancestor is linked by key and has no Structure placement',
     ancestorPage.contains('browse/DEMO-1') &&
     ancestorPage.contains('kein eigenes Vorkommen in dieser Structure') &&
     ancestorPage.contains('Keine \u00FCbergeordnete Ebene ermittelt'))
+
+def conflictingRelations = relations.collect {
+    it.issueId == 3L ? it.copyWith(leadingParentIds: [1L, 2L]) : it
+}
+def jiraOnly = snapshot.copyWith(occurrences: [], relations: conflictingRelations)
+def hierarchyOnly = new CoreHierarchyAnalyzer().analyze(jiraOnly)
+def parentConflict = hierarchyOnly.findings.find { it.type == FindingType.CONFLICTING_PARENT && it.issueId == 3L }
+assert parentConflict != null
+def configurationClaim = new CausalClaim(id: 'configuration-claim', findingId: parentConflict.id,
+    grade: EvidenceGrade.CONFIGURATION_CONFLICT, edgeIds: [], presentEvidence: [], missingEvidence: ['Automation'])
+String jiraOnlyPage = renderer.render(catalogue, analysis.copyWith(snapshot: jiraOnly,
+    hierarchy: hierarchyOnly, duplicates: new CoreDuplicateAnalyzer().analyze(jiraOnly),
+    causalClaims: [configurationClaim]), null)
+check('Jira conflict remains visible when the forest has no rows',
+    jiraOnlyPage.contains('Widerspr\u00FCchliche Elternbeziehungen') &&
+    jiraOnlyPage.contains('kein eigenes Vorkommen in dieser Structure') &&
+    !jiraOnlyPage.contains('class="occurrence"'))
+check('the hierarchy claim keeps its issue association without any duplicate findings',
+    jiraOnlyPage.contains('>DEMO-3</a>: <strong>Konfigurationskonflikt</strong>'))
+
+def duplicateFinding = analysis.duplicates.findings[0]
+def duplicateClaim = new CausalClaim(id: 'dup-claim', findingId: duplicateFinding.id,
+    grade: EvidenceGrade.POSSIBLE_CAUSE, edgeIds: [], presentEvidence: [], missingEvidence: ['Audit'])
+String duplicateOnlyPage = renderer.render(catalogue, analysis.copyWith(displayIssueId: 3L,
+    hierarchy: new HierarchyAnalysis(findings: [], complete: true, blockers: []),
+    causalClaims: [duplicateClaim]), null)
+check('a duplicate claim is rendered conservatively with no hierarchy findings',
+    duplicateOnlyPage.contains('>DEMO-3</a>: <strong>M\u00F6gliche Ursache, nicht nachgewiesen</strong>; fehlende Belege: Audit') &&
+    !duplicateOnlyPage.contains('class="finding-card"'))
 check('missing generator definition does not erase the known creator ID',
     new DoctorReportSupport(analysis.copyWith(snapshot: snapshot.copyWith(generators: [])))
         .provenance('GENERATOR', '21') == 'Generator #21')
+check('a creator ID does not invent provenance when the source label is absent',
+    new DoctorReportSupport(analysis.copyWith(snapshot: snapshot.copyWith(generators: [])))
+        .provenance(null, '21') == 'Herkunft nicht ermittelt #21')
+check('with no hierarchy inventory the report does not infer an expected level from an issue type',
+    new DoctorReportSupport(analysis.copyWith(snapshot: snapshot.copyWith(hierarchy: null)))
+        .expectedLevel(3L) == 'Keine \u00FCbergeordnete Ebene ermittelt')
 check('future provenance is retained without inventing a generator',
     report.provenance('Future <source>', null) == 'Future &lt;source&gt;')
 check('catalog without read evidence shows the default availability warning',

@@ -40,7 +40,7 @@
  * INPUT jira/structuredoctor/LiveJiraGateway.groovy
  * INPUT jira/structuredoctor/LiveRepairInfrastructure.groovy
  * INPUT jira/structuredoctor/LiveStructureGateway.groovy
- * INPUT_SHA256 dcc98f3c7f4b63d6cfc705b80ed23255d8c250ac889115fff5e1d37da229894e
+ * INPUT_SHA256 b5e43a0c81eb8cb01f50fcba8a7df371da56595be39f2725beb71d73090208a2
  */
 
 import com.almworks.jira.structure.api.StructureComponents
@@ -95,6 +95,8 @@ import static CoreRepairPolicy.validate
 // SOURCE: jira/structuredoctor/CoreAutomationAnalyzer.groovy
 @CompileStatic
 final class CoreAutomationAnalyzer {
+    private static final Comparator<String> TARGET_ORDER = Comparator.nullsFirst(Comparator.<String>naturalOrder())
+
     AutomationAnalysis analyze(ReadResult<List<AutomationRuleSnapshot>> ruleRead,
                                ReadResult<List<AutomationAuditSnapshot>> auditRead,
                                AutomationAnalysisContext context) {
@@ -142,7 +144,7 @@ final class CoreAutomationAnalyzer {
         addStructureConsumerFindings(analyzableRules, context, findings)
         findings.sort { AutomationFinding left, AutomationFinding right ->
             int typeOrder = left.type.name().compareTo(right.type.name())
-            typeOrder != 0 ? typeOrder : left.target <=> right.target
+            typeOrder != 0 ? typeOrder : TARGET_ORDER.compare(left.target, right.target)
         }
         new AutomationAnalysis(
             findings: findings,
@@ -502,7 +504,9 @@ final class CoreAutomationJsonSupport {
             throw new IllegalArgumentException(name + ' must be an object')
         }
         Map<String, List<String>> result = new LinkedHashMap<>()
-        for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+        Iterator<Map.Entry<?, ?>> entries = ((Map<?, ?>) value).entrySet().iterator()
+        while (entries.hasNext()) {
+            Map.Entry<?, ?> entry = entries.next()
             String key = text(entry.key, name)
             result.put(key, stringList(entry.value, name))
         }
@@ -534,7 +538,9 @@ final class CoreAutomationJsonSupport {
 
     private static List<String> officialReads(List<Map<String, Object>> nodes) {
         LinkedHashSet<String> reads = [] as LinkedHashSet<String>
-        for (Map<String, Object> node : nodes) {
+        Iterator<Map<String, Object>> nodeCursor = nodes.iterator()
+        while (nodeCursor.hasNext()) {
+            Map<String, Object> node = nodeCursor.next()
             Map<String, Object> componentValue = valueMap(node.value)
             Object fields = componentValue.fields
             if (fields instanceof List) {
@@ -893,7 +899,9 @@ final class CoreDuplicateAnalyzer {
         }
 
         Map<Long, List<OccurrenceSnapshot>> byIssue = new LinkedHashMap<>()
-        for (OccurrenceSnapshot occurrence : snapshot.occurrences) {
+        Iterator<OccurrenceSnapshot> occurrences = snapshot.occurrences.iterator()
+        while (occurrences.hasNext()) {
+            OccurrenceSnapshot occurrence = occurrences.next()
             List<OccurrenceSnapshot> values = byIssue.get(occurrence.issueId)
             if (values == null) {
                 values = []
@@ -1301,7 +1309,9 @@ final class CoreHierarchyAnalyzer {
             analyzeRelation(snapshot, relation, relationsByIssue, levelsByIssueType,
                 topRank, findings, blockers)
         }
-        for (OccurrenceSnapshot occurrence : snapshot.occurrences) {
+        Iterator<OccurrenceSnapshot> occurrences = snapshot.occurrences.iterator()
+        while (occurrences.hasNext()) {
+            OccurrenceSnapshot occurrence = occurrences.next()
             analyzeOccurrence(snapshot, occurrence, relationsByIssue, findings, blockers)
         }
 
@@ -2583,7 +2593,9 @@ final class CoreRepairPolicy {
         }
         Set<String> sources = new LinkedHashSet<>(request.expectedFingerprints?.keySet() ?: [])
         sources.addAll(refresh.currentFingerprints?.keySet() ?: [])
-        for (String source : sources.sort()) {
+        Iterator<String> orderedSources = sources.sort().iterator()
+        while (orderedSources.hasNext()) {
+            String source = orderedSources.next()
             if (request.expectedFingerprints?.get(source) !=
                 refresh.currentFingerprints?.get(source)) blockers.add('stale:' + source)
         }
@@ -2689,8 +2701,9 @@ final class CoreSupport {
         }
         if (value.class.isArray()) {
             List<Object> safeItems = []
-            for (Object nested : (Object[]) value) {
-                safeItems.add(jsonSafe(nested))
+            Object[] items = (Object[]) value
+            for (int i = 0; i < items.length; i++) {
+                safeItems.add(jsonSafe(items[i]))
             }
             return safeItems
         }
@@ -2749,7 +2762,9 @@ final class DcAutomationMapping {
         if (!(created instanceof Date)) throw new IllegalArgumentException('Missing audit date')
         List associated = list(property(bean, 'globalAssociatedItems'))
         boolean complete = true
-        for (Object component : list(property(bean, 'componentChanges'))) {
+        Iterator<?> components = list(property(bean, 'componentChanges')).iterator()
+        while (components.hasNext()) {
+            Object component = components.next()
             Object page = property(component, 'associatedItems')
             List results = list(property(page, 'results'))
             long total = CoreAutomationJsonSupport.flexibleLong(property(page, 'total'), 'total')
@@ -2758,7 +2773,9 @@ final class DcAutomationMapping {
             associated.addAll(results)
         }
         Set<Long> issueIds = new LinkedHashSet<>()
-        for (Object item : associated) {
+        Iterator<?> associatedItems = associated.iterator()
+        while (associatedItems.hasNext()) {
+            Object item = associatedItems.next()
             String type = String.valueOf(property(item, 'typeName'))
             if (type.equalsIgnoreCase('issue')) {
                 Object id = property(item, 'id')
@@ -2811,10 +2828,14 @@ final class DcAutomationProvider implements AutomationDataProvider {
                 Map<Long, AutomationRuleSnapshot> rules = [:]
                 List<Long> projects = scope.projectIds.unique(false)
                 boolean complete = projects.size() <= MAX_PROJECTS
-                for (Long projectId : projects.take(MAX_PROJECTS)) {
+                Iterator<Long> projectCursor = projects.take(MAX_PROJECTS).iterator()
+                while (projectCursor.hasNext()) {
+                    Long projectId = projectCursor.next()
                     List beans = DcAutomationMapping.list(service.getRules(tenant, String.valueOf(projectId)))
                     if (beans.size() > MAX_RULES) complete = false
-                    for (Object bean : beans.take(MAX_RULES)) {
+                    Iterator<?> beanCursor = beans.take(MAX_RULES).iterator()
+                    while (beanCursor.hasNext()) {
+                        Object bean = beanCursor.next()
                         try {
                             AutomationRuleSnapshot rule = DcAutomationMapping.rule(bean)
                             if (rules.containsKey(rule.ruleId) && rules[rule.ruleId].revision != rule.revision) complete = false
@@ -2861,7 +2882,9 @@ final class DcAutomationProvider implements AutomationDataProvider {
         boolean capped = false
         // No current rules does not prove no historic (e.g. deleted-rule) executions.
         List<Long> ruleIds = request.ruleIds ? request.ruleIds.unique(false) : [null]
-        for (Long ruleId : ruleIds) {
+        Iterator<Long> ruleCursor = ruleIds.iterator()
+        while (ruleCursor.hasNext()) {
+            Long ruleId = ruleCursor.next()
             Object filter = filterFactory.call(ruleId, from, to)
             long offset = 0
             Long previousTotal = null
@@ -2885,7 +2908,9 @@ final class DcAutomationProvider implements AutomationDataProvider {
                 }
                 previousTotal = total
                 if (items.empty && offset < total) { gaps.add('Audit-Seite fehlt'); capped = true; break }
-                for (Object item : items) {
+                Iterator<?> itemCursor = items.iterator()
+                while (itemCursor.hasNext()) {
+                    Object item = itemCursor.next()
                     long id = CoreAutomationJsonSupport.flexibleLong(DcAutomationMapping.property(item, 'id'), 'auditId')
                     if (!seen.add(id)) { gaps.add('Audit-Seite wiederholt'); capped = true; break }
                     Object detail = service.getItem(tenant, filter, id)
@@ -3732,7 +3757,9 @@ final class DoctorRepairApplication {
         }
         if (repairPackage == null) return result(404, 'REPAIR_PACKAGE_NOT_FOUND', [])
         Map<String, String> expected = new LinkedHashMap<>()
-        for (EvidenceRequirement requirement : repairPackage.requirements ?: []) {
+        Iterator<EvidenceRequirement> requirements = (repairPackage.requirements ?: []).iterator()
+        while (requirements.hasNext()) {
+            EvidenceRequirement requirement = requirements.next()
             String previous = expected.put(requirement.source, requirement.fingerprint)
             if (previous != null && previous != requirement.fingerprint) {
                 return result(409, 'CONFLICTING_REQUIREMENTS', [requirement.source])
@@ -4838,7 +4865,9 @@ final class DoctorLiveAccess {
 
             boolean complete = true
             int unresolvedCreatorReferences = 0
-            for (Map<String, Object> row : rows) {
+            Iterator<Map<String, Object>> rowsToLink = rows.iterator()
+            while (rowsToLink.hasNext()) {
+                Map<String, Object> row = rowsToLink.next()
                 Long creatorReference = (Long) row.creatorReference
                 Long generatorId = LiveStructureGateway.resolveGeneratorId(
                     creatorReference, generatorIdsByRow, generatorIds)
@@ -4851,7 +4880,9 @@ final class DoctorLiveAccess {
             List<Map<String, Object>> generators = []
             Map<Long, String> moduleKeys = [:]
             int unreadableGenerators = 0
-            for (Long generatorId : generatorIds) {
+            Iterator<Long> generatorCursor = generatorIds.iterator()
+            while (generatorCursor.hasNext()) {
+                Long generatorId = generatorCursor.next()
                 try {
                     Object generator = components.getGeneratorManager().getGenerator(generatorId)
                     String moduleKey = String.valueOf(
@@ -4878,7 +4909,9 @@ final class DoctorLiveAccess {
                     complete = false
                 }
             }
-            for (Map<String, Object> row : rows) {
+            Iterator<Map<String, Object>> rowsToNormalize = rows.iterator()
+            while (rowsToNormalize.hasNext()) {
+                Map<String, Object> row = rowsToNormalize.next()
                 Long creatorReference = (Long) row.creatorReference
                 Long creatorId = (Long) row.creatorId
                 if (creatorReference == null) {
@@ -4951,7 +4984,9 @@ final class DoctorLiveAccess {
                 if (builtInParent != null) candidates.add(builtInParent.getId())
                 List<Long> parentLinkIds = []
                 List<Long> epicLinkIds = []
-                for (CustomField field : parentFields) {
+                Iterator<CustomField> parentFieldCursor = parentFields.iterator()
+                while (parentFieldCursor.hasNext()) {
+                    CustomField field = parentFieldCursor.next()
                     Object rawParentValue = issue.getCustomFieldValue(field)
                     List<Long> resolved = resolveIssueIds(service, actor, rawParentValue)
                     if (hasParentValue(rawParentValue) && resolved.isEmpty()) {
@@ -5095,7 +5130,9 @@ final class DoctorLiveAccess {
 
     @CompileDynamic
     private static Collection<?> hierarchyPage(Object hierarchyApi, int pageSize) {
-        for (int page : [1, 0]) {
+        Iterator<Integer> firstPages = [1, 0].iterator()
+        while (firstPages.hasNext()) {
+            int page = firstPages.next()
             try {
                 Object value = InvokerHelper.invokeMethod(
                     hierarchyApi, 'findAll', [page, pageSize] as Object[])
@@ -5348,7 +5385,9 @@ Closure<ParentUpdateCheck> validateParentUpdate = {
     String targetId = String.valueOf(target.getId())
     if (!candidateValues.contains(targetId)) candidateValues.add(targetId)
     List<Map<String, Object>> attempts = []
-    for (String candidateValue : candidateValues) {
+    Iterator<String> candidateCursor = candidateValues.iterator()
+    while (candidateCursor.hasNext()) {
+        String candidateValue = candidateCursor.next()
         IssueInputParameters input = issueService.newIssueInputParameters()
         input.setSkipScreenCheck(true)
         input.addCustomFieldValue(parentField.getId(), candidateValue)
@@ -5519,7 +5558,9 @@ Closure<InspectionResult> inspectStructure = { Long structureId, String rawIssue
     }
 
     Map<Long, Map<String, Object>> generatorsById = [:]
-    for (Map<String, Object> generator : generators) {
+    Iterator<Map<String, Object>> generatorCursor = generators.iterator()
+    while (generatorCursor.hasNext()) {
+        Map<String, Object> generator = generatorCursor.next()
         Object rawGeneratorId = generator.get('id')
         if (rawGeneratorId instanceof Number) {
             generatorsById.put(((Number) rawGeneratorId).longValue(), generator)
@@ -5532,7 +5573,9 @@ Closure<InspectionResult> inspectStructure = { Long structureId, String rawIssue
     boolean hasRootOccurrence = false
     boolean hasChildOccurrence = false
     boolean hasOccurrenceWithoutResolvedCreator = false
-    for (Map<String, Object> occurrence : issueOccurrenceRows) {
+    Iterator<Map<String, Object>> occurrenceCursor = issueOccurrenceRows.iterator()
+    while (occurrenceCursor.hasNext()) {
+        Map<String, Object> occurrence = occurrenceCursor.next()
         Long creatorId = occurrence.get('creatorId') instanceof Number ?
             ((Number) occurrence.get('creatorId')).longValue() : null
         Map<String, Object> creator = creatorId == null ? null : generatorsById.get(creatorId)
@@ -5735,11 +5778,15 @@ Closure<InspectionResult> inspectStructure = { Long structureId, String rawIssue
     if (prerequisitesForValidation && !validation.isValid()) fixBlockers.add('Jira validation rejected the update.')
 
     Map<String, Object> sourceLookupReport = [:]
-    for (Map.Entry<String, Object> entry : sourceLookup.entrySet()) {
+    Iterator<Map.Entry<String, Object>> sourceEntries = sourceLookup.entrySet().iterator()
+    while (sourceEntries.hasNext()) {
+        Map.Entry<String, Object> entry = sourceEntries.next()
         if (entry.getKey() != 'field') sourceLookupReport.put(entry.getKey(), entry.getValue())
     }
     Map<String, Object> parentLookupReport = [:]
-    for (Map.Entry<String, Object> entry : parentLookup.entrySet()) {
+    Iterator<Map.Entry<String, Object>> parentEntries = parentLookup.entrySet().iterator()
+    while (parentEntries.hasNext()) {
+        Map.Entry<String, Object> entry = parentEntries.next()
         if (entry.getKey() != 'field') parentLookupReport.put(entry.getKey(), entry.getValue())
     }
     Map<String, Object> payload = [

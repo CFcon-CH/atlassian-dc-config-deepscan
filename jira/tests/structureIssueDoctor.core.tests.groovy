@@ -549,7 +549,8 @@ File hierarchyAnalyzerSource = new File(System.getProperty('repoRoot', '.'),
 String hierarchyAnalyzerText = hierarchyAnalyzerSource.getText('UTF-8')
 check('Structure forest has one explicit traversal in analyzer source',
     hierarchyAnalyzerText.readLines().count { String line ->
-        line.contains('for (OccurrenceSnapshot occurrence : snapshot.occurrences)')
+        line.contains('for (OccurrenceSnapshot occurrence : snapshot.occurrences)') ||
+            line.contains('snapshot.occurrences.iterator()')
     }, 1)
 ok('hierarchy row loop performs no gateway call',
     !hierarchyAnalyzerText.contains('Gateway') && !hierarchyAnalyzerText.contains('Provider'))

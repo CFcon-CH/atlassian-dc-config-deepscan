@@ -42,8 +42,9 @@ final class CoreSupport {
         }
         if (value.class.isArray()) {
             List<Object> safeItems = []
-            for (Object nested : (Object[]) value) {
-                safeItems.add(jsonSafe(nested))
+            Object[] items = (Object[]) value
+            for (int i = 0; i < items.length; i++) {
+                safeItems.add(jsonSafe(items[i]))
             }
             return safeItems
         }

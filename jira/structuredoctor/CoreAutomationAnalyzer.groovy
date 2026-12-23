@@ -4,6 +4,8 @@ import groovy.transform.CompileStatic
 
 @CompileStatic
 final class CoreAutomationAnalyzer {
+    private static final Comparator<String> TARGET_ORDER = Comparator.nullsFirst(Comparator.<String>naturalOrder())
+
     AutomationAnalysis analyze(ReadResult<List<AutomationRuleSnapshot>> ruleRead,
                                ReadResult<List<AutomationAuditSnapshot>> auditRead,
                                AutomationAnalysisContext context) {
@@ -51,7 +53,7 @@ final class CoreAutomationAnalyzer {
         addStructureConsumerFindings(analyzableRules, context, findings)
         findings.sort { AutomationFinding left, AutomationFinding right ->
             int typeOrder = left.type.name().compareTo(right.type.name())
-            typeOrder != 0 ? typeOrder : left.target <=> right.target
+            typeOrder != 0 ? typeOrder : TARGET_ORDER.compare(left.target, right.target)
         }
         new AutomationAnalysis(
             findings: findings,

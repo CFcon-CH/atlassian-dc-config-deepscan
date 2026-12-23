@@ -33,10 +33,14 @@ final class DcAutomationProvider implements AutomationDataProvider {
                 Map<Long, AutomationRuleSnapshot> rules = [:]
                 List<Long> projects = scope.projectIds.unique(false)
                 boolean complete = projects.size() <= MAX_PROJECTS
-                for (Long projectId : projects.take(MAX_PROJECTS)) {
+                Iterator<Long> projectCursor = projects.take(MAX_PROJECTS).iterator()
+                while (projectCursor.hasNext()) {
+                    Long projectId = projectCursor.next()
                     List beans = DcAutomationMapping.list(service.getRules(tenant, String.valueOf(projectId)))
                     if (beans.size() > MAX_RULES) complete = false
-                    for (Object bean : beans.take(MAX_RULES)) {
+                    Iterator<?> beanCursor = beans.take(MAX_RULES).iterator()
+                    while (beanCursor.hasNext()) {
+                        Object bean = beanCursor.next()
                         try {
                             AutomationRuleSnapshot rule = DcAutomationMapping.rule(bean)
                             if (rules.containsKey(rule.ruleId) && rules[rule.ruleId].revision != rule.revision) complete = false
@@ -83,7 +87,9 @@ final class DcAutomationProvider implements AutomationDataProvider {
         boolean capped = false
         // No current rules does not prove no historic (e.g. deleted-rule) executions.
         List<Long> ruleIds = request.ruleIds ? request.ruleIds.unique(false) : [null]
-        for (Long ruleId : ruleIds) {
+        Iterator<Long> ruleCursor = ruleIds.iterator()
+        while (ruleCursor.hasNext()) {
+            Long ruleId = ruleCursor.next()
             Object filter = filterFactory.call(ruleId, from, to)
             long offset = 0
             Long previousTotal = null
@@ -107,7 +113,9 @@ final class DcAutomationProvider implements AutomationDataProvider {
                 }
                 previousTotal = total
                 if (items.empty && offset < total) { gaps.add('Audit-Seite fehlt'); capped = true; break }
-                for (Object item : items) {
+                Iterator<?> itemCursor = items.iterator()
+                while (itemCursor.hasNext()) {
+                    Object item = itemCursor.next()
                     long id = CoreAutomationJsonSupport.flexibleLong(DcAutomationMapping.property(item, 'id'), 'auditId')
                     if (!seen.add(id)) { gaps.add('Audit-Seite wiederholt'); capped = true; break }
                     Object detail = service.getItem(tenant, filter, id)

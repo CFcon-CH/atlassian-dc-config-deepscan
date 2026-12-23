@@ -12,7 +12,9 @@ final class CoreDuplicateAnalyzer {
         }
 
         Map<Long, List<OccurrenceSnapshot>> byIssue = new LinkedHashMap<>()
-        for (OccurrenceSnapshot occurrence : snapshot.occurrences) {
+        Iterator<OccurrenceSnapshot> occurrences = snapshot.occurrences.iterator()
+        while (occurrences.hasNext()) {
+            OccurrenceSnapshot occurrence = occurrences.next()
             List<OccurrenceSnapshot> values = byIssue.get(occurrence.issueId)
             if (values == null) {
                 values = []

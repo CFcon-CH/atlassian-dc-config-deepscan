@@ -193,7 +193,9 @@ final class CoreAutomationJsonSupport {
             throw new IllegalArgumentException(name + ' must be an object')
         }
         Map<String, List<String>> result = new LinkedHashMap<>()
-        for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+        Iterator<Map.Entry<?, ?>> entries = ((Map<?, ?>) value).entrySet().iterator()
+        while (entries.hasNext()) {
+            Map.Entry<?, ?> entry = entries.next()
             String key = text(entry.key, name)
             result.put(key, stringList(entry.value, name))
         }
@@ -225,7 +227,9 @@ final class CoreAutomationJsonSupport {
 
     private static List<String> officialReads(List<Map<String, Object>> nodes) {
         LinkedHashSet<String> reads = [] as LinkedHashSet<String>
-        for (Map<String, Object> node : nodes) {
+        Iterator<Map<String, Object>> nodeCursor = nodes.iterator()
+        while (nodeCursor.hasNext()) {
+            Map<String, Object> node = nodeCursor.next()
             Map<String, Object> componentValue = valueMap(node.value)
             Object fields = componentValue.fields
             if (fields instanceof List) {

@@ -204,6 +204,7 @@ final class SpaceConfigPlatformSuite {
         exportIdentityUsesSettingsOnlyForMissingFields()
         unreadableSpaceSchemaPreservesIndependentIdentity(endpoint, fixture)
         estatePreservesReadableColumns(endpoint, fixture)
+        estateDoesNotAttributeBlankNamespaces(endpoint, fixture)
         estateKeepsStoredColumnsAndJournalDiagnostics(endpoint, fixture, true)
         estateKeepsStoredColumnsAndJournalDiagnostics(endpoint, fixture, false)
         spaceHtmlDistinguishesJournalFromReportData(endpoint, fixture)
@@ -471,6 +472,35 @@ final class SpaceConfigPlatformSuite {
         assert html.indexOf('data-key="ARCH"') < html.indexOf('data-key="DOC"')
         assert html.contains('column could not be read.')
         assert !html.contains('The estate could not be read.')
+        assertFinished(executor)
+    }
+
+    private static void estateDoesNotAttributeBlankNamespaces(CustomEndpointDelegate endpoint, RestFixture fixture) {
+        ReadOnly executor = new ReadOnly(database(true, 'estate.sql', 'minimal.sql', 'properties.sql',
+            'space-blank-key.sql', 'estate-blank-namespaces.sql'))
+        Components components = services(executor)
+        List<String> journalReads = new ArrayList<String>()
+        PluginSettings journal = [get: { String key ->
+            journalReads.add(key)
+            return null
+        }, put: { String key, Object value -> throw new AssertionError('Estate read attempted to write the journal') }] as PluginSettings
+        components.values.put(PluginSettingsFactory, [createGlobalSettings: { -> journal }] as PluginSettingsFactory)
+
+        RestFixture.Reply reply = sendRequest(endpoint, fixture, 'GET', [:], '', components)
+        assert reply.status() == 200
+        String html = (String) reply.entity()
+        int name = html.indexOf('<td class="col-name">No usable key</td>')
+        assert name >= 0
+        String unkeyed = html.substring(html.lastIndexOf('<tr', name), html.indexOf('</tr>', name))
+        assert unkeyed.contains('<td class="col-key mono"><span class="state state-unreadable">unreadable</span>')
+        assert !unkeyed.contains('data-key=') && !unkeyed.contains('bulk-pick')
+        String tag = unkeyed.substring(0, unkeyed.indexOf('>'))
+        assert !(tag =~ /data-flags="(?:[^"]* )?(?:css|app)(?: |")/)
+        assert html.contains('<div class="summary-value">1</div><div class="summary-label">carrying app configuration</div>')
+        assert html.contains('<div class="summary-value">1</div><div class="summary-label">with a custom stylesheet</div>')
+        assert estateRow(html, 'DOC').contains('<td class="col-appconfig" data-sort="2">plugin settings, Bandana</td>')
+        assert estateRow(html, 'DOC').contains('<td class="col-stylesheet num" data-sort="1"><span class="muted">yes</span>')
+        assert journalReads == ['cfcon.cfgexport.confluence.ARCH', 'cfcon.cfgexport.confluence.DOC']
         assertFinished(executor)
     }
 

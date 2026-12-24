@@ -8693,7 +8693,7 @@ class MinimalScan {
     }
 
     static void addTo(Map<String, List<String>> target, String key, String value) {
-        if (key == null || value == null) {
+        if (value == null) {
             return
         }
         List<String> list = target.get(key)

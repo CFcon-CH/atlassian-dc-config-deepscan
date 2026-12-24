@@ -658,6 +658,12 @@ final class JiraProjectExport {
         assert rows.collect { Map row -> row.get('name') } == ['Archive', 'Confluence']
         assert rows.every { Map row -> row.get('primary') == false }
         assert rows.last().get('displayUrl') == null
+        // An older application link can have a valid id with no stored name.
+        wire = new ExportWire(rest, script)
+        wire.untyped([ExportWire.link(TARGET, null, wire.factory)])
+        rows = (List<Map>) wire.send(stage('links')).get('links')
+        assert rows.collect { Map row -> row.get('id') } == [TARGET]
+        assert rows.collect { Map row -> row.get('name') } == ['Confluence']
         wire = new ExportWire(rest, script)
         wire.brokenListing()
         refused(wire.send(stage('links'), 500), 'link', 'could not be listed')
@@ -1248,6 +1254,7 @@ final class ProjectConfigPlatformSuite {
         assertMinimalSharedInventory(rest, script)
         assertAppOwnershipUsesLongestKey(script)
         assertMinimalLatestUpdate(rest, script)
+        assertMinimalLatestUpdateUsesLegacyResults(script)
         assertMinimalAppDiagnostics(rest, script)
         assertMinimalMissingDependencies(rest, script)
         assertMinimalInventoryEdges(rest, script)
@@ -1541,6 +1548,50 @@ final class ProjectConfigPlatformSuite {
                     'IllegalStateException: Index reader closed']
             assert row.get('lastUpdate') == expected
         }
+    }
+
+    private static void assertMinimalLatestUpdateUsesLegacyResults(CustomEndpointDelegate script) {
+        // Jira 7.13 SearchService already provides searchOverrideSecurity, but
+        // its SearchResults exposes getIssues(), not getResults().
+        ApplicationUser user = getters(ApplicationUser, [getDisplayName: 'Export administrator'])
+        Query query = new QueryImpl(null, 'project = "DEV" ORDER BY updated DESC')
+        Issue issue = getters(Issue, [getUpdated: Timestamp.valueOf('2025-02-17 12:00:00')])
+        Object search = new LegacyIssueSearch(user, query, issue)
+        Map result = (Map) script.invokeMethod('minimalLastUpdate',
+            ['DEV', [searchService: search, user: user]] as Object[])
+        assert result == [value: '17.02.2025']
+    }
+
+    private static final class LegacyIssueSearch {
+        private final ApplicationUser user
+        private final Query query
+        private final Issue issue
+
+        LegacyIssueSearch(ApplicationUser user, Query query, Issue issue) {
+            this.user = user
+            this.query = query
+            this.issue = issue
+        }
+
+        SearchService.ParseResult parseQuery(ApplicationUser actor, String jql) {
+            assert actor.is(user) && jql == 'project = "DEV" ORDER BY updated DESC'
+            return new SearchService.ParseResult(query, new MessageSetImpl())
+        }
+
+        LegacyIssueSearchResults searchOverrideSecurity(ApplicationUser actor, Query parsed, PagerFilter pager) {
+            assert actor.is(user) && parsed.is(query) && pager.getMax() == 1
+            return new LegacyIssueSearchResults([issue])
+        }
+    }
+
+    private static final class LegacyIssueSearchResults {
+        private final List<Issue> issues
+
+        LegacyIssueSearchResults(List<Issue> issues) {
+            this.issues = issues
+        }
+
+        List<Issue> getIssues() { return issues }
     }
 
     private static void assertMinimalAppDiagnostics(RestFixture rest, CustomEndpointDelegate script) {
@@ -2811,8 +2862,10 @@ final class ProjectConfigPlatformSuite {
         assertChild(layouts[1], 'fieldBehaviour', 'absent', 'The configuration lists no field.')
         assertChild(report.priorityScheme, 'priorityDefault', 'absent', 'The scheme names no default priority.')
         List<Map> permissions = nodesOfKind(report.permissionScheme, 'permission')
-        assert permissions.collect { Map row -> row.get('label') } == ['APP_APPROVE', 'APP_REVIEW', 'BROWSE_PROJECTS', 'EDIT_ISSUES']
-        Map grant = nodesOfKind(permissions[2], 'grant').first()
+        assert permissions.collect { Map row -> row.get('label') } ==
+            ['unknown permission', 'APP_APPROVE', 'APP_AUDIT', 'APP_EXPORT', 'APP_REVIEW', 'BROWSE_PROJECTS', 'EDIT_ISSUES']
+        Map browse = permissions.find { Map permission -> permission.get('label') == 'BROWSE_PROJECTS' }
+        Map grant = nodesOfKind(browse, 'grant').first()
         assert grant.get('value') == 'retired-reviewers'
         assertChild(grant, 'grantGroupMembers', 'unreadable', 'GroupManager is not available, so the members were not read.')
         List<Map> events = nodesOfKind(report.notificationScheme, 'event')
@@ -2892,7 +2945,10 @@ final class ProjectConfigPlatformSuite {
 
     private static void expectImportedGrants(JiraProjectRead fixture, Project project) {
         List<SchemeEntity> grants = [
+            new SchemeEntity(835L, 'lead', null, ' ', null, 830L),
             new SchemeEntity(831L, 'reporter', null, 'APP_APPROVE', null, 830L),
+            new SchemeEntity(836L, 'lead', null, 'APP_AUDIT', null, 830L),
+            new SchemeEntity(837L, 'lead', null, 'APP_EXPORT', null, 830L),
             new SchemeEntity(832L, 'lead', null, 'APP_REVIEW', null, 830L),
             new SchemeEntity(833L, 'group', 'retired-reviewers', 'BROWSE_PROJECTS', null, 830L),
             new SchemeEntity(834L, 'assignee', null, 'EDIT_ISSUES', null, 830L)]
@@ -2902,6 +2958,13 @@ final class ProjectConfigPlatformSuite {
         ProjectPermissionTypesManager types = fixture.proxy(ProjectPermissionTypesManager)
         fixture.expect('Worker.getComponent', [ProjectPermissionTypesManager], types)
         fixture.expect('ProjectPermissionTypesManager.withKey', [new ProjectPermissionKey('APP_APPROVE')], RegistryOption.none())
+        fixture.expect('Worker.getComponent', [ProjectPermissionTypesManager], types)
+        fixture.expect('ProjectPermissionTypesManager.withKey', [new ProjectPermissionKey('APP_AUDIT')],
+            new IllegalStateException('App permission visibility condition failed'))
+        fixture.expect('Worker.getComponent', [ProjectPermissionTypesManager], types)
+        fixture.expect('ProjectPermissionTypesManager.withKey', [new ProjectPermissionKey('APP_EXPORT')],
+            RegistryOption.some(getters(ProjectPermission, [getNameI18nKey: 'app.export.permission'])))
+        fixture.expect('I18nHelper.getText', ['app.export.permission'], '')
         fixture.expect('Worker.getComponent', [ProjectPermissionTypesManager], types)
         fixture.expect('ProjectPermissionTypesManager.withKey', [new ProjectPermissionKey('APP_REVIEW')],
             RegistryOption.some(getters(ProjectPermission, [getNameI18nKey: null])))
@@ -3200,6 +3263,16 @@ final class ProjectConfigPlatformSuite {
         result = InvokerHelper.invokeMethod(scan, 'fieldConfigNode', [approver, defaults, null] as Object[])
         config = (Map) InvokerHelper.invokeMethod(result, 'toMap', null)
         assert nodesOfKind(config, 'contextDefault').first().get('value') == 'No default. The field starts empty.'
+
+        // A cached configuration can outlive its backing row; the options
+        // manager then has no option list, but the already measured default survives.
+        jira.expect('CustomFieldType.getDefaultValue', [defaults], owner)
+        OptionsManager options = jira.proxy(OptionsManager)
+        jira.expect('OptionsManager.getOptions', [defaults], null)
+        result = InvokerHelper.invokeMethod(scan, 'fieldConfigNode', [approver, defaults, options] as Object[])
+        config = (Map) InvokerHelper.invokeMethod(result, 'toMap', null)
+        assert nodesOfKind(config, 'contextDefault').first().get('value') == 'Release owner'
+        assertChild(config, 'contextOptions', 'absent', 'This field type carries no option list.')
 
         CustomField detachedType = getters(CustomField, [getCustomFieldType: null])
         result = InvokerHelper.invokeMethod(scan, 'fieldConfigNode', [detachedType, defaults, null] as Object[])

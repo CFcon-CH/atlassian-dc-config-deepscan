@@ -260,6 +260,7 @@ final class SpaceConfigPlatformSuite {
         macroBudgetSkipsUnstartedNames()
         templatesStaySeparatedByOwnership(endpoint, fixture)
         lookAndFeelResolvesInstalledThemeDescriptors(endpoint, fixture)
+        lookAndFeelPreservesKeysWithoutDescriptorCatalogue(endpoint, fixture)
         lookAndFeelReportsStoredOverrides(endpoint, fixture, 'custom', '{"colours":{"topbar":"#123456"}}')
         lookAndFeelReportsStoredOverrides(endpoint, fixture, 'global', null)
         lookAndFeelReportsStoredOverrides(endpoint, fixture, null, '{"colours":{"topbar":"#123456"}}')
@@ -1115,6 +1116,10 @@ final class SpaceConfigPlatformSuite {
             if (key == 'fixture.property.2') return new Object() {
                 @Override String toString() { throw new IllegalStateException('fixture value cannot be rendered') }
             }
+            if (key == 'fixture.property.4') return new Object() {
+                // A plugin may return an object with a broken string representation instead of a string.
+                String toString() { return null }
+            }
             return null
         }] as ExtendedPluginSettings
         components.values.put(ExtendedPluginSettingsFactory, [createSettingsForKey: { String key ->
@@ -1137,6 +1142,10 @@ final class SpaceConfigPlatformSuite {
         assert !clamped.contains(longValue)
         assert propertyField(entries, 'fixture.property.2', 'Value').get('value').toString().contains('fixture value cannot be rendered')
         assert propertyField(entries, 'fixture.property.3', 'Value').get('value') == 'stored, but the value is empty or could not be rendered'
+        Map<?, ?> nullText = propertyField(entries, 'fixture.property.4', 'Value')
+        assert nullText.get('value').toString().endsWith(' = null')
+        Map<?, ?> nullTextOrigin = propertyField(entries, 'fixture.property.4', 'Stored in')
+        assert nullTextOrigin.get('value') == 'named by the plugin settings API, not located in a table'
         assertFinished(executor)
     }
 
@@ -2537,10 +2546,14 @@ final class SpaceConfigPlatformSuite {
         }
     }
 
-    private enum ExportPosition { CONFIRMED, STAYED_AT_ROOT, MOVE_REFUSED, ANCESTORS_UNREADABLE, PAGE_UNREADABLE, SAVE_REFUSED }
+    private enum ExportPosition {
+        CONFIRMED, PARENT_WITHOUT_ANCESTORS, SPARSE_ANCESTORS, STAYED_AT_ROOT, MOVE_REFUSED,
+        ANCESTORS_UNREADABLE, ANCESTORS_MISSING, PAGE_UNREADABLE, SAVE_REFUSED
+    }
 
     private static String detailPositionReadback(CustomEndpointDelegate endpoint, RestFixture fixture,
                                                  ExportPosition outcome, String initialReport) {
+        boolean parentWithoutAncestors = outcome == ExportPosition.PARENT_WITHOUT_ANCESTORS
         Page parent = new ExportParentFixture()
         parent.setId(210L)
         parent.setTitle('Configuration index')
@@ -2548,9 +2561,15 @@ final class SpaceConfigPlatformSuite {
         parent.setBodyAsString('<p>Preserve the overview introduction.</p>')
         parent.setVersion(3)
         Page root = page(211L, 'DOC', 'Front page')
-        parent.setParentPage(root)
-        parent.setAncestors([root])
-        boolean update = outcome != ExportPosition.CONFIRMED
+        if (parentWithoutAncestors) {
+            // Feed an incomplete association at the PageService boundary, not a normal root page.
+            parent.setAncestors(null)
+        } else {
+            parent.setParentPage(root)
+            parent.setAncestors([root])
+        }
+        boolean update = !(outcome in [ExportPosition.CONFIRMED, ExportPosition.PARENT_WITHOUT_ANCESTORS,
+            ExportPosition.SPARSE_ANCESTORS])
         assert !update || !initialReport.isEmpty()
         String statusText = update ? 'Updated configuration' : 'Initial configuration'
         Page report = outcome == ExportPosition.MOVE_REFUSED ? new UnreadableExportParent() : new Page()
@@ -2614,8 +2633,8 @@ final class SpaceConfigPlatformSuite {
                 assert !original.is(submitted) && original.version == 4 && original.bodyAsString == initialReport
             } else {
                 assert arguments.length == 2 && submitted.version == 1
-                assert submitted.parent.is(parent) && submitted.ancestors.size() == 2
-                assert submitted.ancestors.first().is(root) && submitted.ancestors.last().is(parent)
+                assert submitted.parent.is(parent)
+                assert submitted.ancestors*.id == (parentWithoutAncestors ? [parent.id] : [root.id, parent.id])
                 assert parent.children.size() == 1 && parent.children.first().is(submitted)
             }
             if (outcome == ExportPosition.SAVE_REFUSED) {
@@ -2630,10 +2649,16 @@ final class SpaceConfigPlatformSuite {
             persisted.setVersion(outcome == ExportPosition.STAYED_AT_ROOT ? 6 : (update ? 5 : 1))
             if (!update) {
                 persisted.setParentPage(parent)
-                persisted.setAncestors([root, parent])
+                List<Page> storedChain = new ArrayList<Page>()
+                if (!parentWithoutAncestors) storedChain.add(root)
+                storedChain.add(parent)
+                if (outcome == ExportPosition.SPARSE_ANCESTORS) storedChain.add(null)
+                persisted.setAncestors(storedChain)
             } else if (outcome == ExportPosition.MOVE_REFUSED) {
                 persisted.setParentPage(root)
                 persisted.setAncestors([root])
+            } else if (outcome == ExportPosition.ANCESTORS_MISSING) {
+                persisted.setAncestors(null)
             } else {
                 persisted.setAncestors(Collections.<Page>emptyList())
             }
@@ -2676,11 +2701,11 @@ final class SpaceConfigPlatformSuite {
         assert response.get('parentPageId') == '210' && overviewWrites.size() == 1
         assert ((Map<?, ?>) response.get('overview')).get('state') == 'updated'
         assert transaction.committed == 1 && transaction.rejected == 0
-        if (outcome == ExportPosition.CONFIRMED) {
+        if (!update) {
             assert response.get('parentApplied') == 'true' && response.get('parentAppliedReason') == null
         } else {
             String reason = (String) response.get('parentAppliedReason')
-            if (outcome == ExportPosition.ANCESTORS_UNREADABLE) {
+            if (outcome in [ExportPosition.ANCESTORS_UNREADABLE, ExportPosition.ANCESTORS_MISSING]) {
                 assert response.get('parentApplied') == 'unknown' && reason.contains('position could not be read back')
             } else {
                 assert response.get('parentApplied') == 'false'
@@ -3272,7 +3297,8 @@ final class SpaceConfigPlatformSuite {
     }
 
     private static void lookAndFeelResolvesInstalledThemeDescriptors(CustomEndpointDelegate endpoint, RestFixture fixture) {
-        List<ThemeModuleDescriptor> descriptors = [installedTheme('other', 'Other theme'),
+        // An unresolved catalogue entry must not hide a named descriptor farther down the list.
+        List<ThemeModuleDescriptor> descriptors = [null, installedTheme('other', 'Other theme'),
             installedTheme('space-theme', 'Documentation theme'), installedTheme('site-theme', null)]
         ReadOnly read = new ReadOnly(database(true))
         Components components = services(read)
@@ -3288,6 +3314,22 @@ final class SpaceConfigPlatformSuite {
         Map<?, ?> globalTheme = items.find { Map<?, ?> item -> item.get('label') == 'Global theme' }
         assert spaceTheme.get('value') == 'Documentation theme (fixture.themes:space-theme)'
         assert globalTheme.get('value') == 'site-theme (fixture.themes:site-theme)'
+        assertFinished(read)
+    }
+
+    private static void lookAndFeelPreservesKeysWithoutDescriptorCatalogue(CustomEndpointDelegate endpoint,
+                                                                            RestFixture fixture) {
+        ReadOnly read = new ReadOnly(database(true))
+        Components components = services(read)
+        components.values.put(ThemeManager, [getSpaceThemeKey: { String key ->
+            assert key == 'DOC'
+            return 'fixture.themes:space-theme'
+        }, getGlobalThemeKey: { -> 'fixture.themes:site-theme' },
+            getAvailableThemeDescriptors: { -> null }] as ThemeManager)
+        Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', format: 'json'], '', components), 200)
+        List<Map<?, ?>> items = storeChildren(storeSection(report, 'spaceLookAndFeel'))
+        assert items.find { Map<?, ?> item -> item.get('label') == 'Space theme' }.get('value') == 'fixture.themes:space-theme'
+        assert items.find { Map<?, ?> item -> item.get('label') == 'Global theme' }.get('value') == 'fixture.themes:site-theme'
         assertFinished(read)
     }
 

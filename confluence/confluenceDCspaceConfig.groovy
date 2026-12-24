@@ -4883,12 +4883,13 @@ class Scan {
              * itself does not exist. */
             String categoryCount = descid == null ? null : Pc.text(categories.get(descid))
             entry.put("categories", categoryCount == null ? "0" : categoryCount)
-            entry.put("stylesheet", key != null && stylesheets.contains(key) ? "1" : "0")
+            // These three sets only contain measured, non-null namespaces.
+            entry.put("stylesheet", stylesheets.contains(key) ? "1" : "0")
             List<String> stores = new ArrayList<String>()
-            if (key != null && pluginKeys.contains(key)) {
+            if (pluginKeys.contains(key)) {
                 stores.add("plugin settings")
             }
-            if (key != null && bandanaKeys.contains(key)) {
+            if (bandanaKeys.contains(key)) {
                 stores.add("Bandana")
             }
             entry.put("appconfig", stores.join(", "))
@@ -5242,7 +5243,7 @@ class MinimalScan {
                         }
                     }
                 }
-                if (key != null && catalogNames.containsKey(key)) {
+                if (catalogNames.containsKey(key)) {
                     names.addAll(catalogNames.get(key))
                 }
                 Iterator<String> nameCursor = names.iterator()
@@ -5605,7 +5606,7 @@ spaceConfig(
                 Iterator<Map<String, String>> orderedRowCursor = logRows.iterator()
                 while (orderedRowCursor.hasNext()) {
                     Map<String, String> row = orderedRowCursor.next()
-                    Map<String, Object> logEntry = row.get("key") == null ? null : logEntries.get(row.get("key"))
+                    Map<String, Object> logEntry = logEntries.get(row.get("key"))
                     if (logEntry != null) {
                         row.put("logLabel", ExportLog.label(logEntry))
                         row.put("logDetail", ExportLog.detail(logEntry))

@@ -357,7 +357,8 @@ class Uma {
         Matcher matcher = pattern.matcher(text)
         while (matcher.find()) {
             String value = matcher.group(group)
-            if (value != null && !value.trim().isEmpty()) {
+            // The analysis patterns always participate in this capture; an empty capture is still possible.
+            if (!value.trim().isEmpty()) {
                 found.add(value)
             }
         }
@@ -1487,27 +1488,15 @@ class Uma {
      *
      * What carries is the transport the sister endpoints use: application/json,
      * which is not in XSRFABLE_TYPES, plus the X-Atlassian-Token: no-check
-     * header, which only a script can set. So the token path is dead code on
-     * purpose, not a mistake - it is the correct implementation of an approach
-     * that cannot work through this filter, and deleting it would invite the
-     * next reader to try it again.
+     * header, which only a script can set. The route deliberately never looks
+     * up the old token components. The field renderer below documents why
+     * adding the field back cannot fix the form transport.
      *
-     * The lookup is by class name and every value is Object, because
+     * The renderer accepts each component as Object, because
      * HttpContext.getRequest returns the SERVLET request - javax.servlet on
      * Confluence 8, jakarta.servlet from 9 on. Naming that type would pin this
      * file to one line of the platform, which is the defect the CI gate against
      * javax and jakarta imports exists to prevent. */
-    static Object salComponent(String className) {
-        try {
-            return ComponentLocator.getComponent(Class.forName(className))
-        } catch (Throwable ignored) {
-            /* Absent class, or a class that is not registered as a component.
-             * Which one it was is not worth a second line: the caller names the
-             * role that is missing, and both have the same remedy. */
-            return null
-        }
-    }
-
     /* Said in full once, so the page, the tests and this file cannot come to
      * describe the same failure differently. */
     static final String XSRF_UNAVAILABLE =
@@ -2750,14 +2739,14 @@ Closure report = { queryParams, body ->
     if (format == "html") {
         /* NO XSRF token is fetched here any more, and that is the change 4.1.0
          * is. Up to 4.0.1 this line resolved HttpContext, XsrfTokenAccessor and
-         * XsrfTokenValidator through Uma.salComponent and handed them to
+         * XsrfTokenValidator from SAL and handed them to
          * Uma.xsrfField, which rendered a hidden field into the form. MEASURED
          * on the instance: the token did not resolve, the page printed the
          * fail-loud line, and the POST was refused all the same. A form POST is
          * form-urlencoded, that type is in XSRFABLE_TYPES, and no token in the
          * world takes it past a filter that is doing its job.
          *
-         * Both methods are still in Uma, unused and annotated - see the XSRF
+         * The unused renderer is still in Uma - see the XSRF
          * section there. The export now posts application/json with
          * X-Atlassian-Token: no-check, which needs nothing from this branch. */
         String fields = Uma.exportFields(withTemplate, withAnalysis, withShadowCheck, nameFilter)

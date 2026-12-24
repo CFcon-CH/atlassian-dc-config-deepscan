@@ -87,7 +87,7 @@ ${analysisHtml}${planHtml}
             visibleFindingIds.contains(claim.findingId)
         }.collect { CausalClaim claim ->
             Finding related = ((analysis.hierarchy?.findings ?: []) + (analysis.duplicates?.findings ?: [])).find { it.id == claim.findingId }
-            '<li>' + (related == null ? '' : report.issue(related.issueId) + ': ') + '<strong>' +
+            '<li>' + report.issue(related.issueId) + ': <strong>' +
                 CoreSupport.html([CONFIGURATION_CONFLICT: 'Konfigurationskonflikt', POSSIBLE_CAUSE: 'M\u00F6gliche Ursache, nicht nachgewiesen',
                     PROBABLE_CAUSE: 'Wahrscheinliche Ursache, nicht best\u00E4tigt', CONFIRMED_CAUSE: 'Best\u00E4tigte Ursache'][claim.grade.name()]) +
                 '</strong>; fehlende Belege: ' +

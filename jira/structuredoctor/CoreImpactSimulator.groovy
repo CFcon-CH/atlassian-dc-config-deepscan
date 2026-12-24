@@ -24,10 +24,10 @@ final class CoreImpactSimulator {
         }
         checkFingerprints(request, blockers)
 
-        Map<String, OccurrenceSnapshot> before = occurrenceIndex(
-            request.beforeSnapshot.occurrences, 'before', blockers)
-        Map<String, OccurrenceSnapshot> after = occurrenceIndex(
-            request.afterSnapshot.occurrences, 'after', blockers)
+        List<OccurrenceSnapshot> beforeOccurrences = request.beforeSnapshot.occurrences
+        Map<String, OccurrenceSnapshot> before = occurrenceIndex(beforeOccurrences, 'before', blockers)
+        List<OccurrenceSnapshot> afterOccurrences = request.afterSnapshot.occurrences
+        Map<String, OccurrenceSnapshot> after = occurrenceIndex(afterOccurrences, 'after', blockers)
         List<String> added = after.keySet().findAll { String id -> !before.containsKey(id) } as List<String>
         List<String> removed = before.keySet().findAll { String id -> !after.containsKey(id) } as List<String>
         List<String> moved = []
@@ -45,9 +45,8 @@ final class CoreImpactSimulator {
         checkRetainedOccurrences(request, after, blockers)
         checkPermanentRows(request, removed, blockers)
         checkFindingChanges(request, blockers)
-        result(
-            request.beforeSnapshot.complete && request.afterSnapshot.complete,
-            added, removed, moved, unchanged, blockers.unique().sort())
+        boolean complete = request.beforeSnapshot.complete && request.afterSnapshot.complete
+        result(complete, added, removed, moved, unchanged, blockers.unique().sort())
     }
 
     private static void checkFingerprints(SimulationRequest request,

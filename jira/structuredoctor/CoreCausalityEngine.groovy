@@ -48,12 +48,8 @@ final class CoreCausalityEngine {
             automationEdge.present && automationEdge.direct
         boolean completeAudit = context.auditCoverage != null &&
             context.auditCoverage.complete()
-        EvidenceGrade grade = grade(
-            context.configurationConflict,
-            !presentEvidence.isEmpty(),
-            allPresent,
-            directlyExecuted,
-            completeAudit)
+        boolean conflict = context.configurationConflict
+        EvidenceGrade grade = grade(conflict, !presentEvidence.isEmpty(), allPresent, directlyExecuted, completeAudit)
 
         List<String> blockers = new ArrayList<>(context.blockers ?: [])
         if (!completeAudit) {

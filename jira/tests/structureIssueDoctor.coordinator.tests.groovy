@@ -383,6 +383,13 @@ check('the coordinator received the package fingerprints and both confirmations'
 ok('the mutation ran once', applyInfrastructure.calls.count { String call -> call == 'mutate' } == 1)
 RepairCoordinatorResult status = application.status(' ' + operationId + ' ', 'admin')
 check('status reads the journalled operation', [status.status, status.code], [200, 'VERIFIED'])
+check('verified status exposes the operation id and ordered state history',
+    DoctorRepairApplication.responsePayload(status), [ok: true, code: 'VERIFIED', replayed: false,
+        blockers: [], operation: [id: operationId, state: 'VERIFIED',
+            history: ['ANALYZED', 'PLANNED', 'CONFIRMED', 'APPLIED', 'VERIFYING', 'VERIFIED']]])
+check('status for a different actor never exposes operation data',
+    DoctorRepairApplication.responsePayload(application.status(operationId, 'other-admin')),
+    [ok: false, code: 'OPERATION_ACTOR_MISMATCH', replayed: false, blockers: [], operation: null])
 fails('status needs an operation ID', IllegalArgumentException, 'operationId is required') {
     application.status(null, 'admin')
 }

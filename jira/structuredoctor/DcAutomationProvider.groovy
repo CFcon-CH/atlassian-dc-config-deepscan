@@ -93,7 +93,8 @@ final class DcAutomationProvider implements AutomationDataProvider {
             Object filter = filterFactory.call(ruleId, from, to)
             long offset = 0
             Long previousTotal = null
-            while (true) {
+            boolean readNextPage = true
+            while (readNextPage) {
                 if (seen.size() >= auditLimit) {
                     gaps.add('Audit-Leselimit erreicht (' + auditLimit + ' Eintr\u00E4ge)'); capped = true; break
                 }
@@ -135,7 +136,7 @@ final class DcAutomationProvider implements AutomationDataProvider {
                     }
                 }
                 offset += items.size()
-                if (capped || offset >= total) break
+                readNextPage = !capped && offset < total
             }
             if (capped) break
         }

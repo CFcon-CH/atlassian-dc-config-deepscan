@@ -196,7 +196,7 @@ final class DoctorLiveAccess {
                 try {
                     GeneratorSpec generator = components.getGeneratorManager().getGenerator(generatorId)
                     String moduleKey = String.valueOf(generator.getModuleKey())
-                    Map<?, ?> rawParameters = Objects.requireNonNullElse(generator.getParameters(), Collections.emptyMap())
+                    Map<?, ?> rawParameters = Optional.ofNullable(generator.getParameters()).orElse(Collections.emptyMap())
                     Map<String, Object> parameters = (Map<String, Object>) CoreSupport.jsonSafe(rawParameters)
                     moduleKeys.put(generatorId, moduleKey)
                     Map<String, Object> identity = [
@@ -594,13 +594,13 @@ Closure<Map<String, Object>> errorDetails = { ErrorCollection errors ->
     if (errors == null) return [messages: [], fields: [:]]
     List<String> messages = []
     Collection<String> emptyMessages = Collections.emptyList()
-    Collection<?> rawMessages = Objects.requireNonNullElse(errors.getErrorMessages(), emptyMessages)
+    Collection<?> rawMessages = Optional.ofNullable(errors.getErrorMessages()).orElse(emptyMessages)
     Iterator<?> messageCursor = rawMessages.iterator()
     while (messageCursor.hasNext()) {
         messages.add(String.valueOf(messageCursor.next()))
     }
     Map<String, String> fields = [:]
-    Map<?, ?> rawFields = Objects.requireNonNullElse(errors.getErrors(), Collections.emptyMap())
+    Map<?, ?> rawFields = Optional.ofNullable(errors.getErrors()).orElse(Collections.emptyMap())
     Iterator<Map.Entry<?, ?>> fieldCursor = rawFields.entrySet().iterator()
     while (fieldCursor.hasNext()) {
         Map.Entry<?, ?> entry = fieldCursor.next()
@@ -823,8 +823,8 @@ Closure<InspectionResult> inspectStructure = { Long structureId, String rawIssue
         try {
             GeneratorSpec generator = structureComponents.getGeneratorManager().getGenerator(generatorId)
             String moduleKey = String.valueOf(generator.getModuleKey())
-            Map<Object, Object> parameters = (Map<Object, Object>) Objects.requireNonNullElse(
-                generator.getParameters(), Collections.emptyMap())
+            Map<Object, Object> parameters = (Map<Object, Object>) Optional.ofNullable(generator.getParameters())
+                .orElse(Collections.emptyMap())
             String jql = parameters.get(CoreGeneratorParameters.JQL)?.toString()
             if (!jql) {
                 Map.Entry<Object, Object> jqlEntry = null

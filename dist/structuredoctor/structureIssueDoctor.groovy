@@ -40,7 +40,7 @@
  * INPUT jira/structuredoctor/LiveJiraGateway.groovy
  * INPUT jira/structuredoctor/LiveRepairInfrastructure.groovy
  * INPUT jira/structuredoctor/LiveStructureGateway.groovy
- * INPUT_SHA256 5612c60c18f5fe6d2616be2d5f90d31f74986459cf0c1c1a98c60fd4657fb96d
+ * INPUT_SHA256 a8baff4cdf2c2098681585c8aa2ea979894a947c231aa0941c818c535d4381a3
  */
 
 import com.almworks.jira.structure.api.StructureComponents
@@ -4904,7 +4904,7 @@ final class DoctorLiveAccess {
                 try {
                     GeneratorSpec generator = components.getGeneratorManager().getGenerator(generatorId)
                     String moduleKey = String.valueOf(generator.getModuleKey())
-                    Map<?, ?> rawParameters = Objects.requireNonNullElse(generator.getParameters(), Collections.emptyMap())
+                    Map<?, ?> rawParameters = Optional.ofNullable(generator.getParameters()).orElse(Collections.emptyMap())
                     Map<String, Object> parameters = (Map<String, Object>) CoreSupport.jsonSafe(rawParameters)
                     moduleKeys.put(generatorId, moduleKey)
                     Map<String, Object> identity = [
@@ -5302,13 +5302,13 @@ Closure<Map<String, Object>> errorDetails = { ErrorCollection errors ->
     if (errors == null) return [messages: [], fields: [:]]
     List<String> messages = []
     Collection<String> emptyMessages = Collections.emptyList()
-    Collection<?> rawMessages = Objects.requireNonNullElse(errors.getErrorMessages(), emptyMessages)
+    Collection<?> rawMessages = Optional.ofNullable(errors.getErrorMessages()).orElse(emptyMessages)
     Iterator<?> messageCursor = rawMessages.iterator()
     while (messageCursor.hasNext()) {
         messages.add(String.valueOf(messageCursor.next()))
     }
     Map<String, String> fields = [:]
-    Map<?, ?> rawFields = Objects.requireNonNullElse(errors.getErrors(), Collections.emptyMap())
+    Map<?, ?> rawFields = Optional.ofNullable(errors.getErrors()).orElse(Collections.emptyMap())
     Iterator<Map.Entry<?, ?>> fieldCursor = rawFields.entrySet().iterator()
     while (fieldCursor.hasNext()) {
         Map.Entry<?, ?> entry = fieldCursor.next()
@@ -5531,8 +5531,8 @@ Closure<InspectionResult> inspectStructure = { Long structureId, String rawIssue
         try {
             GeneratorSpec generator = structureComponents.getGeneratorManager().getGenerator(generatorId)
             String moduleKey = String.valueOf(generator.getModuleKey())
-            Map<Object, Object> parameters = (Map<Object, Object>) Objects.requireNonNullElse(
-                generator.getParameters(), Collections.emptyMap())
+            Map<Object, Object> parameters = (Map<Object, Object>) Optional.ofNullable(generator.getParameters())
+                .orElse(Collections.emptyMap())
             String jql = parameters.get(CoreGeneratorParameters.JQL)?.toString()
             if (!jql) {
                 Map.Entry<Object, Object> jqlEntry = null

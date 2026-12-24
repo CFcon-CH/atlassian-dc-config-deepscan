@@ -2,8 +2,6 @@ import com.atlassian.jira.component.ComponentAccessor
 import groovy.json.JsonOutput
 import groovy.transform.CompileDynamic
 
-import java.lang.reflect.Modifier
-
 @CompileDynamic
 String runCapabilityProbe() {
 def readTokens = [
@@ -18,15 +16,13 @@ def productPlugins = [
 ]
 
 def publicReadSignatures = { service, tokens ->
-    if (service == null) return []
-    service.class.methods
-        .findAll { method ->
-            Modifier.isPublic(method.modifiers) &&
-                method.declaringClass != Object &&
-                (tokens.isEmpty() || tokens.any { token ->
-                    method.name.toLowerCase(Locale.ROOT).contains(token)
-                })
-        }
+    // Both callers supply a resolved service; Class.getMethods is public-only.
+    service.class.methods.findAll { method ->
+        method.declaringClass != Object &&
+            (tokens.isEmpty() || tokens.any { token ->
+                method.name.toLowerCase(Locale.ROOT).contains(token)
+            })
+    }
         .collect { method ->
             method.name + '(' + method.parameterTypes*.name.join(',') + '):' +
                 method.returnType.name
@@ -92,8 +88,7 @@ def readPluginServices = { pluginAccessor, pluginKey ->
     if (context == null) return []
     def references = context.getAllServiceReferences(null, null)
     if (references == null) return []
-    references
-        .findAll { reference -> reference.getBundle() == bundle }
+    references.findAll { reference -> reference.getBundle() == bundle }
         .collect { reference -> context.getService(reference) }
         .findAll { it != null }
 }

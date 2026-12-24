@@ -14,16 +14,50 @@ import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 
+// The host's plugin implementation (not the Plugin interface) exposes these
+// methods. Model the reflective boundary without depending on Felix internals.
+interface BundlePlugin {
+    ProbeBundle getBundle()
+}
+
+interface ParameterizedBundlePlugin {
+    ProbeBundle getBundle(String name)
+}
+
+final class ProbeBundle {
+    ProbeBundleContext bundleContext
+}
+
+final class ProbeReference {
+    ProbeBundle bundle
+}
+
+final class ProbeBundleContext {
+    Map<ProbeReference, Object> services
+
+    ProbeReference[] getAllServiceReferences(String type, String filter) {
+        assert type == null && filter == null
+        services == null ? null : services.keySet().toArray(new ProbeReference[0])
+    }
+
+    Object getService(ProbeReference reference) {
+        assert services.containsKey(reference)
+        services.get(reference)
+    }
+}
+
 @TypeChecked
 final class CapabilityProbeSuite {
     private final List<String> unexpected = []
     private boolean degraded
+    private boolean noRegistryEntries
 
-    private <T> T stub(Class<T> api, Closure<?> call) {
+    private <T> T stub(Class<T> api, Class<?> extra = null, Closure<?> call) {
         InvocationHandler handler = { Object receiver, Method method, Object[] args ->
             call.call(method.name, args == null ? [] : args.toList())
         } as InvocationHandler
-        api.cast(Proxy.newProxyInstance(api.classLoader, [api] as Class[], handler))
+        Class[] interfaces = extra == null ? [api] as Class[] : [api, extra] as Class[]
+        api.cast(Proxy.newProxyInstance(this.class.classLoader, interfaces, handler))
     }
 
     private Object reject(String name, List<Object> args) {
@@ -34,13 +68,26 @@ final class CapabilityProbeSuite {
     private void verify(ClassLoader loader) {
         PluginInformation structureInfo = new PluginInformation(version: '17.15.0')
         PluginInformation automationInfo = new PluginInformation()
-        Plugin structure = stub(Plugin) { String name, List<Object> args ->
+        ProbeBundleContext context = new ProbeBundleContext()
+        ProbeBundle bundle = new ProbeBundle(bundleContext: context)
+        ProbeReference foreign = new ProbeReference(bundle: new ProbeBundle())
+        // Intentionally reverse class-name order in the registry. Include an
+        // Object-only service and a reference whose service has disappeared.
+        context.services = [
+            (new ProbeReference(bundle: bundle)): new Date(0L),
+            (foreign): new File('private foreign service'),
+            (new ProbeReference(bundle: bundle)): null,
+            (new ProbeReference(bundle: bundle)): new Object(),
+            (new ProbeReference(bundle: bundle)): new StringBuilder('private registry payload')
+        ] as Map<ProbeReference, Object>
+        Plugin structure = stub(Plugin, BundlePlugin) { String name, List<Object> args ->
             if (args.isEmpty() && name == 'getPluginInformation') return structureInfo
             if (args.isEmpty() && name == 'getClassLoader') return StructureComponents.classLoader
+            if (args.isEmpty() && name == 'getBundle') return bundle
             reject(name, args)
         }
-        Plugin automation = stub(Plugin) { String name, List<Object> args ->
-            if (args.isEmpty() && name == 'getPluginInformation') return automationInfo
+        Plugin automation = stub(Plugin, ParameterizedBundlePlugin) { String name, List<Object> args ->
+            if (args.isEmpty() && name == 'getPluginInformation') return noRegistryEntries ? null : automationInfo
             reject(name, args)
         }
         PluginAccessor plugins = stub(PluginAccessor) { String name, List<Object> args ->
@@ -94,7 +141,25 @@ final class CapabilityProbeSuite {
             assert signatures == signatures.unique(false).toSorted()
             assert signatures.every { String signature -> !signature.startsWith('getClass(') }
             assert direct[2].get('state') == 'UNAVAILABLE'
-            assert rows(normal, 'pluginServices')*.get('state') == ['NO_MATCHING_METHODS'] * 3
+            List<Map> inventory = rows(normal, 'pluginServices')
+            // Ordering, owner scoping and omission of stale/Object-only services
+            // are visible in the report; non-token methods must remain visible.
+            assert inventory*.get('serviceClass') == [StringBuilder.name, Date.name, null, null]
+            assert inventory.take(2)*.get('product') == ['Structure', 'Structure']
+            assert ((List<String>) inventory[0].get('signatures')).contains('length():int')
+            assert ((List<String>) inventory[1].get('signatures')).contains('getTime():long')
+            assert !inventory.toString().contains('private registry payload')
+            assert inventory.drop(2) == [
+                [label: 'Advanced Roadmaps', state: 'NO_MATCHING_METHODS'],
+                [label: 'Automation', state: 'NO_MATCHING_METHODS']
+            ]
+
+            noRegistryEntries = true
+            context.services = null
+            Map emptyRegistry = read(probe)
+            assert rows(emptyRegistry, 'pluginServices')*.get('state') == ['NO_MATCHING_METHODS'] * 3
+            assert rows(emptyRegistry, 'products')[2] == [name: 'Automation',
+                key: 'com.codebarrel.addons.automation', state: 'AVAILABLE', version: 'UNKNOWN']
 
             degraded = true
             Map partial = read(probe)

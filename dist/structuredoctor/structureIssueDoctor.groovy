@@ -40,7 +40,7 @@
  * INPUT jira/structuredoctor/LiveJiraGateway.groovy
  * INPUT jira/structuredoctor/LiveRepairInfrastructure.groovy
  * INPUT jira/structuredoctor/LiveStructureGateway.groovy
- * INPUT_SHA256 07c88e421d738512db9f59ba988892fbfe9b834abdb7c6f4c4b4bb9d70e6ef82
+ * INPUT_SHA256 5612c60c18f5fe6d2616be2d5f90d31f74986459cf0c1c1a98c60fd4657fb96d
  */
 
 import com.almworks.jira.structure.api.StructureComponents
@@ -48,6 +48,7 @@ import com.almworks.jira.structure.api.forest.ForestSpec
 import com.almworks.jira.structure.api.forest.raw.Forest
 import com.almworks.jira.structure.api.generator.CoreGeneratorParameters
 import com.almworks.jira.structure.api.generator.CoreStructureGenerators
+import com.almworks.jira.structure.api.generator.GeneratorSpec
 import com.almworks.jira.structure.api.item.CoreIdentities
 import com.almworks.jira.structure.api.item.ItemIdentity
 import com.almworks.jira.structure.api.permissions.PermissionLevel
@@ -183,7 +184,7 @@ final class CoreAutomationAnalyzer {
                 AutomationRuleSnapshot rule -> rule.allowOtherRuleTrigger &&
                     (rule.reads ?: []).contains(target)
             }
-            if (!writers.isEmpty() && !readers.isEmpty()) {
+            if (!readers.isEmpty()) {
                 findings.add(finding(AutomationConflictType.POSSIBLE_CHAIN,
                     uniqueRules(writers + readers), target,
                     'One rule can feed another rule'))
@@ -209,7 +210,7 @@ final class CoreAutomationAnalyzer {
             if (!Collections.disjoint(rule.writes ?: [], targets) &&
                 (rule.issueTypeIds ?: []).any { Long id -> !knownTypes.contains(id) }) {
                 findings.add(finding(AutomationConflictType.INVALID_TARGET_LEVEL,
-                    [rule], ((rule.writes ?: []).find { String value -> targets.contains(value) }),
+                    [rule], rule.writes.find { String value -> targets.contains(value) },
                     'Rule scope includes an issue type outside the configured hierarchy'))
             }
         }
@@ -786,12 +787,8 @@ final class CoreCausalityEngine {
             automationEdge.present && automationEdge.direct
         boolean completeAudit = context.auditCoverage != null &&
             context.auditCoverage.complete()
-        EvidenceGrade grade = grade(
-            context.configurationConflict,
-            !presentEvidence.isEmpty(),
-            allPresent,
-            directlyExecuted,
-            completeAudit)
+        boolean conflict = context.configurationConflict
+        EvidenceGrade grade = grade(conflict, !presentEvidence.isEmpty(), allPresent, directlyExecuted, completeAudit)
 
         List<String> blockers = new ArrayList<>(context.blockers ?: [])
         if (!completeAudit) {
@@ -1471,10 +1468,10 @@ final class CoreImpactSimulator {
         }
         checkFingerprints(request, blockers)
 
-        Map<String, OccurrenceSnapshot> before = occurrenceIndex(
-            request.beforeSnapshot.occurrences, 'before', blockers)
-        Map<String, OccurrenceSnapshot> after = occurrenceIndex(
-            request.afterSnapshot.occurrences, 'after', blockers)
+        List<OccurrenceSnapshot> beforeOccurrences = request.beforeSnapshot.occurrences
+        Map<String, OccurrenceSnapshot> before = occurrenceIndex(beforeOccurrences, 'before', blockers)
+        List<OccurrenceSnapshot> afterOccurrences = request.afterSnapshot.occurrences
+        Map<String, OccurrenceSnapshot> after = occurrenceIndex(afterOccurrences, 'after', blockers)
         List<String> added = after.keySet().findAll { String id -> !before.containsKey(id) } as List<String>
         List<String> removed = before.keySet().findAll { String id -> !after.containsKey(id) } as List<String>
         List<String> moved = []
@@ -1492,9 +1489,8 @@ final class CoreImpactSimulator {
         checkRetainedOccurrences(request, after, blockers)
         checkPermanentRows(request, removed, blockers)
         checkFindingChanges(request, blockers)
-        result(
-            request.beforeSnapshot.complete && request.afterSnapshot.complete,
-            added, removed, moved, unchanged, blockers.unique().sort())
+        boolean complete = request.beforeSnapshot.complete && request.afterSnapshot.complete
+        result(complete, added, removed, moved, unchanged, blockers.unique().sort())
     }
 
     private static void checkFingerprints(SimulationRequest request,
@@ -1913,8 +1909,8 @@ final class CoreProposalPlanner {
     private static void validateSelection(RepairSelection selection,
                                           Map<String, DuplicateGroup> groups,
                                           List<String> blockers) {
-        Set<String> selected = new LinkedHashSet<>(selection.findingGroupIds ?: [])
-        if (selected.size() != (selection.findingGroupIds ?: []).size()) {
+        Set<String> selected = new LinkedHashSet<>(selection.findingGroupIds)
+        if (selected.size() != selection.findingGroupIds.size()) {
             blockers.add('duplicate-finding-selection')
         }
         Iterator<String> selectedGroups = selected.iterator()
@@ -1988,7 +1984,7 @@ final class CoreProposalPlanner {
         addRequirement(values, new EvidenceRequirement(
             'structure:' + snapshot.structureId,
             snapshot.planningFingerprint(), true), blockers)
-        if (snapshot.hierarchy?.fingerprint) {
+        if (snapshot.hierarchy.fingerprint) {
             addRequirement(values, new EvidenceRequirement(
                 'jira-hierarchy', snapshot.hierarchy.fingerprint, true), blockers)
         } else {
@@ -2890,7 +2886,8 @@ final class DcAutomationProvider implements AutomationDataProvider {
             Object filter = filterFactory.call(ruleId, from, to)
             long offset = 0
             Long previousTotal = null
-            while (true) {
+            boolean readNextPage = true
+            while (readNextPage) {
                 if (seen.size() >= auditLimit) {
                     gaps.add('Audit-Leselimit erreicht (' + auditLimit + ' Eintr\u00E4ge)'); capped = true; break
                 }
@@ -2932,7 +2929,7 @@ final class DcAutomationProvider implements AutomationDataProvider {
                     }
                 }
                 offset += items.size()
-                if (capped || offset >= total) break
+                readNextPage = !capped && offset < total
             }
             if (capped) break
         }
@@ -3591,7 +3588,7 @@ ${analysisHtml}${planHtml}
             visibleFindingIds.contains(claim.findingId)
         }.collect { CausalClaim claim ->
             Finding related = ((analysis.hierarchy?.findings ?: []) + (analysis.duplicates?.findings ?: [])).find { it.id == claim.findingId }
-            '<li>' + (related == null ? '' : report.issue(related.issueId) + ': ') + '<strong>' +
+            '<li>' + report.issue(related.issueId) + ': <strong>' +
                 CoreSupport.html([CONFIGURATION_CONFLICT: 'Konfigurationskonflikt', POSSIBLE_CAUSE: 'M\u00F6gliche Ursache, nicht nachgewiesen',
                     PROBABLE_CAUSE: 'Wahrscheinliche Ursache, nicht best\u00E4tigt', CONFIRMED_CAUSE: 'Best\u00E4tigte Ursache'][claim.grade.name()]) +
                 '</strong>; fehlende Belege: ' +
@@ -3787,6 +3784,21 @@ final class DoctorRepairApplication {
         coordinator.status(text(operationId, 'operationId'), actor(actorKey))
     }
 
+    static Map<String, Object> responsePayload(RepairCoordinatorResult result) {
+        RepairOperation operation = result.getOperation()
+        [
+            ok: result.getStatus() < 300,
+            code: result.getCode(),
+            replayed: result.isReplayed(),
+            blockers: result.getBlockers(),
+            operation: operation == null ? null : [
+                id: operation.getOperationId(),
+                state: operation.getState().name(),
+                history: operation.getHistory()*.name()
+            ]
+        ]
+    }
+
     private static void validatePayload(Map<String, Object> payload) {
         if (payload == null || payload.keySet() != APPLY_KEYS) {
             throw new IllegalArgumentException('Apply request contains missing or unsupported keys')
@@ -3854,13 +3866,17 @@ final class DoctorReportSupport {
 
     HierarchyLevel levelFor(Long id) {
         Long typeId = issues[id]?.issueTypeId
-        (analysis.snapshot?.hierarchy?.levels ?: []).find { it.issueTypeIds.contains(typeId) }
+        levels().find { it.issueTypeIds.contains(typeId) }
+    }
+
+    private List<HierarchyLevel> levels() {
+        analysis.snapshot?.hierarchy?.levels ?: []
     }
 
     String expectedLevel(long id) {
         HierarchyLevel child = levelFor(id)
         HierarchyLevel parent = child == null ? null :
-            (analysis.snapshot?.hierarchy?.levels ?: []).find { it.rank == child.rank + 1L }
+            levels().find { it.rank == child.rank + 1L }
         parent == null ? 'Keine \u00FCbergeordnete Ebene ermittelt' : html(parent.name)
     }
 
@@ -4136,16 +4152,14 @@ final class JsonAutomationProvider implements AutomationDataProvider {
                 exportedRequest != request.requestedDays) {
                 throw new IllegalArgumentException('audit request mismatch')
             }
-            Coverage coverage = Coverage.bounded(
-                request.requestedDays,
-                actualDays,
-                CoreAutomationJsonSupport.booleanValue(root.capped, 'capped'),
-                CoreAutomationJsonSupport.text(root.fromInclusive, 'fromInclusive'),
-                CoreAutomationJsonSupport.text(root.toInclusive, 'toInclusive'))
-            List<AutomationAuditSnapshot> entries = CoreAutomationJsonSupport
-                .objectList(root.entries, 'entries')
-                .collect { Map<String, Object> value -> CoreAutomationJsonSupport.audit(value) }
-                .findAll { AutomationAuditSnapshot entry -> matches(entry, request) }
+            boolean capped = CoreAutomationJsonSupport.booleanValue(root.capped, 'capped')
+            String from = CoreAutomationJsonSupport.text(root.fromInclusive, 'fromInclusive')
+            String to = CoreAutomationJsonSupport.text(root.toInclusive, 'toInclusive')
+            Coverage coverage = Coverage.bounded(exportedRequest, actualDays, capped, from, to)
+            List<Map<String, Object>> records = CoreAutomationJsonSupport.objectList(root.entries, 'entries')
+            List<AutomationAuditSnapshot> entries = records.collect { Map<String, Object> value ->
+                CoreAutomationJsonSupport.audit(value)
+            }.findAll { AutomationAuditSnapshot entry -> matches(entry, request) }
             coverage.complete() ? ReadResult.complete(entries, coverage) :
                 ReadResult.incomplete(entries, 'Automation audit coverage is incomplete', coverage)
         } catch (RuntimeException ignored) {
@@ -4203,7 +4217,7 @@ final class JsonAutomationProvider implements AutomationDataProvider {
     }
 
     private static boolean intersectsOrGlobal(List<Long> ruleValues, List<Long> selected) {
-        ruleValues == null || ruleValues.isEmpty() || selected == null || selected.isEmpty() ||
+        ruleValues.isEmpty() || selected == null || selected.isEmpty() ||
             !Collections.disjoint(ruleValues, selected)
     }
 
@@ -4756,8 +4770,13 @@ final class LiveStructureGateway implements StructureCatalogProvider, StructureS
 class ParentUpdateCheck {
     boolean valid
     IssueService.UpdateValidationResult validationResult
-    Map<String, Object> errors = [:]
-    List<Map<String, Object>> attempts = []
+    Map<String, Object> errors
+    List<Map<String, Object>> attempts
+
+    ParentUpdateCheck() {
+        errors = [:]
+        attempts = []
+    }
 }
 
 class InspectionResult {
@@ -4774,15 +4793,12 @@ final class DoctorLiveAccess {
     private static final int MAX_HIERARCHY_LEVELS = 1000
     private static final int MAX_ISSUES = 100000
 
-    private DoctorLiveAccess() {
-        throw new UnsupportedOperationException('utility class')
-    }
+    private DoctorLiveAccess() {}
 
     @CompileDynamic
     static ReadResult<HierarchySnapshot> readHierarchy() {
         try {
-            ReadResult<HierarchySnapshot> result =
-                (ReadResult<HierarchySnapshot>) withPluginService(
+            ReadResult<HierarchySnapshot> result = (ReadResult<HierarchySnapshot>) withPluginService(
                     ROADMAPS_PLUGIN, HIERARCHY_API) { Object hierarchyApi ->
                         readHierarchyService(hierarchyApi)
                     }
@@ -4886,13 +4902,10 @@ final class DoctorLiveAccess {
             while (generatorCursor.hasNext()) {
                 Long generatorId = generatorCursor.next()
                 try {
-                    Object generator = components.getGeneratorManager().getGenerator(generatorId)
-                    String moduleKey = String.valueOf(
-                        InvokerHelper.getProperty(generator, 'moduleKey'))
-                    Object rawParameters = InvokerHelper.getProperty(generator, 'parameters')
-                    Object safeParameters = CoreSupport.jsonSafe(rawParameters)
-                    Map<String, Object> parameters = safeParameters instanceof Map ?
-                        (Map<String, Object>) safeParameters : [:]
+                    GeneratorSpec generator = components.getGeneratorManager().getGenerator(generatorId)
+                    String moduleKey = String.valueOf(generator.getModuleKey())
+                    Map<?, ?> rawParameters = Objects.requireNonNullElse(generator.getParameters(), Collections.emptyMap())
+                    Map<String, Object> parameters = (Map<String, Object>) CoreSupport.jsonSafe(rawParameters)
                     moduleKeys.put(generatorId, moduleKey)
                     Map<String, Object> identity = [
                         generatorId: generatorId, moduleKey: moduleKey,
@@ -5288,22 +5301,18 @@ Closure<Object> rejectJsonPost = {
 Closure<Map<String, Object>> errorDetails = { ErrorCollection errors ->
     if (errors == null) return [messages: [], fields: [:]]
     List<String> messages = []
-    Collection<?> rawMessages = errors.getErrorMessages()
-    if (rawMessages != null) {
-        Iterator<?> messageCursor = rawMessages.iterator()
-        while (messageCursor.hasNext()) {
-            Object message = messageCursor.next()
-            messages.add(String.valueOf(message))
-        }
+    Collection<String> emptyMessages = Collections.emptyList()
+    Collection<?> rawMessages = Objects.requireNonNullElse(errors.getErrorMessages(), emptyMessages)
+    Iterator<?> messageCursor = rawMessages.iterator()
+    while (messageCursor.hasNext()) {
+        messages.add(String.valueOf(messageCursor.next()))
     }
     Map<String, String> fields = [:]
-    Map<?, ?> rawFields = errors.getErrors()
-    if (rawFields != null) {
-        Iterator<Map.Entry<?, ?>> fieldCursor = rawFields.entrySet().iterator()
-        while (fieldCursor.hasNext()) {
-            Map.Entry<?, ?> entry = fieldCursor.next()
-            fields.put(String.valueOf(entry.getKey()), String.valueOf(entry.getValue()))
-        }
+    Map<?, ?> rawFields = Objects.requireNonNullElse(errors.getErrors(), Collections.emptyMap())
+    Iterator<Map.Entry<?, ?>> fieldCursor = rawFields.entrySet().iterator()
+    while (fieldCursor.hasNext()) {
+        Map.Entry<?, ?> entry = fieldCursor.next()
+        fields.put(String.valueOf(entry.getKey()), String.valueOf(entry.getValue()))
     }
     [messages: messages, fields: fields]
 }
@@ -5368,7 +5377,6 @@ Closure<Map<String, Object>> findParentLinkField = { Issue issue ->
 }
 
 Closure<Map<String, Object>> jqlMatch = { String jql, Issue issue ->
-    if (!jql) return null
     try {
         // Official HAPI path for checking one issue against JQL. It adds the
         // issue-key constraint internally and respects the current user's permissions.
@@ -5383,19 +5391,11 @@ Closure<Map<String, Object>> jqlMatch = { String jql, Issue issue ->
 
 Closure<ParentUpdateCheck> validateParentUpdate = {
         Issue issue, CustomField parentField, Issue target, ApplicationUser user ->
-    if (issue == null || parentField == null || target == null || user == null) {
-        return new ParentUpdateCheck(
-            valid: false,
-            errors: [messages: ['Update prerequisites are incomplete.'], fields: [:]]
-        )
-    }
-
     // Parent Link normally accepts the issue key. The ID fallback covers
     // installations whose field implementation expects the numeric ID.
-    List<String> candidateValues = []
+    Set<String> candidateValues = new LinkedHashSet<>()
     candidateValues.add(String.valueOf(target.getKey()))
-    String targetId = String.valueOf(target.getId())
-    if (!candidateValues.contains(targetId)) candidateValues.add(targetId)
+    candidateValues.add(String.valueOf(target.getId()))
     List<Map<String, Object>> attempts = []
     Iterator<String> candidateCursor = candidateValues.iterator()
     while (candidateCursor.hasNext()) {
@@ -5403,8 +5403,7 @@ Closure<ParentUpdateCheck> validateParentUpdate = {
         IssueInputParameters input = issueService.newIssueInputParameters()
         input.setSkipScreenCheck(true)
         input.addCustomFieldValue(parentField.getId(), candidateValue)
-        IssueService.UpdateValidationResult validation =
-            issueService.validateUpdate(user, issue.getId(), input)
+        IssueService.UpdateValidationResult validation = issueService.validateUpdate(user, issue.getId(), input)
         if (validation.isValid()) {
             return new ParentUpdateCheck(
                 valid: true,
@@ -5418,9 +5417,7 @@ Closure<ParentUpdateCheck> validateParentUpdate = {
             errors: errorDetails.call(validation.getErrorCollection())
         ])
     }
-    Map<String, Object> lastErrors = attempts.isEmpty() ?
-        [messages: ['Jira rejected the Parent Link update.'], fields: [:]] :
-        (Map<String, Object>) attempts.get(attempts.size() - 1).get('errors')
+    Map<String, Object> lastErrors = (Map<String, Object>) attempts.last().get('errors')
     new ParentUpdateCheck(valid: false, errors: lastErrors, attempts: attempts)
 }
 
@@ -5532,11 +5529,10 @@ Closure<InspectionResult> inspectStructure = { Long structureId, String rawIssue
     List<Map<String, Object>> generators = []
     generatorIds.each { Long generatorId ->
         try {
-            Object generator = structureComponents.getGeneratorManager().getGenerator(generatorId)
-            String moduleKey = String.valueOf(InvokerHelper.getProperty(generator, 'moduleKey'))
-            Object rawParameters = InvokerHelper.getProperty(generator, 'parameters')
-            Map<Object, Object> parameters = rawParameters instanceof Map ?
-                (Map<Object, Object>) rawParameters : [:]
+            GeneratorSpec generator = structureComponents.getGeneratorManager().getGenerator(generatorId)
+            String moduleKey = String.valueOf(generator.getModuleKey())
+            Map<Object, Object> parameters = (Map<Object, Object>) Objects.requireNonNullElse(
+                generator.getParameters(), Collections.emptyMap())
             String jql = parameters.get(CoreGeneratorParameters.JQL)?.toString()
             if (!jql) {
                 Map.Entry<Object, Object> jqlEntry = null
@@ -5575,10 +5571,7 @@ Closure<InspectionResult> inspectStructure = { Long structureId, String rawIssue
     Iterator<Map<String, Object>> generatorCursor = generators.iterator()
     while (generatorCursor.hasNext()) {
         Map<String, Object> generator = generatorCursor.next()
-        Object rawGeneratorId = generator.get('id')
-        if (rawGeneratorId instanceof Number) {
-            generatorsById.put(((Number) rawGeneratorId).longValue(), generator)
-        }
+        generatorsById.put((Long) generator.get('id'), generator)
     }
 
     Set<Long> occurrenceCreatorIds = new LinkedHashSet<Long>()
@@ -5687,8 +5680,6 @@ Closure<InspectionResult> inspectStructure = { Long structureId, String rawIssue
     String duplicateRecommendation = null
     if (duplicateDetected && occurrenceParentPaths.size() > 1) {
         duplicateRecommendation = 'Review whether every hierarchy path is intentional. A duplicates filter can retain occurrences under different parents because they represent different relationships.'
-    } else if (duplicateDetected && hasRootOccurrence && hasChildOccurrence && !hasDuplicatesFilter) {
-        duplicateRecommendation = 'Add an Inserter/Extender Duplicates Filter after the relevant inserter and extender generators, then verify its scope.'
     } else if (duplicateDetected) {
         duplicateRecommendation = 'Review the listed generator sources and parent paths. Narrow overlapping generator scopes or verify the existing duplicates filter configuration.'
     }
@@ -5774,7 +5765,7 @@ Closure<InspectionResult> inspectStructure = { Long structureId, String rawIssue
     }
 
     boolean prerequisitesForValidation = hasRoadmapsChildren && strategicParentInStructure &&
-        strategicParent != null && parentField != null && !parentMatches && targetVisible && canEdit &&
+        parentField != null && !parentMatches && targetVisible && canEdit &&
         strategicParent.getId() != issue.getId()
     ParentUpdateCheck validation = prerequisitesForValidation ?
         validateParentUpdate.call(issue, parentField, strategicParent, user) :
@@ -5891,12 +5882,12 @@ Closure<Object> legacyParentLinkRepair = {
 
     InspectionResult inspection = inspectStructure.call(structureId, issueKey)
     Map<String, Object> before = inspection.getPayload()
-    if (inspection.getStatus() != 200 || Boolean.FALSE == before.get('ok')) {
+    if (inspection.getStatus() != 200) {
         return respondJson.call(inspection.getStatus(), before)
     }
     Map<String, Object> beforeFix = (Map<String, Object>) before.get('fix')
-    if (Boolean.TRUE != beforeFix.get('available') ||
-            before.get('primaryDiagnosis') != 'PARENT_LINK_MISMATCH') {
+    if (before.get('primaryDiagnosis') != 'PARENT_LINK_MISMATCH' ||
+            Boolean.TRUE != beforeFix.get('available')) {
         return respondJson.call(409, [ok: false, error: 'FIX_NOT_AVAILABLE',
             message: 'The current analysis does not allow a safe automatic fix.',
             diagnosis: before])
@@ -6015,21 +6006,6 @@ structureIssueDoctorPlan(httpMethod: 'POST', groups: ["jira-administrators"]) { 
     }
 }
 
-Closure<Map<String, Object>> repairResultPayload = { RepairCoordinatorResult result ->
-    RepairOperation operation = result.getOperation()
-    [
-        ok: result.getStatus() < 300,
-        code: result.getCode(),
-        replayed: result.isReplayed(),
-        blockers: result.getBlockers(),
-        operation: operation == null ? null : [
-            id: operation.getOperationId(),
-            state: operation.getState().name(),
-            history: operation.getHistory()*.name()
-        ]
-    ]
-}
-
 structureIssueDoctorApply(httpMethod: 'POST', groups: ["jira-administrators"]) { Object queryParams, String body, Object httpRequest ->
     ApplicationUser user = authenticationContext.getLoggedInUser()
     if (user == null) return respondJson.call(401, [ok: false, error: 'AUTHENTICATION_REQUIRED'])
@@ -6038,7 +6014,7 @@ structureIssueDoctorApply(httpMethod: 'POST', groups: ["jira-administrators"]) {
     try {
         RepairCoordinatorResult result = doctorRepairApplication.apply(
             DoctorHttpGuard.parseJsonObject(body), user.getKey())
-        respondJson.call(result.getStatus(), repairResultPayload.call(result))
+        respondJson.call(result.getStatus(), DoctorRepairApplication.responsePayload(result))
     } catch (DoctorBoundaryException failure) {
         respondJson.call(failure.getStatus(), [ok: false, error: failure.getCode()])
     } catch (IllegalArgumentException ignored) {
@@ -6055,7 +6031,7 @@ structureIssueDoctorStatus(httpMethod: 'GET', groups: ["jira-administrators"]) {
         String operationId = queryValue.call(queryParams, 'operationId')
         RepairCoordinatorResult result = doctorRepairApplication.status(
             operationId, user.getKey())
-        respondJson.call(result.getStatus(), repairResultPayload.call(result))
+        respondJson.call(result.getStatus(), DoctorRepairApplication.responsePayload(result))
     } catch (IllegalArgumentException ignored) {
         respondJson.call(400, [ok: false, error: 'INVALID_STATUS_REQUEST'])
     }

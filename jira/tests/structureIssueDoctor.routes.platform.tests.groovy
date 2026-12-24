@@ -1045,6 +1045,10 @@ final class DoctorRouteSuite {
         Map duplicates = (Map) overlap.get('duplicates')
         assert duplicateCodes(duplicates) == ['INSERT_EXTEND_OVERLAP', 'MULTIPLE_HIERARCHY_PATHS',
             'MULTIPLE_GENERATORS', 'NO_DUPLICATES_FILTER']
+        // Cross-parent paths take precedence over the missing-filter finding:
+        // a filter can legitimately keep both relationships.
+        assert duplicates.get('recommendedAction') ==
+            'Review whether every hierarchy path is intentional. A duplicates filter can retain occurrences under different parents because they represent different relationships.'
         List<Map> occurrences = (List<Map>) duplicates.get('occurrences')
         assert occurrences*.get('creatorKind') == ['jql-inserter', 'extender']
         assert occurrences*.get('originalRowId') == [121, 123]

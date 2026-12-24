@@ -78,8 +78,8 @@ final class CoreProposalPlanner {
     private static void validateSelection(RepairSelection selection,
                                           Map<String, DuplicateGroup> groups,
                                           List<String> blockers) {
-        Set<String> selected = new LinkedHashSet<>(selection.findingGroupIds ?: [])
-        if (selected.size() != (selection.findingGroupIds ?: []).size()) {
+        Set<String> selected = new LinkedHashSet<>(selection.findingGroupIds)
+        if (selected.size() != selection.findingGroupIds.size()) {
             blockers.add('duplicate-finding-selection')
         }
         Iterator<String> selectedGroups = selected.iterator()
@@ -153,7 +153,7 @@ final class CoreProposalPlanner {
         addRequirement(values, new EvidenceRequirement(
             'structure:' + snapshot.structureId,
             snapshot.planningFingerprint(), true), blockers)
-        if (snapshot.hierarchy?.fingerprint) {
+        if (snapshot.hierarchy.fingerprint) {
             addRequirement(values, new EvidenceRequirement(
                 'jira-hierarchy', snapshot.hierarchy.fingerprint, true), blockers)
         } else {

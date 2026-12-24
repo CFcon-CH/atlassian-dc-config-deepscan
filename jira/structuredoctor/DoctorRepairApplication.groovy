@@ -73,6 +73,21 @@ final class DoctorRepairApplication {
         coordinator.status(text(operationId, 'operationId'), actor(actorKey))
     }
 
+    static Map<String, Object> responsePayload(RepairCoordinatorResult result) {
+        RepairOperation operation = result.getOperation()
+        [
+            ok: result.getStatus() < 300,
+            code: result.getCode(),
+            replayed: result.isReplayed(),
+            blockers: result.getBlockers(),
+            operation: operation == null ? null : [
+                id: operation.getOperationId(),
+                state: operation.getState().name(),
+                history: operation.getHistory()*.name()
+            ]
+        ]
+    }
+
     private static void validatePayload(Map<String, Object> payload) {
         if (payload == null || payload.keySet() != APPLY_KEYS) {
             throw new IllegalArgumentException('Apply request contains missing or unsupported keys')

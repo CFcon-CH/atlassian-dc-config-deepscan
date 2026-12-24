@@ -31,13 +31,17 @@ final class DoctorReportSupport {
 
     HierarchyLevel levelFor(Long id) {
         Long typeId = issues[id]?.issueTypeId
-        (analysis.snapshot?.hierarchy?.levels ?: []).find { it.issueTypeIds.contains(typeId) }
+        levels().find { it.issueTypeIds.contains(typeId) }
+    }
+
+    private List<HierarchyLevel> levels() {
+        analysis.snapshot?.hierarchy?.levels ?: []
     }
 
     String expectedLevel(long id) {
         HierarchyLevel child = levelFor(id)
         HierarchyLevel parent = child == null ? null :
-            (analysis.snapshot?.hierarchy?.levels ?: []).find { it.rank == child.rank + 1L }
+            levels().find { it.rank == child.rank + 1L }
         parent == null ? 'Keine \u00FCbergeordnete Ebene ermittelt' : html(parent.name)
     }
 

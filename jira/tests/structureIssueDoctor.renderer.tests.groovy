@@ -209,12 +209,16 @@ check('the hierarchy claim keeps its issue association without any duplicate fin
 def duplicateFinding = analysis.duplicates.findings[0]
 def duplicateClaim = new CausalClaim(id: 'dup-claim', findingId: duplicateFinding.id,
     grade: EvidenceGrade.POSSIBLE_CAUSE, edgeIds: [], presentEvidence: [], missingEvidence: ['Audit'])
+def unmatchedClaim = duplicateClaim.copyWith(id: 'stale-claim', findingId: 'missing-finding',
+    missingEvidence: ['stale correlation'])
 String duplicateOnlyPage = renderer.render(catalogue, analysis.copyWith(displayIssueId: 3L,
     hierarchy: new HierarchyAnalysis(findings: [], complete: true, blockers: []),
-    causalClaims: [duplicateClaim]), null)
+    causalClaims: [unmatchedClaim, duplicateClaim]), null)
 check('a duplicate claim is rendered conservatively with no hierarchy findings',
     duplicateOnlyPage.contains('>DEMO-3</a>: <strong>M\u00F6gliche Ursache, nicht nachgewiesen</strong>; fehlende Belege: Audit') &&
     !duplicateOnlyPage.contains('class="finding-card"'))
+check('a causal claim without a visible finding is not rendered',
+    !duplicateOnlyPage.contains('stale correlation'))
 check('missing generator definition does not erase the known creator ID',
     new DoctorReportSupport(analysis.copyWith(snapshot: snapshot.copyWith(generators: [])))
         .provenance('GENERATOR', '21') == 'Generator #21')
@@ -235,6 +239,41 @@ String ruleEvidence = renderer.render(catalogue, analysis.copyWith(automation: r
 check('complete rules and missing audit are explained separately',
     ruleEvidence.contains('Keine Konflikte nach den implementierten Regelpr\u00FCfungen erkannt.') &&
     ruleEvidence.contains('Ausf\u00FChrungen nicht vollst\u00E4ndig gepr\u00FCft.'))
+
+String rulesWithoutAnalysis = renderer.render(catalogue, analysis.copyWith(automation: null,
+    coverage: coverage.collect { it.source == 'automation-rules' ? it.copyWith(state: ReadState.COMPLETE) : it }), null)
+check('reading the rule inventory without evaluating it is not a clean result',
+    rulesWithoutAnalysis.contains('Automation-Regeln nicht vollst\u00E4ndig ausgewertet.') &&
+    !rulesWithoutAnalysis.contains('Keine Konflikte nach den implementierten Regelpr\u00FCfungen erkannt.'))
+
+String missingCoverage = renderer.render(catalogue, analysis.copyWith(coverage: []), null)
+check('an empty coverage inventory adds no synthetic rows and does not imply automation was checked',
+    missingCoverage.contains('<th>Bedeutung</th></tr></thead><tbody></tbody></table>') &&
+    missingCoverage.contains('Nicht gepr\u00FCft: Automation-Regeln'))
+
+String unknownRulesState = renderer.render(catalogue, analysis.copyWith(coverage: [
+    new SourceCoverage(source: 'automation-rules', provider: 'LIVE', reason: 'Producer returned no read state')
+]), null)
+check('a recorded source with no read state shows uncertainty and the original reason',
+    unknownRulesState.contains('<td>Automation-Regeln</td><td>Unbekannt</td><td>LIVE</td>') &&
+    unknownRulesState.contains('Producer returned no read state') &&
+    unknownRulesState.contains('Nicht gepr\u00FCft: Automation-Regeln'))
+
+def unclassified = new Finding(id: 'unclassified', type: FindingType.GENERATOR_OVERLAP, issueId: 3L,
+    summary: 'Overlap <unclassified>', occurrenceIds: [], requirements: [], blockers: [])
+String unclassifiedPage = renderer.render(catalogue, analysis.copyWith(
+    hierarchy: new HierarchyAnalysis(findings: [unclassified], complete: false, blockers: [])), null)
+check('an unclassified finding retains its type and escaped evidence without inventing a diagnosis',
+    unclassifiedPage.contains('<h3>GENERATOR_OVERLAP</h3>') &&
+    unclassifiedPage.contains('<p>Overlap &lt;unclassified&gt;</p>') &&
+    unclassifiedPage.contains('Hierarchie nicht vollst\u00E4ndig gepr\u00FCft.'))
+
+String unexplainedDuplicates = renderer.render(catalogue, analysis.copyWith(duplicates:
+    analysis.duplicates.copyWith(groups: analysis.duplicates.groups.collect { it.copyWith(explanations: []) })), null)
+check('duplicates without explanations still show both occurrences but assert no cause',
+    unexplainedDuplicates.contains('<strong>2 Vorkommen desselben Jira-Vorgangs</strong>') &&
+    unexplainedDuplicates.contains('<summary>Beobachtungen zu dieser Gruppe</summary><ul></ul>') &&
+    unexplainedDuplicates.contains('Keine vollst\u00E4ndige Ursachenkette belegt.'))
 
 if (System.getProperty('previewOutput')) new File(System.getProperty('previewOutput')).setText(page, 'UTF-8')
 println "Structure Doctor renderer tests: ${passed} passed, ${failures.size()} failed"

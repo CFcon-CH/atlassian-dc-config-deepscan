@@ -92,7 +92,7 @@ final class CoreAutomationAnalyzer {
                 AutomationRuleSnapshot rule -> rule.allowOtherRuleTrigger &&
                     (rule.reads ?: []).contains(target)
             }
-            if (!writers.isEmpty() && !readers.isEmpty()) {
+            if (!readers.isEmpty()) {
                 findings.add(finding(AutomationConflictType.POSSIBLE_CHAIN,
                     uniqueRules(writers + readers), target,
                     'One rule can feed another rule'))
@@ -118,7 +118,7 @@ final class CoreAutomationAnalyzer {
             if (!Collections.disjoint(rule.writes ?: [], targets) &&
                 (rule.issueTypeIds ?: []).any { Long id -> !knownTypes.contains(id) }) {
                 findings.add(finding(AutomationConflictType.INVALID_TARGET_LEVEL,
-                    [rule], ((rule.writes ?: []).find { String value -> targets.contains(value) }),
+                    [rule], rule.writes.find { String value -> targets.contains(value) },
                     'Rule scope includes an issue type outside the configured hierarchy'))
             }
         }

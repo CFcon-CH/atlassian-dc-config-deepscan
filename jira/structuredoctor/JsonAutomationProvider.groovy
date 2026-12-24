@@ -63,16 +63,14 @@ final class JsonAutomationProvider implements AutomationDataProvider {
                 exportedRequest != request.requestedDays) {
                 throw new IllegalArgumentException('audit request mismatch')
             }
-            Coverage coverage = Coverage.bounded(
-                request.requestedDays,
-                actualDays,
-                CoreAutomationJsonSupport.booleanValue(root.capped, 'capped'),
-                CoreAutomationJsonSupport.text(root.fromInclusive, 'fromInclusive'),
-                CoreAutomationJsonSupport.text(root.toInclusive, 'toInclusive'))
-            List<AutomationAuditSnapshot> entries = CoreAutomationJsonSupport
-                .objectList(root.entries, 'entries')
-                .collect { Map<String, Object> value -> CoreAutomationJsonSupport.audit(value) }
-                .findAll { AutomationAuditSnapshot entry -> matches(entry, request) }
+            boolean capped = CoreAutomationJsonSupport.booleanValue(root.capped, 'capped')
+            String from = CoreAutomationJsonSupport.text(root.fromInclusive, 'fromInclusive')
+            String to = CoreAutomationJsonSupport.text(root.toInclusive, 'toInclusive')
+            Coverage coverage = Coverage.bounded(exportedRequest, actualDays, capped, from, to)
+            List<Map<String, Object>> records = CoreAutomationJsonSupport.objectList(root.entries, 'entries')
+            List<AutomationAuditSnapshot> entries = records.collect { Map<String, Object> value ->
+                CoreAutomationJsonSupport.audit(value)
+            }.findAll { AutomationAuditSnapshot entry -> matches(entry, request) }
             coverage.complete() ? ReadResult.complete(entries, coverage) :
                 ReadResult.incomplete(entries, 'Automation audit coverage is incomplete', coverage)
         } catch (RuntimeException ignored) {
@@ -130,7 +128,7 @@ final class JsonAutomationProvider implements AutomationDataProvider {
     }
 
     private static boolean intersectsOrGlobal(List<Long> ruleValues, List<Long> selected) {
-        ruleValues == null || ruleValues.isEmpty() || selected == null || selected.isEmpty() ||
+        ruleValues.isEmpty() || selected == null || selected.isEmpty() ||
             !Collections.disjoint(ruleValues, selected)
     }
 

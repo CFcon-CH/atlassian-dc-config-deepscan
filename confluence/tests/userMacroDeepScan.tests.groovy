@@ -1276,6 +1276,12 @@ check("xsrf.throwingNoField", Uma.xsrfField(xsrfContext,
 check("xsrf.throwingDiagnosed", throwingNotes.size(), 1)
 check("xsrf.throwingCarriesTheReason", throwingNotes[0].contains("no session"), true)
 
+/* The SAL lookup is by name because the servlet types it leads to change
+ * namespace between Confluence 8 and 9. An absent class is null, never a throw
+ * that would take the whole report down with it. */
+check("xsrf.absentComponentIsNull", Uma.salComponent("com.atlassian.nothing.Here"), null)
+check("xsrf.nullClassNameIsNull", Uma.salComponent(null), null)
+
 /* On the page: nothing. The endpoint stopped asking for a token in 4.1.0, so the
  * report renders the export options and no token field at all, and the header
  * the script sets does the work the field could not do. */

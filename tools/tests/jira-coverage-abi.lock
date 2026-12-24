@@ -22,3 +22,4 @@ c80824a68f89e6ff88fe17f02425226f5c0713a3a89949e0d3202d8b762edc28 https://maven.a
 b10f11313a2c4a434f9b8085b840a1f15e6e13a623541774618e5e6dde493531 https://maven.artifacts.atlassian.com/opensymphony/webwork/1.4-atlassian-32/webwork-1.4-atlassian-32.jar
 966facfc94e32ff1624a5f671588675b014308b354b5ee87c382e53055d00876 https://maven.artifacts.atlassian.com/com/atlassian/jira/jira-core/11.3.1/jira-core-11.3.1.jar
 5efa66a615ec609b832c2a28de218ae75ac33908ade44741b6478e2978290632 https://maven.artifacts.atlassian.com/com/atlassian/servicedesk/jira-servicedesk-api/11.3.8/jira-servicedesk-api-11.3.8.jar
+e71115175c4b080cf51dd72097165ea001ff9fafdc4f79d88049d0b1ecca979c https://repo.maven.apache.org/maven2/ch/qos/reload4j/reload4j/1.2.25/reload4j-1.2.25.jar

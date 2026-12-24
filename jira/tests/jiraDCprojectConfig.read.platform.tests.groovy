@@ -30,11 +30,13 @@ import com.atlassian.query.Query
 import com.atlassian.query.QueryImpl
 import java.sql.Timestamp
 import org.codehaus.groovy.runtime.InvokerHelper
+import com.atlassian.jira.issue.customfields.CustomFieldSearcher
 import com.atlassian.jira.issue.customfields.CustomFieldType
 import com.atlassian.jira.issue.customfields.manager.OptionsManager
 import com.atlassian.jira.issue.customfields.option.Option
 import com.atlassian.jira.issue.customfields.option.OptionsImpl
 import com.atlassian.jira.issue.fields.CustomField
+import com.atlassian.jira.plugin.customfield.CustomFieldSearcherModuleDescriptor
 import com.atlassian.jira.issue.fields.OrderableField
 import com.atlassian.jira.issue.fields.renderer.JiraRendererPlugin
 import com.atlassian.jira.issue.fields.config.FieldConfig
@@ -278,6 +280,12 @@ final class ExportWire extends ComponentLocator {
 
 @TypeChecked
 final class FixtureConfluenceType implements ConfluenceApplicationType {
+    String getI18nKey() { 'applinks.confluence' }
+    URI getIconUrl() { URI.create('/images/confluence.png') }
+}
+
+// The fallback inventory recognizes the host implementation by simple name.
+final class ConfluenceApplicationTypeImpl implements ConfluenceApplicationType {
     String getI18nKey() { 'applinks.confluence' }
     URI getIconUrl() { URI.create('/images/confluence.png') }
 }
@@ -621,7 +629,8 @@ final class JiraProjectExport {
     private static void links(RestFixture rest, CustomEndpointDelegate script) {
         ExportWire wire = new ExportWire(rest, script)
         ApplicationLink primary = ExportWire.link(TARGET, 'Zulu', wire.factory, true)
-        ApplicationLink alpha = ExportWire.link(ExportWire.OTHER, 'Alpha', null)
+        ApplicationLink alpha = ExportWire.link(ExportWire.OTHER, 'Alpha', null,
+            false, ExportWire.DISPLAY, ExportWire.DISPLAY, new ConfluenceApplicationTypeImpl())
         ApplicationLink fallback = ExportWire.link('11000000-0000-4000-8000-000000000003',
             new IllegalStateException('name unreadable'), null, false, new IllegalStateException('URL unreadable'))
         ApplicationLink unrelated = ExportWire.link('11000000-0000-4000-8000-000000000004', 'Other product', null,
@@ -631,6 +640,7 @@ final class JiraProjectExport {
         assert reply.get('ok') == true && reply.get('typedLookup') == false
         List<Map> rows = (List<Map>) reply.get('links')
         assert rows.collect { Map row -> row.get('name') } == ['Zulu', 'Alpha', 'Confluence']
+        assert rows[1].get('id') == ExportWire.OTHER
         assert rows.collect { Map row -> row.get('primary') } == [true, false, false]
         assert rows.first().get('displayUrl') == ExportWire.DISPLAY.toString()
         assert rows.last().get('displayUrl') == null
@@ -1260,6 +1270,7 @@ final class ProjectConfigPlatformSuite {
         assertMigratedReferenceResolution(rest, script)
         assertCompleteScreenMappings(script)
         assertCustomFieldInventoryBoundaries(rest, script)
+        assertNamelessCustomFieldIsReported(rest, script)
         assertCustomFieldRenderingDuringMigration(script)
         assertDraftWorkflowWithoutStatuses(rest, script)
         assertWorkflowDescriptorBoundaries(rest, script)
@@ -3115,8 +3126,10 @@ final class ProjectConfigPlatformSuite {
         FieldConfigScheme acrossProjects = getters(FieldConfigScheme, [getId: 303L, getName: 'Task-only fallback',
             getDescription: null, isGlobal: false, isAllProjects: true, isAllIssueTypes: false,
             getAssociatedIssueTypes: [task], getConfigs: [task: taskDefault]])
+        CustomFieldSearcherModuleDescriptor descriptor = getters(CustomFieldSearcherModuleDescriptor, [getName: 'Delivery exact search'])
+        CustomFieldSearcher searcher = getters(CustomFieldSearcher, [getDescriptor: descriptor])
         CustomField delivery = getters(CustomField, [getId: 'customfield_876', getIdAsLong: 876L, getName: 'Delivery channel',
-            getDescription: 'Choose a channel', getCustomFieldType: type, getCustomFieldSearcher: null,
+            getDescription: 'Choose a channel', getCustomFieldType: type, getCustomFieldSearcher: searcher,
             getConfigurationSchemes: [elsewhere, local, global, acrossProjects]])
         CustomField onlyGlobal = getters(CustomField, [getName: 'Global field', getConfigurationSchemes: [global]])
         fixture.expect('CustomFieldManager.getCustomFieldObjects', [54L, ['task', 'story', 'orphan', 'failed']], [onlyGlobal, delivery])
@@ -3124,7 +3137,7 @@ final class ProjectConfigPlatformSuite {
         Option disabled = getters(Option, [getValue: 'Legacy lane', getOptionId: 902L, getDisabled: true, getChildOptions: null])
         Option preferred = getters(Option, [getValue: 'Priority lane', getOptionId: 901L, getDisabled: false, getChildOptions: [disabled], getParentOption: null])
         fixture.expect('CustomFieldType.getName', [], 'Delivery selector')
-        fixture.expect('CustomFieldType.getDefaultValue', [regional], [preferred, 'Manual'])
+        fixture.expect('CustomFieldType.getDefaultValue', [regional], [preferred, null, 'Manual'])
         fixture.expect('OptionsManager.getOptions', [regional], new OptionsImpl([preferred], regional, options))
         fixture.expect('CustomFieldType.getDefaultValue', [general], null)
         fixture.expect('OptionsManager.getOptions', [general], new OptionsImpl(Collections.emptyList(), general, options))
@@ -3166,6 +3179,32 @@ final class ProjectConfigPlatformSuite {
         Map imported = nodesOfKind(owned.first(), 'customFieldContext').first()
         assert nodesOfKind(imported, 'contextScope').first().get('state') == 'absent'
         assertChild(imported, 'contextConfig', 'absent', 'The context carries no configuration.')
+    }
+
+    private static void assertNamelessCustomFieldIsReported(RestFixture rest, CustomEndpointDelegate script) {
+        for (boolean namelessFirst : [true, false]) {
+            JiraProjectRead fixture = fullProjectFixture('software', null, null, true, null, false,
+                { JiraProjectRead jira, Project project ->
+                    FieldConfigScheme local = getters(FieldConfigScheme, [getId: 505L, getName: 'Local context',
+                        getDescription: null, isGlobal: false, isAllProjects: false, isAllIssueTypes: true,
+                        getAssociatedProjectIds: [54L], getAssociatedProjectObjects: [project],
+                        getConfigs: Collections.emptyMap()])
+                    // ImmutableCustomField can expose a null stored name if it has no translation.
+                    CustomField nameless = getters(CustomField, [getId: 'customfield_906', getIdAsLong: 906L,
+                        getName: null, getDescription: null, getCustomFieldType: null, getCustomFieldSearcher: null,
+                        getConfigurationSchemes: [local]])
+                    CustomField named = getters(CustomField, [getId: 'customfield_907', getIdAsLong: 907L,
+                        getName: 'Release channel', getDescription: null, getCustomFieldType: null, getCustomFieldSearcher: null,
+                        getConfigurationSchemes: [local]])
+                    List<CustomField> available = namelessFirst ? [nameless, named] : [named, nameless]
+                    expectFieldInventory(jira, available)
+                })
+            Map section = detailSections(rest, script, fixture, false).customFields
+            assert section.get('state') == 'read'
+            List<Map> rows = nodesOfKind(nodesOfKind(section, 'customFieldGroup').first(), 'customField')
+            assert rows.collect { Map row -> row.get('id') } == ['customfield_906', 'customfield_907']
+            assert rows.collect { Map row -> row.get('label') } == ['\u2014', 'Release channel']
+        }
     }
 
     private static void assertCustomFieldRenderingDuringMigration(CustomEndpointDelegate script) {
@@ -3250,6 +3289,7 @@ final class ProjectConfigPlatformSuite {
         Map field = ((List<Map>) groups.first().get('children')).first()
         assert field.get('id') == 'customfield_876'
         assert field.get('value') == 'Delivery selector'
+        assert nodesOfKind(field, 'customFieldSearcher').first().get('value') == 'Delivery exact search'
         List<Map> contexts = nodesOfKind(field, 'customFieldContext')
         assert contexts.collect { Map node -> node.get('id') } == ['301', '302', '303']
         Map local = contexts.first()
@@ -3258,7 +3298,7 @@ final class ProjectConfigPlatformSuite {
         assert nodesOfKind(local, 'contextIssueTypes').first().get('value') == 'Task'
         List<Map> configs = nodesOfKind(local, 'contextConfig')
         assert configs.collect { Map node -> node.get('id') } == ['201']
-        assert nodesOfKind(configs.first(), 'contextDefault').first().get('value') == 'Priority lane, Manual'
+        assert nodesOfKind(configs.first(), 'contextDefault').first().get('value') == 'Priority lane, \u2014, Manual'
         Map option = nodesOfKind(nodesOfKind(configs.first(), 'contextOptions').first(), 'contextOption').first()
         assert option.get('id') == '901'
         assert nodesOfKind(option, 'contextOption').first().get('value') == 'disabled'

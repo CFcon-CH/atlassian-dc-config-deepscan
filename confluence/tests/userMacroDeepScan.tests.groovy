@@ -159,6 +159,18 @@ check("split.codeDropsCommented", Uma.strOf(split, "code").contains("background-
 check("split.commentsKeepSource", Uma.strOf(split, "comments").contains("community.atlassian.com"), true)
 check("split.nullTemplate", Uma.splitTemplate(null).code, null)
 
+def commentLineCases = [
+    ['no comment', '<p>body</p>\n', 0],
+    ['one comment', '## only', 1],
+    ['several line comments', '<p>body</p>\n## first\n## second\n', 2],
+    ['comments at both ends', '## first\r\n<p>body</p>\r## last', 2],
+    ['multiline block with a blank line', '#* first\r\n\r\nlast *#', 3],
+    ['empty template', '', 0],
+]
+commentLineCases.each { label, template, expected ->
+    check("commentLines: ${label}", Uma.analyze(template).commentLines, expected)
+}
+
 Map documentedAnalysis = Uma.analyze(documented)
 check("doc.noResourceLoad", documentedAnalysis.hasExternalResourceLoads, false)
 check("doc.resourceHostsEmpty", documentedAnalysis.externalResourceHosts, [])

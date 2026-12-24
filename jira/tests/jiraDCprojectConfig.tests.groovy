@@ -778,6 +778,7 @@ ok("whitespace in a space key is not silently stripped", Cx.spaceKeyProblem("DOC
 check("a remote version in numeric form", Cx.lng([number: 7], "number"), 7L)
 check("a remote version in string form", Cx.lng([number: " 1234 "], "number"), 1234L)
 check("missing version cannot confirm a write", Cx.lng([:], "number"), 0L)
+check("an omitted version object cannot confirm a write", Cx.lng(null, "number"), 0L)
 check("non-numeric version cannot confirm a write", Cx.lng([number: "unknown"], "number"), 0L)
 check("the same version has an English grouping by default", Cx.numberOf([number: "1234"], "number", null), "1,234")
 check("the grouping follows the report locale", Cx.numberOf([number: "1234"], "number", Locale.GERMAN), "1.234")

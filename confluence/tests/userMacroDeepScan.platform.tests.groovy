@@ -85,6 +85,7 @@ final class UserMacroPlatformSuite {
         }
         RestFixture fixture = RestFixture.cast(Class.forName('platform.fixture.http.' + args[0] + '.Provider', true, loader)
             .getDeclaredConstructor().newInstance())
+        salLookupReturnsRegisteredComponent(loader)
         Components components = new Components()
         Map<?, ?> refused = json(request(post, fixture, [:], '{malformed', components), 400)
         assert refused.get('ok') == false
@@ -486,6 +487,20 @@ $content.getTitle()
         assert incomplete.entity().toString().contains('This list is therefore NOT evidence of completeness.')
         assert incomplete.entity().toString().contains('1. alpha')
         assert partial.individualReads == ['alpha']
+    }
+
+    private static void salLookupReturnsRegisteredComponent(ClassLoader loader) {
+        Components components = new Components()
+        components.library = new UserMacroLibrary(new Store(), null, null)
+        ComponentLocator.setComponentLocator(components)
+        try {
+            Object found = Class.forName('Uma', true, loader).getDeclaredMethod('salComponent', String)
+                .invoke(null, UserMacroLibrary.name)
+            assert components.library.is(found)
+            assert components.reads == 1
+        } finally {
+            ComponentLocator.setComponentLocator(null)
+        }
     }
 
     private static UserMacroConfig config(String name, String title, String template) {

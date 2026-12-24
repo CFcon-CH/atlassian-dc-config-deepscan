@@ -470,7 +470,8 @@ class Uma {
         result.templateLength = template.length()
         result.templateLines = countLines(template)
         result.codeLines = countLines(code)
-        result.commentLines = countLines(comments)
+        // splitTemplate appends a separator after the last comment, not another line.
+        result.commentLines = comments.isEmpty() ? 0 : countLines(comments) - 1
 
         result.usesBody = P_BODY.matcher(code).find()
 

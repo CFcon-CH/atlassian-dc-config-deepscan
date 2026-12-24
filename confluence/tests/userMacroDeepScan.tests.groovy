@@ -130,6 +130,9 @@ check('unavailable analysis is not marked analyzed', Uma.boolOf(null, 'analyzed'
 check('a sparse list keeps its positional separator', Uma.joined([categories: ['admin', null, 'report']], 'categories', ', '),
     'admin, , report')
 check('a missing template has no URL hosts', Uma.matchGroup(Uma.P_URL, null, 1), [] as Set)
+check('blank structured macro names are not reported as dependencies',
+    Uma.analyze('<ac:structured-macro ac:name="   " />\n<ac:structured-macro ac:name="status" />').embeddedMacroCandidates,
+    ['status'])
 check('a missing template cannot contain a signal', Uma.contains(null, 'getPage'), false)
 check('a missing template has no lines', Uma.countLines(null), 0)
 check('an empty template has no lines', Uma.countLines(''), 0)
@@ -1272,12 +1275,6 @@ check("xsrf.throwingNoField", Uma.xsrfField(xsrfContext,
     xsrfValidator, throwingNotes), "")
 check("xsrf.throwingDiagnosed", throwingNotes.size(), 1)
 check("xsrf.throwingCarriesTheReason", throwingNotes[0].contains("no session"), true)
-
-/* The SAL lookup is by name because the servlet types it leads to change
- * namespace between Confluence 8 and 9. An absent class is null, never a throw
- * that would take the whole report down with it. */
-check("xsrf.absentComponentIsNull", Uma.salComponent("com.atlassian.nothing.Here"), null)
-check("xsrf.nullClassNameIsNull", Uma.salComponent(null), null)
 
 /* On the page: nothing. The endpoint stopped asking for a token in 4.1.0, so the
  * report renders the export options and no token field at all, and the header

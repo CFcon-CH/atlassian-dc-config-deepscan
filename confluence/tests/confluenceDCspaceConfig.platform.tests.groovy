@@ -177,6 +177,18 @@ final class SpaceConfigPlatformSuite {
         @Override String getBodyAsString() { throw new IllegalStateException('fixture detail body unavailable') }
     }
 
+    // Load only the compiled endpoint classes in isolation. The platform fixtures
+    // still share their API types, but the endpoint cannot link this optional API.
+    private static final class PlatformWithoutMacroMetadataSource extends ClassLoader {
+        PlatformWithoutMacroMetadataSource(ClassLoader parent) { super(parent) }
+
+        @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+            // Default-package classes belong to the endpoint, not to its platform parent.
+            if (!name.contains('.') || name == MacroMetadataSource.name) throw new ClassNotFoundException(name)
+            return super.loadClass(name, resolve)
+        }
+    }
+
     static void main(String[] args) {
         ClassLoader loader = SpaceConfigPlatformSuite.class.classLoader
         def endpoint = CustomEndpointDelegate.cast(Class.forName('confluenceDCspaceConfig', true, loader)
@@ -249,7 +261,15 @@ final class SpaceConfigPlatformSuite {
         rebuildRejectsWrongSpaceOrUnreadableChildren(endpoint, fixture)
         exportPersistenceReadback(endpoint, fixture)
         macroUsagePreservesPartialLowerBounds(endpoint, fixture)
-        macroUsageSeparatesAppAndUserOwnership(endpoint, fixture)
+        macroUsageSeparatesAppAndUserOwnership(endpoint, fixture, true)
+        URL endpointClasses = endpoint.getClass().protectionDomain.codeSource.location
+        try (URLClassLoader isolated = new URLClassLoader([endpointClasses] as URL[], new PlatformWithoutMacroMetadataSource(loader))) {
+            Class<?> isolatedType = Class.forName('confluenceDCspaceConfig', true, isolated)
+            assert isolatedType.classLoader == isolated
+            CustomEndpointDelegate isolatedEndpoint = CustomEndpointDelegate.cast(isolatedType.getDeclaredConstructor().newInstance())
+            isolatedEndpoint.run()
+            macroUsageSeparatesAppAndUserOwnership(isolatedEndpoint, fixture, false)
+        }
         macroUsageDistinguishesNoHitsFromAnIndexFailure(endpoint, fixture)
         permissionGrantsStayScopedAndAttributed(endpoint, fixture)
         storeCapGrantAndLimitGroups(endpoint, fixture)
@@ -2057,7 +2077,8 @@ final class SpaceConfigPlatformSuite {
         return scanned
     }
 
-    private static void macroUsageSeparatesAppAndUserOwnership(CustomEndpointDelegate endpoint, RestFixture fixture) {
+    private static void macroUsageSeparatesAppAndUserOwnership(CustomEndpointDelegate endpoint, RestFixture fixture,
+                                                              boolean descriptorApiAvailable) {
         ReadOnly executor = new ReadOnly(database(true, 'minimal.sql'))
         Components components = services(executor)
         ModuleDescriptor<?> namedModule = fixtureMacroDescriptor('descriptor-key', 'declared-macro')
@@ -2099,11 +2120,14 @@ final class SpaceConfigPlatformSuite {
         }] as SearchManager)
         Map<?, ?> report = json(sendRequest(endpoint, fixture, 'GET', [space: 'DOC', report: 'minimal', format: 'json'],
             '', components), 200)
-        assert scanned.sort() == ['declared-macro', 'fallback-macro', 'foreign-only', 'key-only-macro', 'never-used', 'shared-name', 'stored-name']
-        assert ((Map<?, ?>) report.get('macroScan')).get('state') == 'measured'
+        assert ((Map<?, ?>) report.get('macroScan')).get('state') == 'measured':
+            'Catalogue and user-macro search must still be measured without descriptor discovery'
+        List<String> expectedNames = ['foreign-only', 'never-used', 'shared-name', 'stored-name']
+        if (descriptorApiAvailable) expectedNames.addAll(['declared-macro', 'fallback-macro', 'key-only-macro'])
+        assert scanned.sort() == expectedNames.sort()
         Map<?, ?> values = (Map<?, ?>) report.get('minimal')
         assert ((Map<?, ?>) values.get('apps')).get('value') == ['fixture.catalog']
-        assert ((Map<?, ?>) values.get('appMacros')).get('value') == '4'
+        assert ((Map<?, ?>) values.get('appMacros')).get('value') == (descriptorApiAvailable ? '4' : '1')
         assert ((Map<?, ?>) values.get('userMacros')).get('value') == '2'
         assertFinished(executor)
     }

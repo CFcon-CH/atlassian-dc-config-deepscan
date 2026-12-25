@@ -5214,24 +5214,7 @@ projectConfig(
                 report.globalDiagnostics.add("The export log is not available, so no project is marked from it: " +
                     String.valueOf(logStore.get("error")) + " The overview check of the bulk export still works.")
             } else {
-                List<String> keys = new ArrayList<String>()
-                Iterator<Map<String, String>> pickerMarkCursor = rows.iterator()
-                while (pickerMarkCursor.hasNext()) {
-                    Map<String, String> row = pickerMarkCursor.next()
-                    keys.add(row.get("key"))
-                }
-                Map<String, Object> logRead = ExportLog.read(logStore.get("settings"), "jira", keys)
-                Map<String, Map<String, Object>> logEntries = (Map<String, Map<String, Object>>) logRead.get("entries")
-                Iterator<Map<String, String>> pickerStateCursor = rows.iterator()
-                while (pickerStateCursor.hasNext()) {
-                    Map<String, String> row = pickerStateCursor.next()
-                    Map<String, Object> logEntry = logEntries.get(row.get("key"))
-                    if (logEntry != null) {
-                        row.put("logLabel", ExportLog.label(logEntry))
-                        row.put("logDetail", ExportLog.detail(logEntry))
-                    }
-                }
-                String logFailures = ExportLog.failureLine((List<String>) logRead.get("failures"), "project")
+                String logFailures = ExportLog.markRows(logStore.get("settings"), "jira", "project", rows)
                 if (logFailures != null) {
                     report.globalDiagnostics.add(logFailures)
                 }

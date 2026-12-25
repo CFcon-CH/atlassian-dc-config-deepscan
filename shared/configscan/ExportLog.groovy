@@ -163,6 +163,27 @@ class ExportLog {
         return [entries: entries, failures: failures] as Map<String, Object>
     }
 
+    /* Mark picker rows in place and return any read failures as one warning. */
+    static String markRows(Object settings, String product, String noun, List<Map<String, String>> rows) {
+        List<String> keys = new ArrayList<String>()
+        Iterator<Map<String, String>> keyCursor = rows.iterator()
+        while (keyCursor.hasNext()) {
+            keys.add(keyCursor.next().get('key'))
+        }
+        Map<String, Object> logRead = read(settings, product, keys)
+        Map<String, Map<String, Object>> entries = (Map<String, Map<String, Object>>) logRead.get('entries')
+        Iterator<Map<String, String>> rowCursor = rows.iterator()
+        while (rowCursor.hasNext()) {
+            Map<String, String> row = rowCursor.next()
+            Map<String, Object> logEntry = entries.get(row.get('key'))
+            if (logEntry != null) {
+                row.put('logLabel', label(logEntry))
+                row.put('logDetail', detail(logEntry))
+            }
+        }
+        return failureLine((List<String>) logRead.get('failures'), noun)
+    }
+
     /* The failures of a read in one sentence, the first few named. */
     static String failureLine(List<String> failures, String noun) {
         if (failures.isEmpty()) { return null }

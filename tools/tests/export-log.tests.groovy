@@ -63,6 +63,19 @@ verify(mixed.failures.any { it.startsWith('DOWN:') && it.contains('read refused'
 String line = logClass.failureLine(mixed.failures, 'item')
 verify(line.contains('4 item(s)') && line.contains('not marked'), 'the failure line says how many and what it means')
 verify(logClass.failureLine([], 'item') == null, 'no failures, no line')
+
+/* Picker rows keep their order and distinguish missing entries from failed reads. */
+String noun = product == 'jira' ? 'project' : 'space'
+List<Map<String, String>> rows = [[key: 'NEW', name: 'Unexported'], [key: 'OPS', name: 'Operations'], [key: 'DOWN', name: 'Unreadable']]
+String warning = logClass.markRows(settings, product, noun, rows)
+verify(rows == [[key: 'NEW', name: 'Unexported'],
+               [key: 'OPS', name: 'Operations', logLabel: written.label, logDetail: written.detail],
+               [key: 'DOWN', name: 'Unreadable']], 'the picker marks only recorded rows without reordering them')
+verify(warning == 'The export log could not be read for 1 ' + noun + '(s), so they are not marked even if they were exported: DOWN: IllegalStateException: read refused',
+    'the picker reports a failed read with the product noun and the unreadable key')
+verify(logClass.markRows(settings, product, noun, [[key: 'NEW']]) == null,
+    'the picker does not warn about the absence of a log entry')
+
 List<String> many = (1..9).collect { 'K' + it + ': x' }
 verify(logClass.failureLine(many, 'item').endsWith('; ...'), 'a long failure list is cut and says so')
 

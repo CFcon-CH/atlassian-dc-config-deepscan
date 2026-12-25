@@ -5595,24 +5595,7 @@ spaceConfig(
                 report.globalDiagnostics.add("The export log is not available, so no space is marked from it: " +
                     String.valueOf(logStore.get("error")) + " The overview check of the bulk export still works.")
             } else {
-                List<String> keys = new ArrayList<String>()
-                Iterator<Map<String, String>> uncategorisedRowCursor = logRows.iterator()
-                while (uncategorisedRowCursor.hasNext()) {
-                    Map<String, String> row = uncategorisedRowCursor.next()
-                    keys.add(row.get("key"))
-                }
-                Map<String, Object> logRead = ExportLog.read(logStore.get("settings"), "confluence", keys)
-                Map<String, Map<String, Object>> logEntries = (Map<String, Map<String, Object>>) logRead.get("entries")
-                Iterator<Map<String, String>> orderedRowCursor = logRows.iterator()
-                while (orderedRowCursor.hasNext()) {
-                    Map<String, String> row = orderedRowCursor.next()
-                    Map<String, Object> logEntry = logEntries.get(row.get("key"))
-                    if (logEntry != null) {
-                        row.put("logLabel", ExportLog.label(logEntry))
-                        row.put("logDetail", ExportLog.detail(logEntry))
-                    }
-                }
-                String logFailures = ExportLog.failureLine((List<String>) logRead.get("failures"), "space")
+                String logFailures = ExportLog.markRows(logStore.get("settings"), "confluence", "space", logRows)
                 if (logFailures != null) {
                     report.globalDiagnostics.add(logFailures)
                 }

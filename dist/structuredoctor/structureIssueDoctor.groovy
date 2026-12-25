@@ -40,7 +40,7 @@
  * INPUT jira/structuredoctor/LiveJiraGateway.groovy
  * INPUT jira/structuredoctor/LiveRepairInfrastructure.groovy
  * INPUT jira/structuredoctor/LiveStructureGateway.groovy
- * INPUT_SHA256 a8baff4cdf2c2098681585c8aa2ea979894a947c231aa0941c818c535d4381a3
+ * INPUT_SHA256 86e1c10cac38fa6143ec88126d6ebd0d1e4a66f402aeb82d13ffda7462c8dce5
  */
 
 import com.almworks.jira.structure.api.StructureComponents
@@ -2573,8 +2573,16 @@ class RepairCoordinatorResult {
 }
 
 final class RepairLockUnavailableException extends RuntimeException {
+    private final String code
+
     RepairLockUnavailableException(String code) {
-        super(code)
+        super()
+        this.code = code
+    }
+
+    @Override
+    String getMessage() {
+        code
     }
 }
 
@@ -3494,9 +3502,14 @@ final class DoctorBoundaryException extends IllegalArgumentException {
     final String code
 
     DoctorBoundaryException(int status, String code) {
-        super(code)
+        super()
         this.status = status
         this.code = code
+    }
+
+    @Override
+    String getMessage() {
+        code
     }
 }
 
@@ -5299,7 +5312,6 @@ Closure<Object> rejectJsonPost = {
 }
 
 Closure<Map<String, Object>> errorDetails = { ErrorCollection errors ->
-    if (errors == null) return [messages: [], fields: [:]]
     List<String> messages = []
     Collection<String> emptyMessages = Collections.emptyList()
     Collection<?> rawMessages = Optional.ofNullable(errors.getErrorMessages()).orElse(emptyMessages)

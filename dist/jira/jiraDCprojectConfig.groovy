@@ -5879,6 +5879,27 @@ class ExportLog {
         return [entries: entries, failures: failures] as Map<String, Object>
     }
 
+    /* Mark picker rows in place and return any read failures as one warning. */
+    static String markRows(Object settings, String product, String noun, List<Map<String, String>> rows) {
+        List<String> keys = new ArrayList<String>()
+        Iterator<Map<String, String>> keyCursor = rows.iterator()
+        while (keyCursor.hasNext()) {
+            keys.add(keyCursor.next().get('key'))
+        }
+        Map<String, Object> logRead = read(settings, product, keys)
+        Map<String, Map<String, Object>> entries = (Map<String, Map<String, Object>>) logRead.get('entries')
+        Iterator<Map<String, String>> rowCursor = rows.iterator()
+        while (rowCursor.hasNext()) {
+            Map<String, String> row = rowCursor.next()
+            Map<String, Object> logEntry = entries.get(row.get('key'))
+            if (logEntry != null) {
+                row.put('logLabel', label(logEntry))
+                row.put('logDetail', detail(logEntry))
+            }
+        }
+        return failureLine((List<String>) logRead.get('failures'), noun)
+    }
+
     /* The failures of a read in one sentence, the first few named. */
     static String failureLine(List<String> failures, String noun) {
         if (failures.isEmpty()) { return null }
@@ -8720,24 +8741,7 @@ projectConfig(
                 report.globalDiagnostics.add("The export log is not available, so no project is marked from it: " +
                     String.valueOf(logStore.get("error")) + " The overview check of the bulk export still works.")
             } else {
-                List<String> keys = new ArrayList<String>()
-                Iterator<Map<String, String>> pickerMarkCursor = rows.iterator()
-                while (pickerMarkCursor.hasNext()) {
-                    Map<String, String> row = pickerMarkCursor.next()
-                    keys.add(row.get("key"))
-                }
-                Map<String, Object> logRead = ExportLog.read(logStore.get("settings"), "jira", keys)
-                Map<String, Map<String, Object>> logEntries = (Map<String, Map<String, Object>>) logRead.get("entries")
-                Iterator<Map<String, String>> pickerStateCursor = rows.iterator()
-                while (pickerStateCursor.hasNext()) {
-                    Map<String, String> row = pickerStateCursor.next()
-                    Map<String, Object> logEntry = logEntries.get(row.get("key"))
-                    if (logEntry != null) {
-                        row.put("logLabel", ExportLog.label(logEntry))
-                        row.put("logDetail", ExportLog.detail(logEntry))
-                    }
-                }
-                String logFailures = ExportLog.failureLine((List<String>) logRead.get("failures"), "project")
+                String logFailures = ExportLog.markRows(logStore.get("settings"), "jira", "project", rows)
                 if (logFailures != null) {
                     report.globalDiagnostics.add(logFailures)
                 }

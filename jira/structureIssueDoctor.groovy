@@ -591,7 +591,6 @@ Closure<Object> rejectJsonPost = {
 }
 
 Closure<Map<String, Object>> errorDetails = { ErrorCollection errors ->
-    if (errors == null) return [messages: [], fields: [:]]
     List<String> messages = []
     Collection<String> emptyMessages = Collections.emptyList()
     Collection<?> rawMessages = Optional.ofNullable(errors.getErrorMessages()).orElse(emptyMessages)

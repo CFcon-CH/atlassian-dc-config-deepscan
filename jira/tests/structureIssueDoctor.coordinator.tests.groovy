@@ -219,7 +219,15 @@ check('operation reassigned before the lock', [stolen.status, stolen.code], [403
 
 ScriptedInfrastructure namedLock = infrastructure(permitted)
 namedLock.journal[operationId] = pending
-namedLock.lockFailure = new RepairLockUnavailableException('STRUCTURE_LOCK_UNAVAILABLE')
+RepairLockUnavailableException lockFailure = new RepairLockUnavailableException('STRUCTURE_LOCK_UNAVAILABLE')
+check('lock exception message', lockFailure.getMessage(), 'STRUCTURE_LOCK_UNAVAILABLE')
+check('lock exception description', lockFailure.toString(),
+    'structuredoctor.RepairLockUnavailableException: STRUCTURE_LOCK_UNAVAILABLE')
+check('lock exception initially has no cause', lockFailure.getCause(), null)
+Throwable lockContext = new IllegalStateException('lock context')
+lockFailure.initCause(lockContext)
+ok('lock exception accepts a later cause', lockFailure.getCause().is(lockContext))
+namedLock.lockFailure = lockFailure
 RepairCoordinatorResult structureLocked = new CoreRepairCoordinator(namedLock).resume(operationId, 'admin')
 check('named lock failure on resume', [structureLocked.status, structureLocked.code, structureLocked.blockers],
     [409, 'STRUCTURE_LOCK_UNAVAILABLE', ['STRUCTURE_LOCK_UNAVAILABLE']])

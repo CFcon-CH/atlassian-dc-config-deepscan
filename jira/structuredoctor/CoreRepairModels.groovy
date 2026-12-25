@@ -184,7 +184,15 @@ class RepairCoordinatorResult {
 }
 
 final class RepairLockUnavailableException extends RuntimeException {
+    private final String code
+
     RepairLockUnavailableException(String code) {
-        super(code)
+        super()
+        this.code = code
+    }
+
+    @Override
+    String getMessage() {
+        code
     }
 }

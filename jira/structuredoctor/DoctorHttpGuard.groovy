@@ -88,8 +88,13 @@ final class DoctorBoundaryException extends IllegalArgumentException {
     final String code
 
     DoctorBoundaryException(int status, String code) {
-        super(code)
+        super()
         this.status = status
         this.code = code
+    }
+
+    @Override
+    String getMessage() {
+        code
     }
 }

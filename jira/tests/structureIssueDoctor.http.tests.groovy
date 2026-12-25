@@ -71,6 +71,13 @@ try { DoctorHttpGuard.parseJsonObject('{broken') }
 catch (DoctorBoundaryException failure) { invalidJson = failure }
 check('invalid JSON returns bad request', invalidJson?.status, 400)
 check('invalid JSON error is bounded', invalidJson?.code, 'INVALID_JSON')
+check('invalid JSON exception message', invalidJson?.getMessage(), 'INVALID_JSON')
+check('invalid JSON exception description', invalidJson?.toString(),
+    'structuredoctor.DoctorBoundaryException: INVALID_JSON')
+check('invalid JSON exception initially has no cause', invalidJson?.getCause(), null)
+Throwable parseContext = new IllegalArgumentException('parse context')
+invalidJson?.initCause(parseContext)
+ok('invalid JSON exception accepts a later cause', invalidJson?.getCause()?.is(parseContext) == true)
 
 DoctorBoundaryException nonObjectJson
 try { DoctorHttpGuard.parseJsonObject('[1,2,3]') }
